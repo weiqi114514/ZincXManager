@@ -1,3 +1,5 @@
+// 历史副本：本文件不参与任何构建，模组的构建源在 E:\report\ZincXManagerMod（505 行，21200 首行上报 id| 在那边）。
+// 改专用通道协议只改模组仓那份；这份 421 行旧稿缺 id| 上报，照它改会让 ZXMS 认不出服务器身份。
 package com.zincxmanager.zxmm;
 
 import java.io.BufferedReader;              //导入BufferedReader(按行读)
