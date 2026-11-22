@@ -78,7 +78,7 @@ public interface IPluginService
     /// 同步调用一个方法；参数与返回值都是 JSON 文本。
     /// </summary>
     /// <param name="method">方法名。</param>
-    /// <param name="argsJson">参数 JSON；无参传 "{}" 或空串。</param>
+    /// <param name="argsJson">参数 JSON 数组，按方法签名位置传参；无参传空串或 "{}"。</param>
     /// <returns>结果 JSON 文本。</returns>
     string Invoke(string method, string argsJson);
 }
