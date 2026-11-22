@@ -3,6 +3,7 @@ using System.Linq;  // LINQ 查询
 using System.Collections.Concurrent;  // 并发集合(多线程共享)
 using System.Net;  // IP 地址与网络端点
 using System.Text;  // 文本编码与 StringBuilder
+using System.Diagnostics;  // Stopwatch:首启计时
 using System.Threading;  // 线程 / 取消 / 定时
 using System.Threading.Tasks;  // async / await 异步
 using ZincXManagerShared.Account;  // 共享库
@@ -1748,6 +1749,7 @@ internal static partial class Program
     /// <summary>子服务端入口:banner → 读配置 → 起监听 → 挂连接事件 → 连官方 → 起命令线程。</summary>
     static async Task Main(string[] args)
     {
+        var bootClock = Stopwatch.GetTimestamp();   //首启计时起点:进程进入 Main
         // 主线程起名 Main:日志里才会显示 [Program/Main] 这种标签
         Thread.CurrentThread.Name ??= "Main";
         // 先打 banner 和版本,再干活
@@ -1861,6 +1863,9 @@ internal static partial class Program
         {
             _server.Open();
             Logger.Log(LogLevel.Info, $"[ZXMS] 已开始监听 0.0.0.0:{_czport}(czport,ZXMC/ZXMM 从这里接入)");
+            // 首启耗时:插件系统改用 R2R 后要盯住这个数(预算 300–900 ms)
+            Logger.Log(LogLevel.Info,
+                $"[ZXMS] 首启耗时 {Stopwatch.GetElapsedTime(bootClock).TotalMilliseconds:F0} ms");
         }
         catch (Exception ex)
         {
