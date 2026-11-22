@@ -223,30 +223,37 @@ public sealed class Probe : IDisposable
     private async Task<(ushort Type, byte[] Data)?> ReadOneAsync(int timeoutMs)
     {
         using var cts = new CancellationTokenSource(timeoutMs);
-        var hdr = new byte[16];
-        var read = 0;
-        while (read < 16)
+        try
         {
-            var n = await _ns.ReadAsync(hdr.AsMemory(read, 16 - read), cts.Token);
-            if (n <= 0) { return null; }
-            read += n;
+            var hdr = new byte[16];
+            var read = 0;
+            while (read < 16)
+            {
+                var n = await _ns.ReadAsync(hdr.AsMemory(read, 16 - read), cts.Token);
+                if (n <= 0) { return null; }
+                read += n;
+            }
+            var type = (ushort)((hdr[8] << 8) | hdr[9]);
+            var flags = (ushort)((hdr[10] << 8) | hdr[11]);
+            var len = (hdr[12] << 24) | (hdr[13] << 16) | (hdr[14] << 8) | hdr[15];
+            var body = new byte[len];
+            var got = 0;
+            while (got < len)
+            {
+                var n = await _ns.ReadAsync(body.AsMemory(got, len - got), cts.Token);
+                if (n <= 0) { return null; }
+                got += n;
+            }
+            if ((flags & SessionCrypto.FlagEncrypted) != 0 && _crypto is not null)
+            {
+                body = _crypto.Decrypt(body);
+            }
+            return (type, body);
         }
-        var type = (ushort)((hdr[8] << 8) | hdr[9]);
-        var flags = (ushort)((hdr[10] << 8) | hdr[11]);
-        var len = (hdr[12] << 24) | (hdr[13] << 16) | (hdr[14] << 8) | hdr[15];
-        var body = new byte[len];
-        var got = 0;
-        while (got < len)
+        catch (OperationCanceledException)
         {
-            var n = await _ns.ReadAsync(body.AsMemory(got, len - got), cts.Token);
-            if (n <= 0) { return null; }
-            got += n;
+            return null; // 超时按「没读到」处理,不许穿透成致命错误把整套结论吞掉
         }
-        if ((flags & SessionCrypto.FlagEncrypted) != 0 && _crypto is not null)
-        {
-            body = _crypto.Decrypt(body);
-        }
-        return (type, body);
     }
 
     /// <summary>收到指定类型的包就返回它;其它包跳过着继续等。</summary>
