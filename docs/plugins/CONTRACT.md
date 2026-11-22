@@ -179,7 +179,7 @@ public sealed class PluginDependencyException : Exception
   "provides": { "api": 2, "decl": ["contract/welcome.decl.cs"] },
 
   "requires": [
-    { "id": "qqbot", "api": ">=2 <3" }
+    { "id": "qqbot", "api": ">=2.0.0 <3.0.0" }
   ],
 
   "files": [
@@ -197,7 +197,7 @@ public sealed class PluginDependencyException : Exception
 | loader | 是 | int[] | 至少一个 ∈ {1} |
 | provides.api | 可选 | int ≥0 | 缺省 0 = 不对外暴露 |
 | provides.decl | 可选 | string[] | ≤3 个、总 ≤64 KB、每文件 ≤1 |
-| requires[] | 可选 | 数组 | id 必填；api 可选，缺省 `>=0` |
+| requires[] | 可选 | 数组 | id 必填；api 可选，缺省 `>=0.0.0` |
 | files[] | 是 | 数组 | path 必填、desc 可选；执行顺序 = 数组顺序 |
 
 四条拒收：requires[].id == 自己 id（E113）；同一 id 重复（E114）；
@@ -220,12 +220,12 @@ provides.api 非整数或负数（E102）；有 decl 但 api=0（E122）。
 | # | 判定 | 错误码 |
 |---|---|---|
 | 1 | 能读到 plugin.json（允许一层包装目录；两层以上报错） | E101 |
-| 2 | JSON 可解析、字段集与类型正确 | E102 |
+| 2 | JSON 可解析、字段集与类型正确；包内条目名归一化后同名（重复条目）同样归此处拒 | E102 |
 | 3 | id 合法且不与内置 / 已发现重复 | E103 |
 | 4 | zxm 包含当前版本 | E104 |
 | 5 | loader 至少一个 ∈ {1} | E104 |
 | 6 | 条目 ≤64、单文件 ≤256 KB、总计 ≤2 MB、路径深度 ≤3、无 .. / 绝对路径 / 盘符；非 .cs / .json 忽略 | E105 |
-| 7 | files[] 每个路径存在；未列出的 .cs 存在时 warn（不失败） | E102 |
+| 7 | files[] 每个路径存在；未列出的 .cs 存在时 warn（不失败）；.dll 等预编译产物 v1 不支持，文案要说明白，不许写成「不在包里」 | E102 |
 | 8 | provides.api 与 provides.decl 一致 | E122 |
 
 ## 九、图阶段

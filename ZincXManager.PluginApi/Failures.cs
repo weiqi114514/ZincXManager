@@ -17,7 +17,7 @@ public enum DependencyFailure
     /// <summary>前置加载失败（编译、入口或 Enter 抛异常）。</summary>
     LoadFailed,
 
-    /// <summary>依赖成环；正常流程不会出现，作为防御。</summary>
+    /// <summary>v1 图先于加载，运行期不成环；此异常仅防御，永不抛出。</summary>
     Cycle,
 
     /// <summary>前置声明的契约版本与要求不相交。</summary>
