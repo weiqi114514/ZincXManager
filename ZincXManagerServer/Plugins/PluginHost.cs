@@ -31,8 +31,8 @@ internal sealed class PluginHost : IDisposable
     internal const int LogMaxChars = 500;
 
     private readonly PluginManifest _manifest; // 清单，提供 id、显示名、对外 api 与 requires
-    private readonly IPluginDependencySource _dependencies; // 前置查询口
-    private readonly IReadOnlyDictionary<string, Func<IPluginService, object>> _proxyFactories; // 生成器产出的代理工厂，键为 pluginId|接口全名，兼容只写 pluginId
+    private IPluginDependencySource? _dependencies; // 前置查询口，退出时置空：它可能持有别的插件实例
+    private IReadOnlyDictionary<string, Func<IPluginService, object>>? _proxyFactories; // 生成器产出的代理工厂，键为 pluginId|接口全名，兼容只写 pluginId；委托指向插件程序集，退出时必须置空
     private readonly PluginIdentity _identity; // 交给插件的身份
     private readonly object _gate = new(); // 保护 _resources 与 _exiting
     private readonly List<IDisposable> _resources = new(); // 按登记顺序保存，撤销时逆序
@@ -267,6 +267,9 @@ internal sealed class PluginHost : IDisposable
         PluginLoadContext? loadContext = _loadContext;
         _loadContext = null;
         _service = null;
+        // 依赖口与代理工厂委托都指向插件程序集：不置空会把上下文钉住
+        _dependencies = null;
+        _proxyFactories = null;
         if (loadContext is null) return true;
         return loadContext.Unload();
     }
@@ -312,13 +315,15 @@ internal sealed class PluginHost : IDisposable
     internal IPluginService Require(string pluginId)
     {
         ArgumentNullException.ThrowIfNull(pluginId);
+        IPluginDependencySource dependencies = _dependencies ?? throw new PluginDependencyException(pluginId, DependencyFailure.Unavailable,
+            $"插件 {Id} 已退出，不能再取前置 {pluginId}");
         if (!IsDeclared(pluginId))
         {
             throw new PluginDependencyException(pluginId, DependencyFailure.NotDeclared,
                 $"插件 {Id} 没有在 requires 里声明 {pluginId}");
         }
 
-        PluginState? upstream = _dependencies.FindState(pluginId);
+        PluginState? upstream = dependencies.FindState(pluginId);
         if (upstream is null)
         {
             throw new PluginDependencyException(pluginId, DependencyFailure.NotFound,
@@ -337,7 +342,7 @@ internal sealed class PluginHost : IDisposable
                 $"前置插件 {pluginId} 加载失败：{upstream.Describe()}");
         }
 
-        IPluginService? service = _dependencies.FindService(pluginId);
+        IPluginService? service = dependencies.FindService(pluginId);
         if (service is null)
         {
             throw new PluginDependencyException(pluginId, DependencyFailure.Unavailable,
@@ -358,8 +363,10 @@ internal sealed class PluginHost : IDisposable
         // 生成器按 pluginId|接口全名 登记；旧形态只写 pluginId，留作兼容
         Func<IPluginService, object>? factory;
         string interfaceKey = pluginId + "|" + typeof(T).FullName;
-        if (!_proxyFactories.TryGetValue(interfaceKey, out factory) &&
-            !_proxyFactories.TryGetValue(pluginId, out factory))
+        IReadOnlyDictionary<string, Func<IPluginService, object>>? factories = _proxyFactories;
+        if (factories is null ||
+            (!factories.TryGetValue(interfaceKey, out factory) &&
+             !factories.TryGetValue(pluginId, out factory)))
         {
             throw new PluginDependencyException(pluginId, DependencyFailure.NoProxy,
                 $"插件 {Id} 没有 [ZxmProxy(\"{pluginId}\")] 声明，拿不到 {typeof(T).Name} 的强类型代理");

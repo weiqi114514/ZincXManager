@@ -11,6 +11,12 @@ const string DebugChat = @"E:\report\ZincXManager\ZincXManagerChat\bin\Debug\net
 
 var results = new List<SuiteResult>();
 
+// --only 39m:矩阵六组各一次,验证「上下文在帧内创建、判定在另一帧」这条规则
+if (Array.Exists(args, a => string.Equals(a, GeneratorSuite.MatrixSuiteCode, StringComparison.OrdinalIgnoreCase)))
+{
+    return GeneratorSuite.RunMatrixProbes();
+}
+
 // --only 31 / --only 31,32:只跑指定套件;不给参数 = 全跑(保持原行为)
 if (!SuiteFilter.Init(args)) { return 2; }
 

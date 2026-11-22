@@ -102,10 +102,10 @@ internal sealed class PluginLoadContext : IDisposable
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool VerifyCollected(WeakReference contextRef)
     {
-        // 终结器队列常常把回收拖到下一轮，单次 Collect 不足以判定
+        // 终结器队列常常把回收拖到下一轮；阻塞式回收才当轮就能判
         for (int round = 0; round < 10 && contextRef.IsAlive; round++)
         {
-            GC.Collect();
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
             GC.WaitForPendingFinalizers();
         }
 

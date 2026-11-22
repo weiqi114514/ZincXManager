@@ -53,6 +53,7 @@ public sealed class ProxyGenerator : IIncrementalGenerator
     {
         var contracts = new Dictionary<string, (string PluginId, INamedTypeSymbol Contract)>(StringComparer.Ordinal);
         var registration = new List<(string Key, string ProxyFullName)>();
+        var owners = new Dictionary<string, string>(StringComparer.Ordinal); // 工厂键 → 首个请求它的类
         bool failed = false;
 
         foreach (SyntaxTree tree in compilation.SyntaxTrees)
@@ -72,13 +73,27 @@ public sealed class ProxyGenerator : IIncrementalGenerator
                 }
 
                 string pluginId = ReadPluginId(classSymbol);
+                string className = classSymbol.ToDisplayString();
                 foreach (INamedTypeSymbol contract in ScanServiceCalls(model, declaration))
                 {
                     string fullName = contract.ToDisplayString();
+                    string key = pluginId + "|" + fullName;
+                    if (owners.TryGetValue(key, out string? firstOwner))
+                    {
+                        if (!string.Equals(firstOwner, className, StringComparison.Ordinal))
+                        {
+                            // 同键两个提供方：保留先到的并告警，静默覆盖会让作者查不出为什么调不到自己的实现
+                            ReportDuplicateProvider(production, declaration, key, firstOwner, className);
+                        }
+
+                        continue;
+                    }
+
+                    owners.Add(key, className);
                     if (!contracts.ContainsKey(fullName))
                     {
                         contracts.Add(fullName, (pluginId, contract));
-                        registration.Add((pluginId + "|" + fullName, ProxyFullNameOf(contract)));
+                        registration.Add((key, ProxyFullNameOf(contract)));
                     }
                 }
             }
@@ -318,6 +333,30 @@ public sealed class ProxyGenerator : IIncrementalGenerator
             new DiagnosticDescriptor(id, "插件契约生成失败", message, "ZincXManager", DiagnosticSeverity.Error, true),
             location));
     }
+
+    /// <summary>同一工厂键被两个类请求：保留先到的，只告警不失败。</summary>
+    /// <param name="production">诊断出口。</param>
+    /// <param name="declaration">后到的那个类声明。</param>
+    /// <param name="key">工厂键。</param>
+    /// <param name="firstOwner">先到的类全名。</param>
+    /// <param name="secondOwner">后到的类全名。</param>
+    private static void ReportDuplicateProvider(SourceProductionContext production,
+        ClassDeclarationSyntax declaration, string key, string firstOwner, string secondOwner)
+    {
+        production.ReportDiagnostic(Diagnostic.Create(
+            DuplicateProvider,
+            declaration.Identifier.GetLocation(),
+            key, firstOwner, secondOwner));
+    }
+
+    /// <summary>代理键重复的诊断描述符：警告，不阻断编译。</summary>
+    private static readonly DiagnosticDescriptor DuplicateProvider = new(
+        "ZXMGEN014",
+        "代理工厂键重复",
+        "代理工厂键 {0} 重复：{1} 与 {2} 都请求它；保留第一个 {1}",
+        "ZincXManager",
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
 
     /// <summary>把字符串字面量里的反斜杠与引号转义。</summary>
     /// <param name="value">原值。</param>

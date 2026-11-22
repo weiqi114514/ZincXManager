@@ -2,6 +2,8 @@ using System; // StringComparison、IDisposable、InvalidOperationException
 using System.Collections.Generic; // List、IReadOnlyList
 using System.IO; // Directory、File、Path、TextWriter、StringWriter
 using System.IO.Compression; // ZipArchive、ZipArchiveMode（只有测试造包，生产侧不许直接读 zip）
+using System.Reflection; // Assembly
+using System.Runtime.CompilerServices; // MethodImplAttribute、MethodImplOptions
 using System.Text; // UTF8Encoding
 using System.Threading; // CancellationToken
 using System.Threading.Tasks; // Task
@@ -93,15 +95,31 @@ public static class PluginCompilerSuite
         r.Add("hello 源码九行", HelloSource.TrimEnd('\n').Split('\n').Length == 9,
             $"{HelloSource.TrimEnd('\n').Split('\n').Length} 行");
 
-        var alc = new PluginLoadContext(helloId);
-        alc.LoadFromBytes(result.AssemblyBytes!);
-        IZxmPlugin instance = CreateInstance(alc.Assembly!);
-        var host = new PluginHost(manifest, alc, instance, new NoDependencies());
-        string output = CaptureConsole(() => host.TryEnter(out _, out _));
+        // 装载在独立帧里，用例帧只拿宿主与字符串；停在另一帧里做（帧规则见 GeneratorSuite 类头）
+        (PluginHost host, string output) = StartHelloOnce(result.AssemblyBytes!, manifest);
         r.Add("载入后控制台出现 [plugin:hello] hello world",
             output.Contains("[plugin:hello] hello world", StringComparison.Ordinal), Tail(output));
-        host.Exit();
+        ExitHostQuiet(host);
     }
+
+    /// <summary>装载 hello 并进入：装载、发现、实例化都在本帧，调用方只拿宿主与输出。</summary>
+    /// <param name="image">编译产出的程序集字节。</param>
+    /// <param name="manifest">清单。</param>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (PluginHost Host, string Output) StartHelloOnce(byte[] image, PluginManifest manifest)
+    {
+        PluginLoadContext context = new("hello");
+        Assembly assembly = context.LoadFromBytes(image);
+        IZxmPlugin instance = CreateInstance(assembly);
+        var host = new PluginHost(manifest, context, instance, new NoDependencies());
+        string output = CaptureConsole(() => host.TryEnter(out _, out _));
+        return (host, output);
+    }
+
+    /// <summary>在另一帧里调 Exit：本帧不许持有程序集或插件实例。</summary>
+    /// <param name="host">要停止的宿主。</param>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool ExitHostQuiet(PluginHost host) => host.Exit();
 
     /// <summary>白名单外程序集必须诊断成 E130，且文案带转发到的程序集名与文件:行。</summary>
     private static void RunConsoleBannedCase(SuiteResult r, string root)

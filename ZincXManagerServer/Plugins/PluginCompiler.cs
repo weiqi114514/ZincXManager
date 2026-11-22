@@ -233,7 +233,7 @@ internal sealed class PluginCompiler
                 $"[plugin:{manifest.Id}] 生成器：诊断 {generatorDiagnostics.Length} 条，产出 " +
                 string.Join("、", generatedCompilation.SyntaxTrees.Select(static t => t.FilePath)
                     .Where(static p => p.EndsWith(".g.cs", StringComparison.Ordinal))));
-            if (CollectGeneratorErrors(generatorDiagnostics, out string? generatorError))
+            if (CollectGeneratorErrors(manifest.Id, generatorDiagnostics, out string? generatorError))
             {
                 return Fail(manifest.Id, PluginErrors.CompileError, generatorError!, stopwatch);
             }
@@ -472,13 +472,21 @@ internal sealed class PluginCompiler
         return true;
     }
 
-    /// <summary>生成器诊断转 E130 文案；生成器报的位置就是作者文件与行，走同一套格式化。</summary>
+    /// <summary>生成器诊断分级处理：Warning 转日志（不阻断编译，作者仍要看见），Error 转 E130 文案。</summary>
+    /// <remarks>Error 与 Warning 共用同一套格式化，位置就是作者文件与行，别另写一套。</remarks>
+    /// <param name="pluginId">插件 id，用于日志前缀。</param>
     /// <param name="diagnostics">生成器返回的诊断。</param>
     /// <param name="errorText">错误文案。</param>
     /// <returns>有错误则真。</returns>
-    private bool CollectGeneratorErrors(ImmutableArray<Diagnostic> diagnostics, out string? errorText)
+    private bool CollectGeneratorErrors(string pluginId, ImmutableArray<Diagnostic> diagnostics, out string? errorText)
     {
         errorText = null;
+        foreach (Diagnostic warning in diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Warning))
+        {
+            // 警告不阻断编译，但作者必须看得见（例如同一工厂键被两个类请求）
+            Logger.Log(LogLevel.Warning, $"[plugin:{pluginId}] 生成器警告：{Sanitize(warning.ToString())}");
+        }
+
         var errors = diagnostics
             .Where(static d => d.Severity == DiagnosticSeverity.Error)
             .OrderBy(static d => d.Location.SourceTree?.FilePath ?? string.Empty, StringComparer.Ordinal)
