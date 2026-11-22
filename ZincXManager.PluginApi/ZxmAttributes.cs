@@ -38,3 +38,11 @@ public sealed class ZxmProxyAttribute : Attribute
     /// <summary>被依赖插件的 id。</summary>
     public string PluginId { get; }
 }
+
+/// <summary>
+/// 标记本类是插件入口且有意不 sealed；缺少该标记的未 sealed 入口类只记 warn。
+/// </summary>
+[AttributeUsage(AttributeTargets.Class)] // Inherited 取默认 true：派生类继承声明
+public sealed class ZxmPluginAttribute : Attribute
+{
+}

@@ -88,6 +88,11 @@ public sealed class ZxmProxyAttribute : Attribute
     public ZxmProxyAttribute(string pluginId);
 }
 
+[AttributeUsage(AttributeTargets.Class)]
+public sealed class ZxmPluginAttribute : Attribute
+{
+}
+
 public enum DependencyFailure
 {
     NotDeclared, NotFound, Disabled, LoadFailed,
@@ -152,6 +157,14 @@ public sealed class PluginDependencyException : Exception
 - null → 写 `(null)`，不抛。
 - 线程：可能在任意线程被调用，宿主实现必须线程安全。
 - 这是 v1 唯一的能力。
+
+### [ZxmPlugin]
+
+- 标在插件入口类上，声明「这个类是被有意保留的入口」，供入口发现区分「有意不 sealed」与「疑似漏写 sealed」。
+- 无参数；AllowMultiple = false；Inherited 取默认 true，派生类继承该声明。
+- 入口发现：候选类型未 sealed 且没有 [ZxmPlugin] → 只记 warn，不影响加载。
+- 不授予任何能力（v1 仍只有 Log），也不改变 Enter / Exit 的调用路径。
+- 加它属第十三节表格第 2 行「给 PluginApi 加一个可选特性」：兼容变更。
 
 ## 六、manifest 规范
 
@@ -295,6 +308,15 @@ Discovered → Rejected(终态，直到文件变化)
 | 改状态文案 | 不许（OPS 文档与测试断言依赖逐字） |
 | 改 Track 撤销顺序 | 不许（I3） |
 | 改 ALC 委托规则（P1） | 不许（类型身份） |
+
+已记录的变更：
+
+| 日期 | 变更 | 类型 | 说明 |
+|---|---|---|---|
+| 2026-11-22 | 新增 [ZxmPlugin] 标记特性 | 兼容（本表第 2 行） | 入口发现用；无参数、不授予能力、不影响 Enter/Exit |
+| 2026-11-22 | 接受 ZxmServiceAttribute.PluginId / ZxmProxyAttribute.PluginId 只读属性与两个特性的公开构造 | 实现必需 | 第四节代码块按签名书写；落地时补构造与取参属性，成员语义不变 |
+| 2026-11-22 | 两个特性标 Inherited = false（ZxmProxyAttribute 另带 AllowMultiple = true） | 语义澄清 | 派生类不继承服务/代理声明，避免跨类型串味 |
+| 2026-11-22 | 行数上限口径 = 代码行（不含空行与纯注释行） | 口径澄清 | 中文 /// 注释是代码规范强制项，不占代码行预算 |
 
 ## 十四、一句话
 
