@@ -1,0 +1,410 @@
+using System; // 提供 ArgumentNullException、IDisposable、InvalidOperationException
+using System.Collections.Generic; // 提供 IReadOnlyDictionary、IReadOnlyList
+using System.Runtime.CompilerServices; // 提供 MethodImpl、MethodImplOptions
+using System.Threading; // 提供 Monitor
+using ZincXManager.PluginApi; // 提供 IZxmPlugin、IPluginContext、IPluginService、PluginIdentity、PluginDependencyException、DependencyFailure
+using ZincXManagerShared.Logging; // 提供 Logger、LogLevel
+
+namespace ZincXManagerServer.Plugins;
+
+/// <summary>
+/// 宿主向插件暴露的前置服务查询口：Require 只问它，不直接碰注册表，避免循环依赖。
+/// </summary>
+internal interface IPluginDependencySource
+{
+    /// <summary>取一个前置正在运行的服务；不可用返回 null。</summary>
+    /// <param name="pluginId">前置插件 id。</param>
+    IPluginService? FindService(string pluginId);
+
+    /// <summary>取一个前置的当前状态；未发现该 id 返回 null。</summary>
+    /// <param name="pluginId">前置插件 id。</param>
+    PluginState? FindState(string pluginId);
+}
+
+/// <summary>
+/// 一个已载入插件的运行宿主：Enter/Exit 生命周期、Track 撤销清单、日志输出与依赖获取。
+/// <para>本类不判断包是否该加载，那是门禁与注册表的职责。</para>
+/// </summary>
+internal sealed class PluginHost : IDisposable
+{
+    /// <summary>日志单行上限，含 [plugin:&lt;id&gt;] 前缀；超出部分截掉并追加「…」。</summary>
+    internal const int LogMaxChars = 500;
+
+    private readonly PluginManifest _manifest; // 清单，提供 id、显示名、对外 api 与 requires
+    private readonly IPluginDependencySource _dependencies; // 前置查询口
+    private readonly IReadOnlyDictionary<string, Func<IPluginService, object>> _proxyFactories; // 生成器产出的代理工厂，键为前置 id
+    private readonly PluginIdentity _identity; // 交给插件的身份
+    private readonly object _gate = new(); // 保护 _resources 与 _exiting
+    private readonly List<IDisposable> _resources = new(); // 按登记顺序保存，撤销时逆序
+    private PluginLoadContext? _loadContext; // 装配上下文，退出时由本类卸下并置空
+    private IZxmPlugin? _instance; // 插件入口实例，退出时置空，否则装配上下文回收不掉
+    private bool _exiting; // Exit 已开始：之后 Track 一律拒绝
+    private bool? _unloadedCleanly; // 卸载结果，用于幂等返回
+    private IPluginService? _service; // Enter 返回的服务
+
+    /// <summary>建立一个插件宿主。</summary>
+    /// <param name="manifest">已通过门禁的清单。</param>
+    /// <param name="loadContext">已载入插件程序集的装配上下文。</param>
+    /// <param name="instance">插件入口实例。</param>
+    /// <param name="dependencies">前置查询口。</param>
+    /// <param name="proxyFactories">代理工厂表，可为 null（没有源生成器产物时）。</param>
+    internal PluginHost(
+        PluginManifest manifest,
+        PluginLoadContext loadContext,
+        IZxmPlugin instance,
+        IPluginDependencySource dependencies,
+        IReadOnlyDictionary<string, Func<IPluginService, object>>? proxyFactories = null)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(loadContext);
+        ArgumentNullException.ThrowIfNull(instance);
+        ArgumentNullException.ThrowIfNull(dependencies);
+
+        _manifest = manifest;
+        _loadContext = loadContext;
+        _instance = instance;
+        _dependencies = dependencies;
+        _proxyFactories = proxyFactories ?? new Dictionary<string, Func<IPluginService, object>>(StringComparer.Ordinal);
+        _identity = new PluginIdentity(manifest.Id, manifest.Name, manifest.ProvidesApi);
+        State = new PluginState(manifest.Id, PluginStateKind.Compiling);
+    }
+
+    /// <summary>插件 id。</summary>
+    internal string Id => _manifest.Id;
+
+    /// <summary>本插件的状态；宿主在 Enter/Exit 时自行推进。</summary>
+    internal PluginState State { get; }
+
+    /// <summary>Enter 返回的服务；未进入或已退出时为 null。</summary>
+    internal IPluginService? Service => _service;
+
+    /// <summary>退出是否已开始。</summary>
+    internal bool IsExiting
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _exiting;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 调用插件 Enter；异常一律收住并转成错误码，不让宿主崩。
+    /// </summary>
+    /// <param name="errorCode">失败时的错误码。</param>
+    /// <param name="detail">失败时的中文说明。</param>
+    /// <returns>进入成功返回 true。</returns>
+    internal bool TryEnter(out string errorCode, out string detail)
+    {
+        errorCode = PluginErrors.EnterFailed;
+        detail = string.Empty;
+
+        IZxmPlugin? instance;
+        lock (_gate)
+        {
+            if (_exiting || _instance is null)
+            {
+                detail = "已退出，不能再进入";
+                return false;
+            }
+
+            instance = _instance;
+        }
+
+        var context = new HostContext(this);
+        try
+        {
+            _service = instance.Enter(context);
+        }
+        catch (PluginDependencyException ex)
+        {
+            // 依赖不可用属于启动前置条件不满足，与真正的 Enter 崩溃分开记
+            errorCode = PluginErrors.DependencyMissing;
+            detail = $"依赖 {ex.PluginId} 不可用（{ex.Reason}）：{ex.Message}";
+            State.Kind = PluginStateKind.CompileFailed;
+            State.ErrorCode = errorCode;
+            State.Detail = detail;
+            Logger.Log(LogLevel.Error, $"[plugin:{Id}] Enter 失败：{detail}");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            detail = $"{ex.GetType().Name}: {ex.Message}";
+            State.Kind = PluginStateKind.CompileFailed;
+            State.ErrorCode = errorCode;
+            State.Detail = detail;
+            Logger.Log(LogLevel.Error, $"[plugin:{Id}] Enter 抛异常：{detail}");
+            return false;
+        }
+
+        State.Kind = PluginStateKind.Running;
+        State.ErrorCode = null;
+        State.Detail = null;
+        Logger.Log(LogLevel.Info, $"[plugin:{Id}] 已进入，对外 api={_manifest.ProvidesApi}");
+        return true;
+    }
+
+    /// <summary>
+    /// 按契约顺序退出：Track 逆序撤销 → 插件 Exit → 卸载装配上下文。
+    /// <para>单个副作用 Dispose 抛异常不影响其余撤销。</para>
+    /// </summary>
+    /// <returns>装配上下文是否真被回收；false 即卸载残留。</returns>
+    internal bool Exit()
+    {
+        lock (_gate)
+        {
+            if (_unloadedCleanly.HasValue)
+            {
+                return _unloadedCleanly.Value;
+            }
+
+            if (_exiting)
+            {
+                // 已有线程在拆解：等它出结论，两个调用方必须拿到同一个值
+                while (_unloadedCleanly is null)
+                {
+                    Monitor.Wait(_gate);
+                }
+
+                return _unloadedCleanly.Value;
+            }
+
+            _exiting = true;
+        }
+
+        // 撤销清单里可能有插件类型实例：必须留在这之外的独立帧，否则 Exit 帧把它钉到卸载判定之后
+        DisposeTrackedResources();
+
+        bool freed;
+        try
+        {
+            freed = ShutdownCore();
+        }
+        catch (Exception ex)
+        {
+            // 卸载阶段异常同样不能把进程留在半退出状态
+            Logger.Log(LogLevel.Error, $"[plugin:{Id}] 卸载装配上下文失败：{ex.GetType().Name}: {ex.Message}");
+            freed = false;
+        }
+
+        lock (_gate)
+        {
+            // 结论只写一次，唤醒的等待者读到的就是这一份
+            _unloadedCleanly = freed;
+
+            if (freed)
+            {
+                State.Kind = PluginStateKind.Stopped;
+                State.ErrorCode = null;
+                State.Detail = null;
+            }
+            else
+            {
+                // 如实显示：卸载残留只有重启才能彻底解决
+                State.Kind = PluginStateKind.Residue;
+                State.ErrorCode = PluginErrors.UnloadResidue;
+                State.Detail = "内存未释放，重启后彻底卸载";
+            }
+
+            Monitor.PulseAll(_gate);
+        }
+
+        Logger.Log(freed ? LogLevel.Info : LogLevel.Warning,
+            $"[plugin:{Id}] {(freed ? "已退出并卸载" : "退出但装配上下文未回收")}");
+        return freed;
+    }
+
+    /// <summary>
+    /// 独立栈帧里逆序撤销副作用：Exit 帧若仍持有插件实例，回收判定就会误判残留。
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void DisposeTrackedResources()
+    {
+        IDisposable[] snapshot;
+        lock (_gate)
+        {
+            snapshot = _resources.ToArray();
+            _resources.Clear();
+        }
+
+        // 逆序撤销：后登记的先撤销，与插件内资源依赖方向相反
+        for (int i = snapshot.Length - 1; i >= 0; i--)
+        {
+            try
+            {
+                snapshot[i].Dispose();
+            }
+            catch (Exception ex)
+            {
+                Logger.Log(LogLevel.Error, $"[plugin:{Id}] 撤销资源抛异常：{ex.GetType().Name}: {ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// 独立栈帧里断开插件引用再卸载：宿主对象被外部持有时残留判定仍要准。
+    /// </summary>
+    /// <returns>装配上下文是否真被回收。</returns>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool ShutdownCore()
+    {
+        IZxmPlugin? instance = _instance;
+        _instance = null;
+        try
+        {
+            instance?.Exit();
+        }
+        catch (Exception ex)
+        {
+            // 契约要求实现里不许抛；真抛了也继续卸载
+            Logger.Log(LogLevel.Error, $"[plugin:{Id}] Exit 抛异常：{ex.GetType().Name}: {ex.Message}");
+        }
+
+        instance = null;
+
+        PluginLoadContext? loadContext = _loadContext;
+        _loadContext = null;
+        _service = null;
+        if (loadContext is null) return true;
+        return loadContext.Unload();
+    }
+
+    /// <inheritdoc />
+    public void Dispose() => Exit();
+
+    /// <summary>登记一个可撤销副作用。</summary>
+    /// <param name="resource">要登记的资源。</param>
+    /// <exception cref="ArgumentNullException">resource 为 null。</exception>
+    /// <exception cref="InvalidOperationException">退出已开始。</exception>
+    internal void Track(IDisposable resource)
+    {
+        ArgumentNullException.ThrowIfNull(resource);
+        lock (_gate)
+        {
+            if (_exiting)
+            {
+                throw new InvalidOperationException($"插件 {Id} 已开始退出，不能再登记副作用");
+            }
+
+            _resources.Add(resource);
+        }
+    }
+
+    /// <summary>写一行日志；null 记 (null)，含前缀超长截断加「…」。</summary>
+    /// <param name="message">一行文本。</param>
+    internal void WriteLog(string? message)
+    {
+        // 规范要求「含前缀」共 500 字符，所以先拼整行再判长度，超出的前缀与正文一起被截
+        string line = $"[plugin:{Id}] {message ?? "(null)"}";
+        if (line.Length > LogMaxChars)
+        {
+            line = string.Concat(line.AsSpan(0, LogMaxChars), "…");
+        }
+
+        // 截断与拼接都是纯局部操作，Logger 自身保证多线程安全
+        Logger.Log(LogLevel.Info, line);
+    }
+
+    /// <summary>按 id 取前置服务；失败一律抛 PluginDependencyException。</summary>
+    /// <param name="pluginId">前置插件 id。</param>
+    internal IPluginService Require(string pluginId)
+    {
+        ArgumentNullException.ThrowIfNull(pluginId);
+        if (!IsDeclared(pluginId))
+        {
+            throw new PluginDependencyException(pluginId, DependencyFailure.NotDeclared,
+                $"插件 {Id} 没有在 requires 里声明 {pluginId}");
+        }
+
+        PluginState? upstream = _dependencies.FindState(pluginId);
+        if (upstream is null)
+        {
+            throw new PluginDependencyException(pluginId, DependencyFailure.NotFound,
+                $"前置插件 {pluginId} 不存在");
+        }
+
+        if (upstream.Kind == PluginStateKind.Stopped)
+        {
+            throw new PluginDependencyException(pluginId, DependencyFailure.Disabled,
+                $"前置插件 {pluginId} 已被物理关闭");
+        }
+
+        if (upstream.Kind is PluginStateKind.Rejected or PluginStateKind.CompileFailed)
+        {
+            throw new PluginDependencyException(pluginId, DependencyFailure.LoadFailed,
+                $"前置插件 {pluginId} 加载失败：{upstream.Describe()}");
+        }
+
+        IPluginService? service = _dependencies.FindService(pluginId);
+        if (service is null)
+        {
+            throw new PluginDependencyException(pluginId, DependencyFailure.Unavailable,
+                $"前置插件 {pluginId} 尚未提供可用服务：{upstream.Describe()}");
+        }
+
+        return service;
+    }
+
+    /// <summary>取前置的强类型代理；调用方类上没有 [ZxmProxy] 时抛 NoProxy。</summary>
+    /// <typeparam name="T">代理类型。</typeparam>
+    /// <param name="pluginId">前置插件 id。</param>
+    internal T ServiceOf<T>(string pluginId) where T : class
+    {
+        ArgumentNullException.ThrowIfNull(pluginId);
+
+        // 先判代理声明：没写 [ZxmProxy] 的类连查依赖的资格都没有，报错也更贴近原因
+        if (!_proxyFactories.TryGetValue(pluginId, out Func<IPluginService, object>? factory))
+        {
+            throw new PluginDependencyException(pluginId, DependencyFailure.NoProxy,
+                $"插件 {Id} 没有 [ZxmProxy(\"{pluginId}\")] 声明，拿不到强类型代理");
+        }
+
+        IPluginService service = Require(pluginId);
+        if (factory(service) is not T proxy)
+        {
+            throw new PluginDependencyException(pluginId, DependencyFailure.ApiMismatch,
+                $"前置插件 {pluginId} 的代理类型与 {typeof(T).Name} 不符");
+        }
+
+        return proxy;
+    }
+
+    private bool IsDeclared(string pluginId)
+    {
+        IReadOnlyList<PluginRequirement> requires = _manifest.Requires;
+        for (int i = 0; i < requires.Count; i++)
+        {
+            if (string.Equals(requires[i].Id, pluginId, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>交给插件的上下文实现；一切能力都转回宿主，不另存状态。</summary>
+    private sealed class HostContext : IPluginContext
+    {
+        private readonly PluginHost _host; // 唯一拥有者
+
+        internal HostContext(PluginHost host) => _host = host;
+
+        /// <inheritdoc />
+        public PluginIdentity Self => _host._identity;
+
+        /// <inheritdoc />
+        public IPluginService Require(string pluginId) => _host.Require(pluginId);
+
+        /// <inheritdoc />
+        public T Service<T>(string pluginId) where T : class => _host.ServiceOf<T>(pluginId);
+
+        /// <inheritdoc />
+        public void Track(IDisposable resource) => _host.Track(resource);
+
+        /// <inheritdoc />
+        public void Log(string message) => _host.WriteLog(message);
+    }
+}
