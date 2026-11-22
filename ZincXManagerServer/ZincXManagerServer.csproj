@@ -34,6 +34,8 @@
     <ProjectReference Include="..\ZincXManagerShared\ZincXManagerShared.csproj" />
     <!-- 插件契约:插件与宿主共用的唯一程序集,发布时排除出单文件 -->
     <ProjectReference Include="..\ZincXManager.PluginApi\ZincXManager.PluginApi.csproj" ExcludeFromSingleFile="true" />
+    <!-- 运行期驱动插件源生成器:与主工程同版本 Roslyn,随主程序打包进单文件 -->
+    <ProjectReference Include="..\ZincXManager.PluginApi.Generator\ZincXManager.PluginApi.Generator.csproj" PrivateAssets="all" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1239,6 +1239,11 @@ if (SuiteFilter.Want()) {
     await ZincXManagerTests.PluginRegistrySuite.RunAsync(results);
 }
 
+// ================= 套件 39:插件生成器(服务包装 / 跨插件代理 / 依赖通道,纯进程内单测) =================
+if (SuiteFilter.Want()) {
+    await ZincXManagerTests.GeneratorSuite.RunAsync(results);
+}
+
 // ================= 汇总 =================
 Console.WriteLine();
 Console.WriteLine("================= 总表 =================");
@@ -1263,7 +1268,7 @@ return totalFail == 0 ? 0 : 1;
 internal static class SuiteFilter
 {
     /// <summary>套件总数(与 Program.cs 里的套件块数量一致)。</summary>
-    public const int TotalSuites = 38;
+    public const int TotalSuites = 39;
 
     private static HashSet<int>? _only;   // 选中的套件编号;null = 全跑
     private static int _cursor;           // 当前套件块序号,每调用一次 Want 前进一格

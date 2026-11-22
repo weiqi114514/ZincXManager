@@ -650,7 +650,17 @@ public static class PluginCompilerSuite
     private const string ServiceDriftSource = """
     using ZincXManager.PluginApi;
 
+    public interface IDrift
+    {
+        string Echo(string text);
+    }
+
     [ZxmService("svcdrift", Api = 1)]
+    public sealed class DriftService : IDrift
+    {
+        public string Echo(string text) => text;
+    }
+
     public sealed class HelloPlugin : IZxmPlugin
     {
         public IPluginService? Enter(IPluginContext ctx) => null;

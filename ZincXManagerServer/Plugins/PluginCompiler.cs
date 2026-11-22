@@ -1,5 +1,6 @@
 using System; // 提供 StringComparison、StringComparer、ArgumentException
 using System.Collections.Generic; // 提供 List、IReadOnlyList
+using System.Collections.Immutable; // 提供 ImmutableArray
 using System.IO; // 提供 File、MemoryStream、Path、Directory
 using System.Linq; // 提供 OrderBy、ThenBy、Where
 using System.Reflection; // 提供 Assembly、ConstructorInfo、GetCustomAttribute
@@ -11,6 +12,7 @@ using Microsoft.CodeAnalysis; // 提供 Diagnostic、MetadataReference、SyntaxT
 using Microsoft.CodeAnalysis.CSharp; // 提供 CSharpCompilation、CSharpParseOptions、LanguageVersion、SyntaxKind
 using Microsoft.CodeAnalysis.CSharp.Syntax; // 提供 CompilationUnitSyntax、GlobalStatementSyntax、MethodDeclarationSyntax
 using ZincXManager.PluginApi; // 提供 IZxmPlugin、ZxmPluginAttribute、ZxmServiceAttribute
+using ZincXManager.PluginApi.Generator; // 提供插件源生成器的三个生成器类型
 using ZincXManagerShared.Logging; // 提供 Logger、LogLevel
 
 namespace ZincXManagerServer.Plugins;
@@ -178,6 +180,13 @@ internal sealed class PluginCompiler
                 return Fail(manifest.Id, PluginErrors.CompileTimeout, $"编译超过 {CompileTimeout.TotalSeconds:0} 秒未完成", stopwatch);
             }
 
+            // 第 5.1 步：前置 decl 的命名空间转成 global using
+            // 每棵语法树是独立编译单元，普通 using 不跨树，单独塞一棵树等于没写
+            if (BuildGlobalUsings(manifest.Id, source.Kind, injectedDecls) is SyntaxTree usingsTree)
+            {
+                trees.Add(usingsTree);
+            }
+
             // 第 5.5 步：程序形态。有 Main 或顶层语句说明写成了可执行程序，中文文案直接报原因
             if (HasProgramShape(trees, out string? shapeDetail))
             {
@@ -207,6 +216,29 @@ internal sealed class PluginCompiler
                     allowUnsafe: false,
                     deterministic: true,
                     nullableContextOptions: NullableContextOptions.Enable));
+
+            // 第 6.1 步：驱动插件源生成器。生成器只看语法与语义，不做 I/O
+            GeneratorDriver driver = CSharpGeneratorDriver.Create(
+                generators: new ISourceGenerator[]
+                {
+                    new BootstrapGenerator().AsSourceGenerator(),
+                    new ServiceGenerator().AsSourceGenerator(),
+                    new ProxyGenerator().AsSourceGenerator()
+                },
+                parseOptions: ParseOptions);
+            driver.RunGeneratorsAndUpdateCompilation(compilation, out Compilation generatedCompilation,
+                out ImmutableArray<Diagnostic> generatorDiagnostics);
+            // 生成器静默不产出时最难查，这里留一行可对照的计数
+            Logger.Log(LogLevel.Debug,
+                $"[plugin:{manifest.Id}] 生成器：诊断 {generatorDiagnostics.Length} 条，产出 " +
+                string.Join("、", generatedCompilation.SyntaxTrees.Select(static t => t.FilePath)
+                    .Where(static p => p.EndsWith(".g.cs", StringComparison.Ordinal))));
+            if (CollectGeneratorErrors(generatorDiagnostics, out string? generatorError))
+            {
+                return Fail(manifest.Id, PluginErrors.CompileError, generatorError!, stopwatch);
+            }
+
+            compilation = (CSharpCompilation)generatedCompilation;
 
             if (CollectDiagnostics(compilation, token, out string? errorText))
             {
@@ -440,6 +472,27 @@ internal sealed class PluginCompiler
         return true;
     }
 
+    /// <summary>生成器诊断转 E130 文案；生成器报的位置就是作者文件与行，走同一套格式化。</summary>
+    /// <param name="diagnostics">生成器返回的诊断。</param>
+    /// <param name="errorText">错误文案。</param>
+    /// <returns>有错误则真。</returns>
+    private bool CollectGeneratorErrors(ImmutableArray<Diagnostic> diagnostics, out string? errorText)
+    {
+        errorText = null;
+        var errors = diagnostics
+            .Where(static d => d.Severity == DiagnosticSeverity.Error)
+            .OrderBy(static d => d.Location.SourceTree?.FilePath ?? string.Empty, StringComparer.Ordinal)
+            .ThenBy(static d => d.Location.SourceSpan.Start)
+            .ToList();
+        if (errors.Count == 0) return false;
+
+        errorText = FormatDiagnostics(errors);
+        return true;
+    }
+
+    /// <summary>把诊断列表拼成多行文案；超过上限折叠计数。</summary>
+    /// <param name="diagnostics">已排序的诊断。</param>
+    /// <returns>中文文案。</returns>
     private string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics)
     {
         var lines = new List<string>();
@@ -468,6 +521,67 @@ internal sealed class PluginCompiler
         return kind == PluginSourceKind.Zip
             ? pluginId + ".zip!" + relativePath
             : pluginId + "/!" + relativePath;
+    }
+
+    /// <summary>把注入 decl 里的 using 提成 global using；跨树可见性只能这么给。</summary>
+    /// <param name="pluginId">插件 id，用于合成路径。</param>
+    /// <param name="kind">包形态，决定合成路径前缀。</param>
+    /// <param name="injectedDecls">注入的 decl 源码。</param>
+    /// <returns>using 树；没有可转的 using 时返回 null。</returns>
+    private static SyntaxTree? BuildGlobalUsings(string pluginId, PluginSourceKind kind,
+        IReadOnlyList<string> injectedDecls)
+    {
+        var namespaces = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (string decl in injectedDecls)
+        {
+            // decl 源码一般直接声明命名空间；作者的源码文件看不到它的类型，只能靠 global using 抬出来
+            SyntaxNode declRoot = CSharpSyntaxTree.ParseText(decl, ParseOptions).GetRoot();
+            foreach (FileScopedNamespaceDeclarationSyntax fileScoped in declRoot.DescendantNodes().OfType<FileScopedNamespaceDeclarationSyntax>())
+            {
+                namespaces.Add(fileScoped.Name.ToString());
+            }
+
+            foreach (NamespaceDeclarationSyntax blockScoped in declRoot.DescendantNodes().OfType<NamespaceDeclarationSyntax>())
+            {
+                namespaces.Add(blockScoped.Name.ToString());
+            }
+
+            foreach (string raw in decl.Split('\n'))
+            {
+                string line = raw.Trim();
+                if (line.Length <= 7 || !line.StartsWith("using ", StringComparison.Ordinal) ||
+                    !line.EndsWith(';'))
+                {
+                    continue;
+                }
+
+                // 别名与 static 导入不跨树等价，跳过
+                if (line.StartsWith("using static ", StringComparison.Ordinal) || line.Contains('='))
+                {
+                    continue;
+                }
+
+                string space = line.Substring(6, line.Length - 7).Trim();
+                if (space.Length > 0)
+                {
+                    namespaces.Add(space);
+                }
+            }
+        }
+
+        if (namespaces.Count == 0)
+        {
+            return null;
+        }
+
+        var text = new StringBuilder(namespaces.Count * 24);
+        foreach (string space in namespaces)
+        {
+            text.Append("global using ").Append(space).AppendLine(";");
+        }
+
+        return CSharpSyntaxTree.ParseText(text.ToString(), ParseOptions,
+            SyntheticPath(pluginId, kind, "usings.cs"), Encoding.UTF8);
     }
 
     /// <summary>失败统一出口：写一行 Error 日志；插件 id 为空时前缀退化成 [plugin]。</summary>

@@ -32,7 +32,7 @@ internal sealed class PluginHost : IDisposable
 
     private readonly PluginManifest _manifest; // 清单，提供 id、显示名、对外 api 与 requires
     private readonly IPluginDependencySource _dependencies; // 前置查询口
-    private readonly IReadOnlyDictionary<string, Func<IPluginService, object>> _proxyFactories; // 生成器产出的代理工厂，键为前置 id
+    private readonly IReadOnlyDictionary<string, Func<IPluginService, object>> _proxyFactories; // 生成器产出的代理工厂，键为 pluginId|接口全名，兼容只写 pluginId
     private readonly PluginIdentity _identity; // 交给插件的身份
     private readonly object _gate = new(); // 保护 _resources 与 _exiting
     private readonly List<IDisposable> _resources = new(); // 按登记顺序保存，撤销时逆序
@@ -348,17 +348,21 @@ internal sealed class PluginHost : IDisposable
     }
 
     /// <summary>取前置的强类型代理；调用方类上没有 [ZxmProxy] 时抛 NoProxy。</summary>
-    /// <typeparam name="T">代理类型。</typeparam>
+    /// <typeparam name="T">声明契约接口；源生成器产出的代理实现它。</typeparam>
     /// <param name="pluginId">前置插件 id。</param>
     internal T ServiceOf<T>(string pluginId) where T : class
     {
         ArgumentNullException.ThrowIfNull(pluginId);
 
         // 先判代理声明：没写 [ZxmProxy] 的类连查依赖的资格都没有，报错也更贴近原因
-        if (!_proxyFactories.TryGetValue(pluginId, out Func<IPluginService, object>? factory))
+        // 生成器按 pluginId|接口全名 登记；旧形态只写 pluginId，留作兼容
+        Func<IPluginService, object>? factory;
+        string interfaceKey = pluginId + "|" + typeof(T).FullName;
+        if (!_proxyFactories.TryGetValue(interfaceKey, out factory) &&
+            !_proxyFactories.TryGetValue(pluginId, out factory))
         {
             throw new PluginDependencyException(pluginId, DependencyFailure.NoProxy,
-                $"插件 {Id} 没有 [ZxmProxy(\"{pluginId}\")] 声明，拿不到强类型代理");
+                $"插件 {Id} 没有 [ZxmProxy(\"{pluginId}\")] 声明，拿不到 {typeof(T).Name} 的强类型代理");
         }
 
         IPluginService service = Require(pluginId);

@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- 分析器要能被任意宿主(MSBuild / VS / 运行期驱动)加载,netstandard2.0 是唯一共同面 -->
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <!-- netstandard2.0 默认 7.3;file-scoped namespace 与 raw string 要 12.0 -->
+    <LangVersion>12.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsRoslynComponent>true</IsRoslynComponent>
+    <!-- RS1035:开启扩展规则后 ISourceGenerator 被禁,生成器一律 IIncrementalGenerator -->
+    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <IsPackable>false</IsPackable>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Roslyn 由宿主统一版本提供；PrivateAssets=all 只保证编译期可见，不向引用方传递 -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" PrivateAssets="all" />
+  </ItemGroup>
+
+</Project>
