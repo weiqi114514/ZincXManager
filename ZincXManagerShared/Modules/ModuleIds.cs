@@ -146,6 +146,9 @@ public static class ModuleIds
     /// <summary>投票发布</summary>
     public const string FuncVote = "af.vote";
 
+    /// <summary>插件系统</summary>
+    public const string FuncPlugin = "fn.plugin";
+
     // ---------- ZXM 管理 ----------
 
     /// <summary>账户管理</summary>

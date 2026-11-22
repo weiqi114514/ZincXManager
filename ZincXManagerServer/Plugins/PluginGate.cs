@@ -296,8 +296,23 @@ internal static class PluginGate
                 continue;
             }
 
-            // 非源码条目：包里有就不再谎报「不在包里」
-            if (!IsSourceOrManifest(file.Path) && source is not null && source.Present(full))
+            // 没收录进内容要分清四种原因：链接文件 / 链接目录下 / 预编译产物 / 真的没出现过
+            bool seen = source is not null && source.Seen(full);
+            string blockedDirectory = BlockedDirectoryOf(source, full);
+            if (IsSourceOrManifest(file.Path))
+            {
+                if (blockedDirectory.Length != 0)
+                {
+                    result.Fail(PluginErrors.ManifestInvalid, $"{full} 位于符号链接目录 {blockedDirectory} 下，v1 不支持");
+                    return false;
+                }
+
+                result.Fail(PluginErrors.ManifestInvalid,
+                    seen ? $"{full} 是符号链接或超过体积上限，v1 不支持" : $"files 里列的 {full} 不在包里或路径非法");
+                return false;
+            }
+
+            if (seen)
             {
                 result.Fail(PluginErrors.ManifestInvalid, $"{full} 是预编译产物，v1 只支持源码通道");
                 return false;
@@ -316,6 +331,25 @@ internal static class PluginGate
         }
 
         return true;
+    }
+
+    /// <summary>命中被跳过的链接目录时返回该目录相对路径，否则空串。</summary>
+    private static string BlockedDirectoryOf(PluginSource? source, string full)
+    {
+        if (source is null)
+        {
+            return string.Empty;
+        }
+
+        foreach (string blocked in source.BlockedDirectories)
+        {
+            if (full.Length > blocked.Length && full.StartsWith(blocked, StringComparison.Ordinal))
+            {
+                return blocked;
+            }
+        }
+
+        return string.Empty;
     }
 
     /// <summary>是否源码或清单（.cs / .json），只有这两类参与编译。</summary>

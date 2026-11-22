@@ -87,6 +87,7 @@ public static class ModuleCatalog
         new(ModuleIds.FuncQqBind, "qq 绑定", ModuleIds.NavAdminFunction),
         new(ModuleIds.FuncBan, "联 ban", ModuleIds.NavAdminFunction),
         new(ModuleIds.FuncVote, "投票发布", ModuleIds.NavAdminFunction),
+    new(ModuleIds.FuncPlugin, "插件系统", ModuleIds.NavAdminFunction),
 
         // ---------- ZXM 管理 ----------
         new(ModuleIds.AdminZxmAccount, "账户管理", ModuleIds.NavAdminZxm),

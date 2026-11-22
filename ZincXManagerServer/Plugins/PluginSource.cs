@@ -38,7 +38,8 @@ internal sealed class PluginSource
     private readonly Dictionary<string, byte[]> _files; // 归一化路径 → 内容，全内存
     private readonly List<string> _names; // 按包内顺序的路径，供上层枚举
     private readonly List<string> _limitViolations; // 容量类违规，延迟模式下留给门 6
-    private readonly HashSet<string> _present; // 包内全部条目（含被忽略的扩展名），只用于「到底在不在」
+    private readonly HashSet<string> _seen; // 包内出现过的全部名字（含链接、超限丢弃、被忽略的扩展名），只回答存在性
+    private readonly List<string> _blockedDirectories; // 被整枝跳过的链接目录（包内相对路径，带结尾 /）
     private int _dropped; // 撞内存硬顶被丢弃的条目数
 
     private PluginSource(PluginSourceKind kind, string location)
@@ -48,7 +49,8 @@ internal sealed class PluginSource
         _files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         _names = new List<string>();
         _limitViolations = new List<string>();
-        _present = new HashSet<string>(StringComparer.Ordinal);
+        _seen = new HashSet<string>(StringComparer.Ordinal);
+        _blockedDirectories = new List<string>();
     }
 
     /// <summary>来源形态。</summary>
@@ -66,6 +68,9 @@ internal sealed class PluginSource
     /// </summary>
     internal IReadOnlyList<string> LimitViolations => _limitViolations;
 
+    /// <summary>被整枝跳过的链接目录（包内相对路径，带结尾 /）；门 7 据此区分「链接」与「不在包里」。</summary>
+    internal IReadOnlyList<string> BlockedDirectories => _blockedDirectories;
+
     /// <summary>打开 zip 包；成功后不再持有文件句柄，调用方可以立刻改名或删除。</summary>
     /// <param name="zipPath">zip 路径。</param>
     /// <param name="errorCode">失败时的错误码；成功时为空串。</param>
@@ -78,16 +83,20 @@ internal sealed class PluginSource
         var source = new PluginSource(PluginSourceKind.Zip, zipPath);
         try
         {
-            using var archive = new ZipArchive(new MemoryStream(File.ReadAllBytes(zipPath)), ZipArchiveMode.Read);
-            if (!source.LoadZipEntries(archive.Entries, deferLimits, out errorCode, out detail)) return null;
+            // 按需读：只为条目开流，逐个读进内存；读完立刻关归档，不留句柄也不把整个 zip 读进来
+            using (ZipArchive archive = ZipFile.OpenRead(zipPath))
+            {
+                if (!source.LoadZipEntries(archive.Entries, deferLimits, out errorCode, out detail)) return null;
+            }
+
             errorCode = string.Empty; // 成功路径不许留下 E105 之类的残留码
             detail = string.Empty;
             source.ReportDropped();
             return source;
         }
-        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException)
+        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException || ex is OutOfMemoryException)
         {
-            errorCode = PluginErrors.PackageBroken; // 解压失败属包损坏（E101），不是包不安全
+            errorCode = PluginErrors.PackageBroken; // 解压失败 / 内存不够都按包损坏（E101）收住，不许穿透
             detail = "读不到或解不开 zip：" + ex.Message;
             return null;
         }
@@ -112,7 +121,7 @@ internal sealed class PluginSource
         var files = new List<string>(); // 递归收集到的文件绝对路径
         try
         {
-            Walk(new DirectoryInfo(source.Location), files);
+            source.Walk(new DirectoryInfo(source.Location), string.Empty, files);
         }
         catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
         {
@@ -126,7 +135,7 @@ internal sealed class PluginSource
         foreach (string file in files)
         {
             string relative = Path.GetRelativePath(source.Location, file).Replace('\\', '/');
-            source.NotePresent(relative); // 存在性先记下，门 7 要区分「没有」和「不支持的扩展名」
+            source.NoteSeen(relative); // 存在性先记下，门 7 要区分「没有」与「链接 / 超限 / 不支持的扩展名」
             if (!IsConsidered(relative)) continue;
             try
             {
@@ -162,21 +171,33 @@ internal sealed class PluginSource
         return source;
     }
 
-    /// <summary>递归收集文件；遇到联接点 / 符号链接目录整枝跳过，避免把包外文件读进包。</summary>
-    private static void Walk(DirectoryInfo directory, List<string> files)
+    /// <summary>递归收集文件；遇到联接点 / 符号链接目录整枝跳过，并把目录名记下来供门 7 说明原因。</summary>
+    private void Walk(DirectoryInfo directory, string relative, List<string> files)
     {
         foreach (FileInfo file in directory.GetFiles()) files.Add(file.FullName);
         foreach (DirectoryInfo child in directory.GetDirectories())
         {
-            if ((child.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-            Walk(child, files);
+            string childRelative = relative.Length == 0 ? child.Name + "/" : relative + child.Name + "/";
+            if ((child.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                _blockedDirectories.Add(childRelative); // 包外内容不许借联接点混进来
+                continue;
+            }
+
+            Walk(child, childRelative, files);
         }
     }
 
-    /// <summary>包里到底有没有这个条目（含 .dll 之类被忽略的扩展名），只回答存在性、不取内容。</summary>
+    /// <summary>包里到底有没有这个条目（含 .dll 之类被忽略的扩展名）：真收录进内容的才为真，链接与超限丢弃的不算。</summary>
     internal bool Present(string relativePath)
     {
-        return TryNormalizePath(relativePath, out string normalized, out _) && _present.Contains(normalized);
+        return TryNormalizePath(relativePath, out string normalized, out _) && _files.ContainsKey(normalized);
+    }
+
+    /// <summary>包里出现过这个名字：链接、超限丢弃、被忽略的扩展名都算出现过，但不一定有内容。</summary>
+    internal bool Seen(string relativePath)
+    {
+        return TryNormalizePath(relativePath, out string normalized, out _) && _seen.Contains(normalized);
     }
 
     /// <summary>按清单里的相对路径取字节；路径非法或不存在返回 null。</summary>
@@ -260,7 +281,7 @@ internal sealed class PluginSource
         {
             string name = entry.FullName.Replace('\\', '/');
             if (name.Length == 0 || name.EndsWith('/')) continue;
-            NotePresent(name); // 存在性先记下，门 7 要区分「没有」和「不支持的扩展名」
+            NoteSeen(name); // 存在性先记下，门 7 要区分「没有」与「链接 / 超限 / 不支持的扩展名」
             if (!IsConsidered(name)) continue;
             byte[] bytes;
             try
@@ -366,10 +387,10 @@ internal sealed class PluginSource
         if (!_limitViolations.Contains(detail)) _limitViolations.Add(detail);
     }
 
-    /// <summary>记下条目存在性；路径归一化不了的按原文记，取用方同样按原文查。</summary>
-    private void NotePresent(string path)
+    /// <summary>记下名字出现过；路径归一化不了的按原文记，取用方同样按原文查。</summary>
+    private void NoteSeen(string path)
     {
-        _present.Add(TryNormalizePath(path, out string normalized, out _) ? normalized : path);
+        _seen.Add(TryNormalizePath(path, out string normalized, out _) ? normalized : path);
     }
 
     /// <summary>硬顶丢过条目就留一条 Warn，否则日志里看不出包被截断。</summary>

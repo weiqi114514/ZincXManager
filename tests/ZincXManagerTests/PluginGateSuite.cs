@@ -35,6 +35,7 @@ public static class PluginGateSuite
             GateSixOversized(r);
             GateSevenMissingFile(r, root);
             GateSevenPrecompiledDll(r, root);
+            GateSevenLinksAndLimits(r, root);
             OversizedDirectoryIsNotRead(r, root);
             GateEightDeclWithoutApi(r, root);
             MultipleFaults(r, root);
@@ -254,6 +255,71 @@ public static class PluginGateSuite
         PluginGateResult result = PluginGate.Check(dir, null);
         r.AddTrue("门 7 dll 拒收", !result.Passed && result.ErrorCode == PluginErrors.ManifestInvalid, result.ErrorCode + " " + result.Detail);
         r.AddTrue("门 7 dll 文案是预编译产物", result.Detail.Contains("预编译产物", StringComparison.Ordinal), result.Detail);
+    }
+
+    /// <summary>
+    /// 门 7 的四类「没收录进内容」：链接文件 / 链接目录下 / 超限被丢弃的源码 / 预编译产物。
+    /// 每种都断言 Present 与 Seen 的组合，再断言门 7 的文案不会谎报「不在包里」。
+    /// </summary>
+    private static void GateSevenLinksAndLimits(SuiteResult r, string root)
+    {
+        // ① 文件符号链接：名字出现过（Seen），内容不收录（Present）
+        string linkDir = BuildPackage(root, "link-file", "链接文件", ValidId, "示例", ">=0.5.0", "[1]", Files("Hello.cs"), string.Empty);
+        string target = Path.Combine(linkDir, "Hello.cs");
+        string link = Path.Combine(linkDir, "Link.cs");
+        File.CreateSymbolicLink(link, target);
+        File.WriteAllText(Path.Combine(linkDir, "plugin.json"),
+            Json("链接文件", ValidId, "示例", ">=0.5.0", "[1]", Files("Hello.cs", "Link.cs"), string.Empty), Encoding.UTF8);
+
+        PluginSource? linkSource = PluginSource.OpenDirectory(linkDir, out string linkCode, out string linkDetail, deferLimits: true);
+        r.AddTrue("链接文件：Seen 为真", linkSource is not null && linkSource.Seen("Link.cs"), linkCode + " " + linkDetail);
+        r.AddTrue("链接文件：Present 为假", linkSource is not null && !linkSource.Present("Link.cs"), linkCode + " " + linkDetail);
+
+        PluginGateResult linkResult = PluginGate.Check(linkDir, null);
+        r.AddTrue("门 7 链接文件拒收", !linkResult.Passed && linkResult.ErrorCode == PluginErrors.ManifestInvalid,
+            linkResult.ErrorCode + " " + linkResult.Detail);
+        r.AddTrue("门 7 链接文件文案是符号链接", linkResult.Detail.Contains("符号链接", StringComparison.Ordinal), linkResult.Detail);
+
+        // ② 目录联接：整枝跳过，走「位于符号链接目录下」这条
+        string junctionDir = BuildPackage(root, "junction-dir", "链接目录", ValidId, "示例", ">=0.5.0", "[1]", Files("Hello.cs"), string.Empty);
+        string realDir = Path.Combine(junctionDir, "real");
+        Directory.CreateDirectory(realDir);
+        File.WriteAllText(Path.Combine(realDir, "Deep.cs"), "// deep", Encoding.UTF8);
+        Directory.CreateSymbolicLink(Path.Combine(junctionDir, "linked"), realDir);
+        File.WriteAllText(Path.Combine(junctionDir, "plugin.json"),
+            Json("链接目录", ValidId, "示例", ">=0.5.0", "[1]", Files("Hello.cs", "linked/Deep.cs"), string.Empty), Encoding.UTF8);
+
+        PluginSource? junctionSource = PluginSource.OpenDirectory(junctionDir, out string junctionCode, out string junctionDetail, deferLimits: true);
+        r.AddTrue("链接目录：记下被跳过的目录", junctionSource is not null && junctionSource.BlockedDirectories.Count == 1,
+            junctionSource is null ? junctionCode : string.Join(" | ", junctionSource.BlockedDirectories));
+        r.AddTrue("链接目录：Present 为假", junctionSource is not null && !junctionSource.Present("linked/Deep.cs"), junctionCode + " " + junctionDetail);
+
+        PluginGateResult junctionResult = PluginGate.Check(junctionDir, null);
+        r.AddTrue("门 7 链接目录拒收", !junctionResult.Passed && junctionResult.ErrorCode == PluginErrors.ManifestInvalid,
+            junctionResult.ErrorCode + " " + junctionResult.Detail);
+        r.AddTrue("门 7 链接目录文案不谎报不在包里",
+            junctionResult.Detail.Contains("符号链接目录", StringComparison.Ordinal)
+            && !junctionResult.Detail.Contains("不在包里", StringComparison.Ordinal), junctionResult.Detail);
+
+        // ③ 超限被丢弃的源码：Seen 真、Present 假，门 6 先按容量说话
+        string bigDir = BuildPackage(root, "oversized-src", "超限源码", ValidId, "示例", ">=0.5.0", "[1]", Files("Hello.cs", "Big.cs"), string.Empty);
+        using (FileStream stream = File.Create(Path.Combine(bigDir, "Big.cs"))) stream.SetLength(300L * 1024 * 1024);
+
+        PluginSource? bigSource = PluginSource.OpenDirectory(bigDir, out string bigCode, out string bigDetail, deferLimits: true);
+        r.AddTrue("超限源码：Seen 为真", bigSource is not null && bigSource.Seen("Big.cs"), bigCode + " " + bigDetail);
+        r.AddTrue("超限源码：Present 为假", bigSource is not null && !bigSource.Present("Big.cs"), bigCode + " " + bigDetail);
+
+        PluginGateResult bigResult = PluginGate.Check(bigDir, null);
+        r.AddTrue("超限源码：门 6 给 E105", !bigResult.Passed && bigResult.ErrorCode == PluginErrors.PackageUnsafe,
+            bigResult.ErrorCode + " " + bigResult.Detail);
+
+        // ④ 预编译产物：Seen 真、Present 假，门 7 说预编译产物
+        string dllDir = BuildPackage(root, "prebuilt-seen", "预编译存在性", ValidId, "示例", ">=0.5.0", "[1]", Files("Hello.cs"), string.Empty);
+        File.WriteAllText(Path.Combine(dllDir, "Legacy.dll"), "MZ", Encoding.UTF8);
+
+        PluginSource? dllSource = PluginSource.OpenDirectory(dllDir, out string dllCode, out string dllDetail, deferLimits: true);
+        r.AddTrue("预编译产物：Seen 为真", dllSource is not null && dllSource.Seen("Legacy.dll"), dllCode + " " + dllDetail);
+        r.AddTrue("预编译产物：Present 为假", dllSource is not null && !dllSource.Present("Legacy.dll"), dllCode + " " + dllDetail);
     }
 
     /// <summary>全通过：八道门都过，且未列进 files 的源码只提示不失败。</summary>
