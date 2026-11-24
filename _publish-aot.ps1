@@ -239,7 +239,9 @@ if (-not $SkipLinux) {
             $arc = "/tmp/zxm-arc-$($name.ToLower())"
             $log = Join-Path $outDir ("_log_linux_" + $name + ".txt")
 
-            wsl -d $distro -- bash -lc "dotnet publish '$wslProj' -c Release -f net10.0 -r linux-x64 -p:PublishAot=true --artifacts-path '$arc' -o '$wslOut' --nologo" *> $log
+            # B 方案:ZXMS 走 R2R,ZXMC 仍 AOT(理由同 Windows 分支)
+            $aotFlag = if ($name -eq 'ZXMS') { 'false' } else { 'true' }
+            wsl -d $distro -- bash -lc "dotnet publish '$wslProj' -c Release -f net10.0 -r linux-x64 -p:PublishAot=$aotFlag --artifacts-path '$arc' -o '$wslOut' --nologo" *> $log
             if ($LASTEXITCODE -ne 0) {
                 Get-Content $log -Tail 12 | ForEach-Object { Write-Host $_ -ForegroundColor Red }
                 throw "$name linux publish 失败(日志:$log)"
@@ -268,7 +270,10 @@ $winProjects | ForEach-Object -Parallel {
     $arc = Join-Path $using:outDir ("_arc_" + $_.Name)
     if (Test-Path $arc) { Remove-Item $arc -Recurse -Force }
 
-    dotnet publish $_.Project -c Release -f net10.0 -r win-x64 -p:PublishAot=true --artifacts-path $arc -o $target --nologo *> $log
+    # B 方案:ZXMS 必须走 R2R(插件靠 ALC 加载,只能在 JIT/R2R 下工作),其余端仍 AOT。
+    # csproj 里 ZXMS 写的是 PublishAot=false,但命令行会压过 csproj,所以必须按项目显式传。
+    $aotFlag = if ($_.Name -eq 'ZXMS') { 'false' } else { 'true' }
+    dotnet publish $_.Project -c Release -f net10.0 -r win-x64 -p:PublishAot=$aotFlag --artifacts-path $arc -o $target --nologo *> $log
     if ($LASTEXITCODE -ne 0) {
         Get-Content $log -Tail 12 | ForEach-Object { Write-Host $_ -ForegroundColor Red }
         throw "$($_.Name) publish 失败(日志:$log)"
