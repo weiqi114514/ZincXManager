@@ -2,9 +2,10 @@ using System;                                    // 提供 Guid / Activator / Fu
 using System.Collections.Generic;                // 提供 Dictionary / IReadOnlyDictionary
 using System.Diagnostics;                        // 提供 Stopwatch
 using System.IO;                                 // 提供 Path / Directory / File / StringWriter
+using System.IO.Compression;                     // 提供 ZipArchive / CompressionLevel
 using System.Reflection;                         // 提供 Assembly / BindingFlags
 using System.Runtime.CompilerServices;           // 提供 MethodImpl / MethodImplOptions
-using System.Text;                               // 提供 UTF8Encoding
+using System.Text;                               // 提供 UTF8Encoding / StringBuilder
 using System.Threading;                          // 提供 CancellationToken
 using Microsoft.CodeAnalysis;                    // 提供 MetadataReference / SyntaxTree / GeneratorDriver
 using Microsoft.CodeAnalysis.CSharp;             // 提供 CSharpCompilation / CSharpParseOptions
@@ -22,6 +23,8 @@ namespace ZincXManagerTests;
 /// 在创建上下文的那一帧里直接判，本帧的临时引用会让判定恒报残留。
 /// 用例帧不许留 Assembly / Type / EntryFactory（含任何插件类型实例、委托、Dictionary&lt;string, Func&lt;…&gt;&gt;），
 /// 否则真回收也会被判成假残留。
+/// F 版口径：契约文件顶部写 <c>[assembly: Export("插件id")]</c>，导出单位是命名空间且首段必须等于插件 id；
+/// 插件消费者自己写 using；服务类只打 <c>[ZxmService("插件id")]</c>，没有 Api 世代号。
 /// </remarks>
 public static class GeneratorSuite
 {
@@ -49,7 +52,7 @@ public static class GeneratorSuite
             RunDeterministicCase(r, root);
             RunUnsupportedCase(r, root);
             RunDuplicateProviderCase(r, root);
-            RunExamplesCase(r, root);
+            RunPackageShapeCase(r, root);
             // 回收类断言只留在本机实测稳定的形态：上下文在帧内创建、判定在另一帧里做（见类头注释）
             r.Add("装载纯入口包不留残留", ProbeLoadPlain(root, out string plainDetail), plainDetail);
             r.Add("装载 Json 包不留残留", ProbeLoadJsonPlain(root, out string jsonDetail), jsonDetail);
@@ -126,19 +129,24 @@ public static class GeneratorSuite
     /// <summary>只在帧内创建上下文：调用方拿不到 PluginLoadContext / Assembly / Type，只回两个布尔。</summary>
     /// <param name="image">编译产出的程序集字节。</param>
     /// <param name="id">插件 id。</param>
-    /// <returns>卸载判定与弱引用存活状态。</returns>
+    /// <returns>卸载判定（按「卸载残留」日志行数）与弱引用存活状态。</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static (bool Freed, bool Alive) ProbeOnce(byte[] image, string id)
     {
         PluginLoadContext context = new(id);
-        // 装载返回值必须显式清空：Debug 版 JIT 不清栈槽，这个临时引用会一直钉住上下文
-        Assembly loaded = context.LoadFromBytes(image);
-        loaded = null!;
+        // 装载必须在另一帧里做：本帧出现 Assembly 的临时槽会一直钉住装配上下文
+        LoadInFrame(context, image);
         WeakReference probe = new(context);
-        // 判定必须在另一帧里做：在创建上下文的本帧里判，堆上的临时引用会让判定必脏
-        bool freed = ExitHost(null, context);
-        return (freed, probe.IsAlive);
+        // 回收判定不看 Unload 的布尔值：本帧的临时引用会让它必报残留，只有日志行数是可信信号
+        string log = ExitHostLog(null, context);
+        return (ResidueCount(log) == 0, probe.IsAlive);
     }
+
+    /// <summary>装载一帧就返回：Assembly 只在本帧的栈槽里，帧一弹就能被回收。</summary>
+    /// <param name="context">装配上下文。</param>
+    /// <param name="image">程序集字节。</param>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void LoadInFrame(PluginLoadContext context, byte[] image) => context.LoadFromBytes(image);
 
     /// <summary>矩阵六组各跑一次：上下文只在 ProbeOnce 帧内诞生，本帧只留字节与字符串。</summary>
     /// <returns>有残留的组数（0 = 全干净）。</returns>
@@ -213,7 +221,18 @@ public static class GeneratorSuite
         string result = service.Invoke("Send", "[\"g\",\"hi\"]");
         r.Add("Invoke 打到真实方法（回 g:hi）", result == "\"g:hi\"", result);
         r.Add("生成的服务类带插件 id", service.PluginId == "qbotsvc", service.PluginId);
-        r.Add("生成的服务类带 api 版本", service.ApiVersion == 2, service.ApiVersion.ToString());
+
+        // F 版 IPluginService 只有 PluginId 与 Invoke：原来是 ApiVersion 世代号的断言点
+        string[] members = typeof(IPluginService).GetMembers(BindingFlags.Public | BindingFlags.Instance)
+            .Where(m => m.MemberType is MemberTypes.Property or MemberTypes.Method)
+            .Select(m => m.Name)
+            .ToArray(); // 契约面成员名
+        r.Add("IPluginService 只有 PluginId 与 Invoke（没有 ApiVersion）",
+            members.Contains("PluginId", StringComparer.Ordinal)
+            && members.Contains("Invoke", StringComparer.Ordinal)
+            && !members.Contains("ApiVersion", StringComparer.Ordinal),
+            string.Join(",", members));
+
         string pong = service.Invoke("Ping", string.Empty);
         r.Add("空参数串按空数组归一", pong == "\"pong\"", pong);
 
@@ -247,7 +266,8 @@ public static class GeneratorSuite
                 out string[] factoryKeys, out bool entered, out string enterDetail, out _, out string log);
             r.Add("B 侧入口就绪", host is not null, enterDetail);
             r.Add("生成器产出代理工厂", factoryKeys.Length == 1, string.Join(",", factoryKeys));
-            r.Add("工厂键是 pluginId|接口全名", factoryKeys.Length == 1 && factoryKeys[0] == "qbotsvc|QqBot.IQqBot", string.Join(",", factoryKeys));
+            r.Add("工厂键是 插件id|接口全名", factoryKeys.Length == 1 && factoryKeys[0] == "qbotsvc|qbotsvc.IQqBot",
+                string.Join(",", factoryKeys));
             r.Add("B 侧 Enter 成功", entered, enterDetail);
             r.Add("B 侧经代理调回 A（日志 proxy:g:hi）", log.Contains("[plugin:welcomer] proxy:g:hi", StringComparison.Ordinal), Tail(log, 300));
         }
@@ -385,55 +405,88 @@ public static class GeneratorSuite
 
     private static string LastBuildDetail = string.Empty;
 
-    /// <summary>仓库外的两个示例包必须真能编译（示例坏了比没有更糟）。</summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void RunExamplesCase(SuiteResult r, string root)
+    /// <summary>
+    /// 同一份源码打进 zip 与目录两种包形态，都必须编得过；同 id 同内容的 sourceHash 相同，
+    /// 所以第二种形态直接命中第一种留下的缓存（F 版缓存键只看清单与源码，不看包形态）。
+    /// 包内插件自洽（不依赖宿主注入契约），只有这样才能只凭包本身编译。
+    /// </summary>
+    private static void RunPackageShapeCase(SuiteResult r, string root)
     {
-        const string examples = @"E:\AICHAT\zxm-plugin-plan\examples";
-        string servicePackage = Path.Combine(examples, "qqbot");
-        string proxyPackage = Path.Combine(examples, "welcome");
-        if (!Directory.Exists(servicePackage) || !Directory.Exists(proxyPackage))
-        {
-            r.Note("示例目录不在，跳过 examples 编译校验");
-            return;
-        }
-
-        string[]? factoryKeys = null;
-        PluginHost? host = null;
         try
         {
-            PluginCompileResult? service = CompilePackage(root, servicePackage, Array.Empty<string>(), out PluginManifest? serviceManifest, out string output);
-            r.Add("示例 qqbot 编译成功", service is { Success: true }, Describe(service));
-            r.Note($"qqbot 清单 provides.api = {serviceManifest?.ProvidesApi.ToString() ?? "无"}");
+            string id = "shapeone";
+            string manifestText = ShapeManifestJson;
+            string sourceText = ShapeSource;
 
-            string declPath = Path.Combine(servicePackage, "contract", "qqbot.decl.cs");
-            string decl = File.Exists(declPath) ? File.ReadAllText(declPath) : string.Empty;
-            PluginCompileResult? proxy = CompilePackage(root, proxyPackage, new[] { decl }, out PluginManifest? proxyManifest, out string proxyOutput);
-            r.Add("示例 welcome 编译成功（靠注入 decl）", proxy is { Success: true }, Describe(proxy));
-            _ = output;
-            _ = proxyOutput;
-            _ = proxyManifest;
-            if (proxy?.AssemblyBytes is null || proxyManifest is null) return;
+            string directory = Path.Combine(root, id);
+            Write(directory, "plugin.json", manifestText);
+            Write(directory, "src/plugin.cs", sourceText);
 
-            // 装载、读工厂键都在 StartHost 帧里；本帧只留宿主，Enter 失败无所谓（示例没有上游 A）
-            host = StartHost(proxy.AssemblyBytes, proxyManifest, upstream: null, withProxies: true,
-                out string[] keys, out _, out _, out _, out _);
-            factoryKeys = keys;
-            r.Add("示例 welcome 产出一个代理工厂", factoryKeys.Length == 1, string.Join(",", factoryKeys));
-            r.Add("示例 welcome 的工厂键指向 qqbot 契约",
-                factoryKeys.Length == 1 && factoryKeys[0] == "qqbot|QqBot.Contract.IQqBot", string.Join(",", factoryKeys));
+            DeleteCache(root);
+            PluginCompileResult? fromDirectory = CompilePackage(root, directory, Array.Empty<string>(), out _, out string dirOutput);
+            r.Add("目录形态包编译成功", fromDirectory is { Success: true }, Describe(fromDirectory) + " " + Tail(dirOutput, 120));
+            if (fromDirectory is not { Success: true }) return;
+
+            string zip = Path.Combine(root, id + ".zip");
+            CreateZip(zip, new (string, byte[])[]
+            {
+                ("plugin.json", Encoding.UTF8.GetBytes(manifestText)),
+                ("src/plugin.cs", Encoding.UTF8.GetBytes(sourceText)),
+            });
+            PluginSource? source = PluginSource.OpenZip(zip, out string openCode, out string openDetail);
+            r.Add("zip 形态包打开成功", source is not null, openCode + " " + openDetail);
+            if (source is null) return;
+
+            PluginManifest? manifest = PluginManifest.TryParse(manifestText, out string parseCode, out string parseDetail);
+            r.Add("zip 形态清单解析成功", manifest is not null && manifest.Id == id, parseCode + " " + parseDetail);
+            if (manifest is null) return;
+
+            var compiler = new PluginCompiler(root);
+            PluginCompileResult zipResult = compiler.Compile(manifest, source, "plugin.json", Array.Empty<string>(), CancellationToken.None);
+            r.Add("zip 形态包编译成功", zipResult.Success, Describe(zipResult));
+            r.Add("zip 形态直接命中目录形态留下的缓存", zipResult.CacheHit, $"CacheHit={zipResult.CacheHit}");
+            r.Add("两种形态的 sourceHash 相同",
+                string.Equals(fromDirectory.SourceHash, zipResult.SourceHash, StringComparison.Ordinal),
+                fromDirectory.SourceHash + " / " + zipResult.SourceHash);
         }
         catch (Exception ex)
         {
-            r.Add("示例编译用例异常", false, $"{ex.GetType().Name}: {ex.Message}");
-        }
-        finally
-        {
-            if (host is not null) { StopHost(host); }
-            host = null;
-            factoryKeys = null;
+            r.Add("包形态用例异常", false, $"{ex.GetType().Name}: {ex.Message}");
         }
     }
+
+    /// <summary>包形态用例的清单：九个字段齐全，不依赖任何前置。</summary>
+    private const string ShapeManifestJson = """
+        {
+          "name": "包形态",
+          "id": "shapeone",
+          "version": "1.0.0",
+          "description": "同一份源码的目录包与 zip 包",
+          "zxm": ">=0.0.0",
+          "loader": [1],
+          "files": [ { "path": "src/plugin.cs", "desc": "入口" } ]
+        }
+        """;
+
+    /// <summary>包形态用例的源码：只有入口，不需要生成器产物，也不需要宿主注入契约。</summary>
+    private const string ShapeSource = """
+        using ZincXManager.PluginApi;   // IZxmPlugin、IPluginContext、IPluginService
+
+        namespace ShapeOne;
+
+        public sealed class ShapePlugin : IZxmPlugin
+        {
+            public IPluginService? Enter(IPluginContext ctx)
+            {
+                ctx.Log("shape-enter");
+                return null;
+            }
+
+            public void Exit()
+            {
+            }
+        }
+        """;
 
     /// <summary>在独立帧里 Enter 并接住依赖异常：异常对象含插件栈帧，留在用例帧里会把上下文钉住。</summary>
     /// <param name="host">要进入的宿主。</param>
@@ -512,10 +565,11 @@ public static class GeneratorSuite
         {
           "name": "纯入口",
           "id": "plainload",
+          "version": "1.0.0",
           "description": "装载探针：没有任何生成器产物",
-          "zxm": ">=0.5.0",
+          "zxm": ">=0.0.0",
           "loader": [1],
-          "files": [ { "path": "src/plain.cs", "description": "入口" } ]
+          "files": [ { "path": "src/plain.cs", "desc": "入口" } ]
         }
         """;
 
@@ -545,8 +599,6 @@ public static class GeneratorSuite
         public sealed class PlainService : IPluginService
         {
             public string PluginId => "matrix1";
-
-            public int ApiVersion => 1;
 
             public string Invoke(string method, string argsJson) => "null";
         }
@@ -600,9 +652,8 @@ public static class GeneratorSuite
         }
         """;
 
-    /// <summary>内容二分矩阵：只装载、不建实例、不调用，各跑三次。</summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
     /// <summary>内容二分矩阵：六组包，组间只差「用没用生成器产物」。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static (string Id, string Label, (string Path, string Text)[] Files)[] BuildContentMatrix()
     {
         List<(string Name, string Text)> svcGen = ReadGeneratedTexts(ContractSource, ServiceSource, out _);
@@ -618,21 +669,20 @@ public static class GeneratorSuite
                 new[]
                 {
                     ("src/contract.cs", ContractSource),
-                    ("src/svc.cs", ServiceSource.Replace("[ZxmService(\"qbotsvc\", Api = 2)]", string.Empty, StringComparison.Ordinal)),
+                    ("src/svc.cs", ServiceSource.Replace("[ZxmService(\"qbotsvc\")]", string.Empty, StringComparison.Ordinal)),
                 }, svcGen)),
             ("matrix5", "5 拷 .g.cs 代理+bootstrap", WithGenerated(
                 new[]
                 {
                     ("src/contract.cs", ContractSource),
                     // 没有 decl 注入，只能自己写 using；其余与生成器题目一致
-                    ("src/welcome.cs", "using QqBot;\n\n"
-                        + ProxySource.Replace("[ZxmProxy(\"qbotsvc\")]", string.Empty, StringComparison.Ordinal)),
+                    ("src/welcome.cs", "using qbotsvc;\n\n"
+                        + ProxySource.Replace("using qbotsvc;\n\n", string.Empty, StringComparison.Ordinal)
+                            .Replace("[ZxmProxy(\"qbotsvc\")]", string.Empty, StringComparison.Ordinal)),
                 }, proxyGen)),
         };
     }
 
-    /// <summary>只装载一次包，统计该次卸载是否报残留。</summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
     /// <summary>单个入口源文件的包文件集。</summary>
     private static (string Path, string Text)[] EntryFiles(string source)
         => new[] { ("src/plugin.cs", source) };
@@ -667,10 +717,10 @@ public static class GeneratorSuite
             {
               "name": "{{label}}",
               "id": "{{id}}",
+              "version": "1.0.0",
               "description": "内容二分探针",
-              "zxm": ">=0.5.0",
+              "zxm": ">=0.0.0",
               "loader": [1],
-              "provides": { "api": 1 },
               "files": [
             {{manifestFiles}}
               ]
@@ -699,27 +749,23 @@ public static class GeneratorSuite
             return false;
         }
 
-        (bool clean, string loadLog) = LoadAndDispose(id, compiled.AssemblyBytes);
+        string residualLog = LoadAndDispose(id, compiled.AssemblyBytes);
         compiled = null;
-        int residues = loadLog.Split("卸载残留").Length - 1;
-        detail = $"{(note.Length == 0 ? string.Empty : note + " ")}{stage} 残留={residues} 判定={clean}";
+        int residues = ResidueCount(residualLog);
+        detail = $"{(note.Length == 0 ? string.Empty : note + " ")}{stage} 残留={residues}";
         return residues == 0;
     }
 
-    /// <summary>装载后立刻退出，只在本帧持有装配上下文。</summary>
+    /// <summary>装载后立刻退出；Assembly 只留在子帧栈槽里，本帧只有上下文引用。</summary>
+    /// <param name="id">插件 id。</param>
+    /// <param name="bytes">程序集字节。</param>
+    /// <returns>退出期间的控制台输出。</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static (bool Clean, string Log) LoadAndDispose(string id, byte[] bytes)
+    private static string LoadAndDispose(string id, byte[] bytes)
     {
-        bool clean = false;
-        string log = CaptureConsole(() =>
-        {
-            PluginLoadContext context = new(id);
-            Assembly assembly = context.LoadFromBytes(bytes);
-            GC.KeepAlive(assembly);
-            assembly = null!;
-            clean = ExitHost(null, context);
-        });
-        return (clean, log);
+        PluginLoadContext context = new(id);
+        LoadInFrame(context, bytes);
+        return ExitHostLog(null, context);
     }
 
     /// <summary>跑一遍生成器，把产出的 .g.cs 原文取回来。</summary>
@@ -766,28 +812,33 @@ public static class GeneratorSuite
         return entries;
     }
 
+    /// <summary>编译一个包并把字节带出来；装载与判定交给别的帧，本帧不留装配上下文。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static byte[]? CompileOnly(string root, string package, out string detail)
+    {
+        PluginCompileResult? compiled = CompilePackage(root, package, Array.Empty<string>(), out _, out string output);
+        detail = Describe(compiled) + (output.Length == 0 ? string.Empty : " " + Tail(output, 120));
+        return compiled?.AssemblyBytes;
+    }
+
     private static bool ProbeLoadJsonPlain(string root, out string detail)
     {
         string package = Path.Combine(root, "jsonload");
         Write(package, "plugin.json", PlainManifestJson.Replace("\"plainload\"", "\"jsonload\"", StringComparison.Ordinal)
             .Replace("src/plain.cs", "src/json.cs", StringComparison.Ordinal));
         Write(package, "src/json.cs", JsonPlainSource);
-        string stage = string.Empty;
-        string log = CaptureConsole(() =>
-        {
-            PluginCompileResult? compiled = CompilePackage(root, package, Array.Empty<string>(), out _, out _);
-            stage = Describe(compiled);
-            if (compiled?.AssemblyBytes is null) return;
 
-            PluginLoadContext context = new("jsonload");
-            Assembly assembly = context.LoadFromBytes(compiled.AssemblyBytes);
-            GC.KeepAlive(assembly);
-            assembly = null!;
-            ExitHost(null, context);
-        });
-        int residues = log.Split("卸载残留").Length - 1;
-        detail = $"{stage} 残留={residues}";
-        return residues == 0;
+        byte[]? image = CompileOnly(root, package, out string stage);
+        if (image is null)
+        {
+            detail = stage;
+            return false;
+        }
+
+        // 判定必须换帧：本帧若持有装配上下文，真回收也会被判成残留
+        string log = LoadAndDispose("jsonload", image);
+        detail = $"{stage} 残留={ResidueCount(log)}";
+        return ResidueCount(log) == 0;
     }
 
     /// <summary>只带 [ZxmService]（无代理注册）的装载探针，用来把泄漏范围缩到代理生成物。</summary>
@@ -797,22 +848,17 @@ public static class GeneratorSuite
         string package = Path.Combine(root, "plainload");
         Write(package, "plugin.json", PlainManifestJson);
         Write(package, "src/plain.cs", PlainSource);
-        string stage = string.Empty;
-        string log = CaptureConsole(() =>
-        {
-            PluginCompileResult? compiled = CompilePackage(root, package, Array.Empty<string>(), out _, out _);
-            stage = Describe(compiled);
-            if (compiled?.AssemblyBytes is null) return;
 
-            PluginLoadContext context = new("plainload");
-            Assembly assembly = context.LoadFromBytes(compiled.AssemblyBytes);
-            GC.KeepAlive(assembly);
-            assembly = null!;
-            ExitHost(null, context);
-        });
-        int residues = log.Split("卸载残留").Length - 1;
-        detail = $"{stage} 残留={residues}";
-        return residues == 0;
+        byte[]? image = CompileOnly(root, package, out string stage);
+        if (image is null)
+        {
+            detail = stage;
+            return false;
+        }
+
+        string log = LoadAndDispose("plainload", image);
+        detail = $"{stage} 残留={ResidueCount(log)}";
+        return ResidueCount(log) == 0;
     }
 
     /// <summary>只装载 B 侧程序集再退出，不读静态工厂表。</summary>
@@ -834,7 +880,7 @@ public static class GeneratorSuite
             ExitHost(host, context);
         });
         detail = $"{started} / {message}";
-        return log.IndexOf("卸载残留", StringComparison.Ordinal) < 0;
+        return ResidueCount(log) == 0;
     }
 
     /// <summary>起停之后真调一次 Invoke，用来区分「起停」与「使用路径」哪一步留下引用。</summary>
@@ -856,7 +902,7 @@ public static class GeneratorSuite
             ExitHost(host, context);
         });
         detail = $"{started} / {result}";
-        return log.IndexOf("卸载残留", StringComparison.Ordinal) < 0;
+        return ResidueCount(log) == 0;
     }
 
     /// <summary>只做一次起停，不带任何使用路径，用来区分残留来源。</summary>
@@ -872,13 +918,13 @@ public static class GeneratorSuite
             ExitHost(host, context);
         });
         detail = started;
-        return log.IndexOf("卸载残留", StringComparison.Ordinal) < 0;
+        return ResidueCount(log) == 0;
     }
 
-    /// <summary>退出并释放；判定要发生在只持有 host 的浅帧里，否则本帧的插件引用会被算成残留。</summary>
-    /// <param name="host">宿主，可空（只释放上下文时）。</param>
+    /// <summary>退出并释放（只做收尾，返回值不影响回收判定）。</summary>
+    /// <param name="host">宿主，可空。</param>
     /// <param name="context">装配上下文，可空。</param>
-    /// <returns>装配上下文是否真的回收。</returns>
+    /// <returns>宿主 Exit 的返回值；没有宿主时为 true。</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool ExitHost(PluginHost? host, PluginLoadContext? context)
     {
@@ -886,6 +932,21 @@ public static class GeneratorSuite
         context?.Dispose();
         return freed;
     }
+
+    /// <summary>只用「卸载残留」日志行数判定回收：共享进程里 Exit/Unload 的布尔返回值会被本帧临时引用干扰。</summary>
+    /// <param name="host">宿主，可空（只释放上下文时）。</param>
+    /// <param name="context">装配上下文，可空。</param>
+    /// <returns>本次退出期间的控制台输出。</returns>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string ExitHostLog(PluginHost? host, PluginLoadContext? context)
+        => CaptureConsole(() =>
+        {
+            _ = host?.Exit();
+            context?.Dispose();
+        });
+
+    /// <summary>残留行数：日志里出现几次「卸载残留」就是几次没回收。</summary>
+    private static int ResidueCount(string log) => log.Split("卸载残留").Length - 1;
 
     /// <summary>起的一帧：装载、发现、实例化、进 Enter 全在本帧，调用方只拿到宿主。</summary>
     /// <param name="root">临时根目录。</param>
@@ -928,7 +989,7 @@ public static class GeneratorSuite
         PluginLoadContext context = new(manifest.Id);
         Assembly assembly = context.LoadFromBytes(image);
         factoryKeys = ReadProxyFactoryKeys(assembly);
-        PluginEntryResult entry = PluginEntryDiscovery.Discover(assembly, manifest.ProvidesApi, manifest.Id);
+        PluginEntryResult entry = PluginEntryDiscovery.Discover(assembly, manifest.Id);
         if (!entry.Success || entry.EntryType is null)
         {
             enterDetail = entry.Detail ?? "找不到入口";
@@ -1009,7 +1070,7 @@ public static class GeneratorSuite
 
         PluginLoadContext loadContext = new("qbotsvc");
         Assembly assembly = loadContext.LoadFromBytes(compiled.AssemblyBytes);
-        PluginEntryResult entry = PluginEntryDiscovery.Discover(assembly, manifest.ProvidesApi, manifest.Id);
+        PluginEntryResult entry = PluginEntryDiscovery.Discover(assembly, manifest.Id);
         if (entry.EntryType is null)
         {
             LastBuildDetail = entry.Detail ?? "找不到入口";
@@ -1130,6 +1191,19 @@ public static class GeneratorSuite
         File.WriteAllText(full, text, new UTF8Encoding(false));
     }
 
+    /// <summary>造一个 zip 包，条目只带字节；路径用 / 分隔。</summary>
+    private static void CreateZip(string path, IReadOnlyList<(string Name, byte[] Data)> entries)
+    {
+        using FileStream stream = File.Create(path);
+        using var archive = new ZipArchive(stream, ZipArchiveMode.Create);
+        foreach ((string name, byte[] data) in entries)
+        {
+            ZipArchiveEntry entry = archive.CreateEntry(name, CompressionLevel.Optimal);
+            using Stream entryStream = entry.Open();
+            entryStream.Write(data, 0, data.Length);
+        }
+    }
+
     private static string CaptureConsole(Action action)
     {
         TextWriter original = Console.Out;
@@ -1189,8 +1263,11 @@ public static class GeneratorSuite
             : null;
     }
 
+    /// <summary>契约文件：导出标记点名本插件 id，命名空间首段与 id 一致，成员只有接口。</summary>
     private const string ContractSource = """
-        namespace QqBot;
+        [assembly: ZincXManager.PluginApi.Export("qbotsvc")]
+
+        namespace qbotsvc; // 首段必须等于插件 id
 
         public interface IQqBot
         {
@@ -1200,12 +1277,14 @@ public static class GeneratorSuite
         }
         """;
 
+    /// <summary>服务实现与入口：只打 [ZxmService("qbotsvc")]，实现类放在子命名空间，不占导出命名空间。</summary>
     private const string ServiceSource = """
-        using ZincXManager.PluginApi;
+        using ZincXManager.PluginApi;   // IZxmPlugin、IPluginContext、IPluginService、ZxmService
+        using qbotsvc;                  // IQqBot：契约在导出命名空间里，消费者自己写 using
 
-        namespace QqBot;
+        namespace qbotsvc.impl;
 
-        [ZxmService("qbotsvc", Api = 2)]
+        [ZxmService("qbotsvc")]
         public sealed class QqBotService : IQqBot
         {
             public string Send(string channel, string text) => channel + ":" + text;
@@ -1223,10 +1302,12 @@ public static class GeneratorSuite
         }
         """;
 
+    /// <summary>消费者：写 [ZxmProxy] 并调 ctx.Service&lt;IQqBot&gt;，键由生成器按 插件id|接口全名 拼。</summary>
     private const string ProxySource = """
-        using ZincXManager.PluginApi;
+        using ZincXManager.PluginApi;   // IZxmPlugin、IPluginContext、IPluginService、ZxmProxy
+        using qbotsvc;                  // IQqBot：必须自己写
 
-        namespace Welcome;
+        namespace welcomer;
 
         [ZxmProxy("qbotsvc")]
         public sealed class WelcomePlugin : IZxmPlugin
@@ -1244,8 +1325,10 @@ public static class GeneratorSuite
         }
         """;
 
+    /// <summary>负例：调 ctx.Service 但类上没有 [ZxmProxy]，生成器不产工厂。</summary>
     private const string NoProxySource = """
-        using ZincXManager.PluginApi;
+        using ZincXManager.PluginApi;   // IZxmPlugin、IPluginContext、IPluginService
+        using qbotsvc;                  // IQqBot
 
         namespace Plain;
 
@@ -1264,8 +1347,9 @@ public static class GeneratorSuite
         }
         """;
 
+    /// <summary>负例：接口方法返回 object，生成器只支持 void/bool/string/int，必须报 ZXMGEN023。</summary>
     private const string UnsupportedSource = """
-        using ZincXManager.PluginApi;
+        using ZincXManager.PluginApi;   // IZxmPlugin、IPluginContext、IPluginService、ZxmService
 
         namespace Bad;
 
@@ -1274,7 +1358,7 @@ public static class GeneratorSuite
             object Get(string key);
         }
 
-        [ZxmService("badsvc", Api = 1)]
+        [ZxmService("badsvc")]
         public sealed class ThingService : IThing
         {
             public object Get(string key) => key;
@@ -1290,8 +1374,10 @@ public static class GeneratorSuite
         }
         """;
 
+    /// <summary>负例：两个类请求同一个工厂键，生成器报 ZXMGEN014 告警但不阻断。</summary>
     private const string DuplicateProviderSource = """
-        using ZincXManager.PluginApi;
+        using ZincXManager.PluginApi;   // IZxmPlugin、IPluginContext、IPluginService、ZxmProxy
+        using qbotsvc;                  // IQqBot
 
         namespace Dup;
 
@@ -1324,14 +1410,15 @@ public static class GeneratorSuite
         }
         """;
 
+    /// <summary>服务包清单：版本号是插件自身版本，消费者的 requires 比的就是它。</summary>
     private const string ServiceManifestJson = """
         {
           "name": "QQ Bot 服务",
           "id": "qbotsvc",
+          "version": "2.0.0",
           "description": "把 QQ 机器人能力暴露给别的插件",
-          "zxm": ">=0.5.0",
+          "zxm": ">=0.0.0",
           "loader": [1],
-          "provides": { "api": 2 },
           "files": [
             { "path": "src/contract.cs", "desc": "契约接口" },
             { "path": "src/svc.cs", "desc": "服务与入口" }
@@ -1339,38 +1426,43 @@ public static class GeneratorSuite
         }
         """;
 
+    /// <summary>消费者清单：requires 用 version 比前置版本，不再有 api 键。</summary>
     private const string ProxyManifestJson = """
         {
           "name": "欢迎语",
           "id": "welcomer",
+          "version": "1.0.0",
           "description": "通过代理调用 QQ 机器人",
-          "zxm": ">=0.5.0",
+          "zxm": ">=0.0.0",
           "loader": [1],
-          "requires": [ { "id": "qbotsvc", "api": ">=2.0.0" } ],
+          "requires": [ { "id": "qbotsvc", "version": ">=2.0.0" } ],
           "files": [ { "path": "src/welcome.cs", "desc": "入口" } ]
         }
         """;
 
+    /// <summary>缺 [ZxmProxy] 的负例清单。</summary>
     private const string NoProxyManifestJson = """
         {
           "name": "没写代理",
           "id": "noproxy",
+          "version": "1.0.0",
           "description": "缺 [ZxmProxy] 的负例",
-          "zxm": ">=0.5.0",
+          "zxm": ">=0.0.0",
           "loader": [1],
-          "requires": [ { "id": "qbotsvc", "api": ">=2.0.0" } ],
+          "requires": [ { "id": "qbotsvc", "version": ">=2.0.0" } ],
           "files": [ { "path": "src/plain.cs", "desc": "入口" } ]
         }
         """;
 
+    /// <summary>不支持返回类型的负例清单。</summary>
     private const string BadManifestJson = """
         {
           "name": "不支持的服务",
           "id": "badsvc",
+          "version": "1.0.0",
           "description": "返回 object 的服务",
-          "zxm": ">=0.5.0",
+          "zxm": ">=0.0.0",
           "loader": [1],
-          "provides": { "api": 1 },
           "files": [ { "path": "src/bad.cs", "desc": "服务与入口" } ]
         }
         """;

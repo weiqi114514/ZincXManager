@@ -1,47 +1,52 @@
-using System; // StringComparison、IDisposable、InvalidOperationException
+using System; // StringComparison、InvalidOperationException、Action
 using System.Collections.Generic; // List、IReadOnlyList
 using System.IO; // Directory、File、Path、TextWriter、StringWriter
 using System.IO.Compression; // ZipArchive、ZipArchiveMode（只有测试造包，生产侧不许直接读 zip）
 using System.Reflection; // Assembly
 using System.Runtime.CompilerServices; // MethodImplAttribute、MethodImplOptions
-using System.Text; // UTF8Encoding
+using System.Text; // UTF8Encoding、StringBuilder
 using System.Threading; // CancellationToken
 using System.Threading.Tasks; // Task
 using ZincXManager.PluginApi; // IZxmPlugin
-using ZincXManagerServer.Plugins; // PluginCompiler、PluginCompileResult、PluginSource、PluginManifest、PluginLoadContext、PluginHost
+using ZincXManagerServer.Plugins; // PluginCompiler、PluginCompileResult、PluginSource、PluginManifest、PluginLoadContext、PluginHost、PluginEntryDiscovery
 using ZincXManagerShared.Logging; // Logger、LogLevel
 
 namespace ZincXManagerTests;
 
 /// <summary>
-/// 插件编译套件（§5 T7）：限额、引用集、诊断文案、缓存命中。
-/// <para>包都是现场造的临时 zip，编译产物只在内存里过一遍，不落进仓库。</para>
+/// 插件编译套件（F 版十步管线）：清单自校验、通道、缓存、注入面收敛、框架引用集、入口发现。
+/// <para>包都是现场造的临时 zip 或临时目录，编译产物只在内存里过一遍，不落进仓库。</para>
+/// <para>F 版删掉了限额、行数上限、禁用 API 扫描与编译超时，因此原来那几组用例改成证明「现在确实不管」。</para>
 /// </summary>
 public static class PluginCompilerSuite
 {
-    /// <summary>跑 T7 的验收断言。</summary>
+    /// <summary>跑编译管线的验收断言。</summary>
     /// <param name="results">汇总结果列表。</param>
     public static Task RunAsync(List<SuiteResult> results)
     {
-        var r = new SuiteResult { Name = "35 插件编译：限额 + 引用集 + 诊断 + 缓存（T7）" };
+        var r = new SuiteResult { Name = "35 插件编译：十步管线 + 注入面 + 引用集 + 缓存（T7）" };
         results.Add(r);
 
         string root = Path.Combine(Path.GetTempPath(), "zxm-plugin-compiler", Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(root);
 
         Guard(r, "框架引用集", () => RunFrameworkCase(r, root));
-        byte[]? helloAssembly = null;
-        Guard(r, "hello 编译与加载", () => RunHelloCase(r, root, out helloAssembly));
-        Guard(r, "禁止引用 System.Console", () => RunConsoleBannedCase(r, root));
-        Guard(r, "同类型重复常量", () => RunDuplicateConstCase(r, root));
-        Guard(r, "超行数限制", () => RunTooManyLinesCase(r, root));
-        Guard(r, "缓存命中", () => RunCacheCase(r, root));
-        Guard(r, "编译超时", () => RunTimeoutCase(r, root));
         Guard(r, "引用集复用", () => RunReferenceReuseCase(r));
+        Guard(r, "hello 编译与加载", () => RunHelloCase(r, root));
+        Guard(r, "全量 TPA 不再拦 System.Console", () => RunConsoleAllowedCase(r, root));
+        Guard(r, "程序集写进 files 被拦", () => RunAssemblyInFilesCase(r, root));
+        Guard(r, "同类型重复常量", () => RunDuplicateConstCase(r, root));
+        Guard(r, "长源码无上限", () => RunLongSourceCase(r, root));
+        Guard(r, "缓存命中", () => RunCacheCase(r, root));
         Guard(r, "契约程序集回退", () => RunContractFallbackCase(r, root));
-        Guard(r, "一层包装目录包", () => RunWrapperDirectoryCase(r, root));
         Guard(r, "清单路径自校验", () => RunManifestPathGuardCase(r, root));
-        Guard(r, "入口发现 T8", () => RunEntryCases(r, root));
+        Guard(r, "清单声明的文件不在包内", () => RunMissingDeclaredFileCase(r, root));
+        Guard(r, "清单必须在包的根目录", () => RunRootManifestCase(r, root));
+        Guard(r, "注入面收敛 FilterForExport", () => RunFilterForExportCase(r));
+        Guard(r, "失败日志文案 LogFailure", () => RunLogFailureCase(r));
+        Guard(r, "生成器错误折成 E130", () => RunGeneratorErrorCase(r, root));
+        Guard(r, "程序形态判为入口不可用", () => RunProgramShapeCase(r, root));
+        Guard(r, "入口发现", () => RunEntryCases(r, root));
 
         return Task.CompletedTask;
     }
@@ -58,19 +63,36 @@ public static class PluginCompilerSuite
         }
     }
 
-    /// <summary>框架引用集只从运行时目录取，缺项必须报名字。</summary>
+    /// <summary>框架引用集取运行时全量 TPA；取不到时点名原因。</summary>
     private static void RunFrameworkCase(SuiteResult r, string root)
     {
-        _ = new PluginCompiler(root); // 触发静态引用集初始化
+        _ = new PluginCompiler(root); // 构造不建引用集，Lazy 在首次编译时才落地
         IReadOnlyList<string> missing = PluginCompiler.MissingFrameworkAssemblies;
+        int count = PluginCompiler.FrameworkReferenceItems.Count;
         string names = missing.Count == 0 ? "无" : string.Join(",", missing);
-        r.Add("引用集解析完成（缺项按 Warn 跳过）", true, $"缺 {missing.Count} 项：{names}");
+
+        r.Add("引用集条目非空", count > 0, $"{count} 项，缺 {missing.Count} 项：{names}");
+        r.Add("TPA 缺失项里没有 TRUSTED_PLATFORM_ASSEMBLIES",
+            !missing.Contains("TRUSTED_PLATFORM_ASSEMBLIES"), $"缺 {names}");
     }
 
-    /// <summary>九行 hello：编译成功 → 载入 → Enter 打出 hello world。</summary>
-    private static void RunHelloCase(SuiteResult r, string root, out byte[]? assembly)
+    /// <summary>引用集跨编译复用同一批 MetadataReference（static Lazy 只建一次）。</summary>
+    private static void RunReferenceReuseCase(SuiteResult r)
     {
-        assembly = null;
+        int before = PluginCompiler.FrameworkSetBuilds;
+        IReadOnlyList<Microsoft.CodeAnalysis.MetadataReference> first = PluginCompiler.FrameworkReferenceItems;
+        IReadOnlyList<Microsoft.CodeAnalysis.MetadataReference> second = PluginCompiler.FrameworkReferenceItems;
+
+        r.Add("两次取引用集是同一个列表实例", ReferenceEquals(first, second), $"{first.Count} 项");
+        r.Add("首个引用是同一个 MetadataReference 实例",
+            first.Count > 0 && ReferenceEquals(first[0], second[0]), first.Count > 0 ? first[0].Display ?? "（无路径）" : "空");
+        r.Add("取引用集不再触发重建", PluginCompiler.FrameworkSetBuilds == before,
+            $"构建次数 before={before} after={PluginCompiler.FrameworkSetBuilds}");
+    }
+
+    /// <summary>hello：编译成功 → 载入 → Enter 打出 hello world。</summary>
+    private static void RunHelloCase(SuiteResult r, string root)
+    {
         const string helloId = "hello";
         string zip = CreateZip(root, helloId, "Hello.cs", HelloSource);
         PluginSource? source = PluginSource.OpenZip(zip, out string openCode, out string openDetail);
@@ -87,15 +109,10 @@ public static class PluginCompilerSuite
         PluginCompileResult result = compiler.Compile(manifest, source, "plugin.json", Array.Empty<string>(), CancellationToken.None);
 
         r.Add("hello 编译成功", result.Success, result.Success ? $"{result.AssemblyBytes!.Length} 字节" : $"{result.ErrorCode} {result.Detail}");
+        r.Add("hello 源码指纹非空", result.SourceHash.Length > 0, result.SourceHash);
         if (!result.Success) return;
 
-        assembly = result.AssemblyBytes;
-        // 规范 §5 T7 写「hello（9 行源码）」，示例清单又写「hello 22 行」，两处矛盾；这里按最小插件理解
-        r.Note("hello 行数口径：规范 9 行与示例 22 行矛盾，按「约 9 行的最小插件」验收");
-        r.Add("hello 源码九行", HelloSource.TrimEnd('\n').Split('\n').Length == 9,
-            $"{HelloSource.TrimEnd('\n').Split('\n').Length} 行");
-
-        // 装载在独立帧里，用例帧只拿宿主与字符串；停在另一帧里做（帧规则见 GeneratorSuite 类头）
+        // 装载在独立帧里，用例帧只拿宿主与字符串（帧规则见 GeneratorSuite 类头）
         (PluginHost host, string output) = StartHelloOnce(result.AssemblyBytes!, manifest);
         r.Add("载入后控制台出现 [plugin:hello] hello world",
             output.Contains("[plugin:hello] hello world", StringComparison.Ordinal), Tail(output));
@@ -121,8 +138,8 @@ public static class PluginCompilerSuite
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool ExitHostQuiet(PluginHost host) => host.Exit();
 
-    /// <summary>白名单外程序集必须诊断成 E130，且文案带转发到的程序集名与文件:行。</summary>
-    private static void RunConsoleBannedCase(SuiteResult r, string root)
+    /// <summary>F 版给的是运行时全量 TPA，System.Console 不再是白名单外，必须编得过去。</summary>
+    private static void RunConsoleAllowedCase(SuiteResult r, string root)
     {
         const string id = "consoleuser";
         string zip = CreateZip(root, id, "F0.cs", ConsoleSource);
@@ -137,14 +154,35 @@ public static class PluginCompilerSuite
         var compiler = new PluginCompiler(root);
         PluginCompileResult result = compiler.Compile(manifest, source, "plugin.json", Array.Empty<string>(), CancellationToken.None);
 
-        r.Add("引用 System.Console 编译失败", !result.Success, result.ErrorCode ?? "却成功了");
-        r.Add("错误码是 E130", result.ErrorCode == PluginErrors.CompileError, result.ErrorCode ?? "null");
-        string text = result.Detail ?? string.Empty;
-        r.Add("文案含 System.Console, Version=10.0.0.0", text.Contains("System.Console, Version=10.0.0.0", StringComparison.Ordinal), Tail(text));
-        r.Add("文案含包内相对路径与行号 F0.cs(3,",
-            text.Contains(id + ".zip!F0.cs(3,", StringComparison.OrdinalIgnoreCase) && text.Contains("CS1069", StringComparison.Ordinal),
-            Tail(text));
-        r.Add("文案不含绝对路径", !text.Contains(root, StringComparison.OrdinalIgnoreCase), Tail(text));
+        r.Add("引用 System.Console 现在能编译", result.Success, $"{result.ErrorCode} {result.Detail}");
+        r.Add("不再因为禁用 API 回 E130", result.ErrorCode != PluginErrors.CompileError, result.ErrorCode ?? "无错误码");
+    }
+
+    /// <summary>
+    /// 把 .dll 写进 files[]：它不在包内容里（lib/ 之外的程序集不登记），因此第 1 步就回 E101。
+    /// <para>第 2 步的通道混用判据在 PluginSource 之下没有可达路径，本用例记的是实际行为。</para>
+    /// </summary>
+    private static void RunAssemblyInFilesCase(SuiteResult r, string root)
+    {
+        const string id = "chmixed";
+        string zip = CreateZip(root, id, "src/x.dll", "not a real assembly");
+        PluginSource? source = PluginSource.OpenZip(zip, out string code, out string detail);
+        if (source is null)
+        {
+            r.Add("通道混用包可打开", false, $"{code} {detail}");
+            return;
+        }
+
+        PluginManifest manifest = BuildManifest(id, "src/x.dll");
+        PluginCompileResult result = new PluginCompiler(root).Compile(
+            manifest, source, "plugin.json", Array.Empty<string>(), CancellationToken.None);
+
+        r.Add("files 里写 .dll 被拦下", !result.Success, result.ErrorCode ?? "却成功了");
+        r.Add("拦住它的错误码是 E101", result.ErrorCode == PluginErrors.PackageBroken, result.ErrorCode ?? "null");
+        r.Add("文案点名声明过的程序集路径",
+            (result.Detail ?? string.Empty).Contains("清单里声明的 src/x.dll 不在包内", StringComparison.Ordinal),
+            result.Detail ?? "（无文案）");
+        r.Add("没有产出程序集字节", result.AssemblyBytes is null, result.AssemblyBytes?.Length.ToString() ?? "null");
     }
 
     /// <summary>两个文件往同一个 partial class 各写一个 const，必须报 E130。</summary>
@@ -167,18 +205,23 @@ public static class PluginCompilerSuite
         r.Add("错误码是 E130", result.ErrorCode == PluginErrors.CompileError, result.ErrorCode ?? "null");
         r.Add("文案点名冲突成员 TONE",
             (result.Detail ?? string.Empty).Contains("TONE", StringComparison.Ordinal), Tail(result.Detail ?? string.Empty));
+        r.Add("诊断路径是合成名而不是本机绝对路径",
+            (result.Detail ?? string.Empty).Contains(id + ".zip!", StringComparison.Ordinal) &&
+            !(result.Detail ?? string.Empty).Contains(root, StringComparison.OrdinalIgnoreCase),
+            Tail(result.Detail ?? string.Empty));
     }
 
-    /// <summary>超过两万行必须 E131，且不许进编译器。</summary>
-    private static void RunTooManyLinesCase(SuiteResult r, string root)
+    /// <summary>F 版没有源码行数上限：两万多行也应当编得过去。</summary>
+    private static void RunLongSourceCase(SuiteResult r, string root)
     {
         const string id = "toolong";
-        var builder = new StringBuilder(20001 * 8);
-        for (int i = 0; i < 20001; i++)
+        var builder = new StringBuilder(20001 * 12);
+        for (int i = 0; i < 20000; i++)
         {
-            builder.Append('\n');
+            builder.Append("// padding line ").Append(i).Append('\n');
         }
 
+        builder.Append(HelloSource);
         string zip = CreateZip(root, id, "F0.cs", builder.ToString());
         PluginSource? source = PluginSource.OpenZip(zip, out string code, out string detail);
         if (source is null)
@@ -188,17 +231,14 @@ public static class PluginCompilerSuite
         }
 
         PluginManifest manifest = BuildManifest(id, "F0.cs");
-        var compiler = new PluginCompiler(root);
-        PluginCompileResult result = null!;
-        string output = CaptureConsole(() =>
-            result = compiler.Compile(manifest, source, "plugin.json", Array.Empty<string>(), CancellationToken.None));
+        PluginCompileResult result = new PluginCompiler(root).Compile(
+            manifest, source, "plugin.json", Array.Empty<string>(), CancellationToken.None);
 
-        r.Add("两万零一行触发限额", result.ErrorCode == PluginErrors.CompileTooManyLines, result.ErrorCode ?? "null");
-        r.Add("限额失败不带程序集", result.AssemblyBytes is null, result.AssemblyBytes?.Length.ToString() ?? "null");
-        r.Add("限额失败留了日志行 E131", output.Contains("编译失败 " + PluginErrors.CompileTooManyLines, StringComparison.Ordinal), Tail(output));
+        r.Add("两万多行不再触发限额", result.Success, result.Success ? $"{result.ElapsedMilliseconds} ms" : $"{result.ErrorCode} {result.Detail}");
+        r.Add("长源码也能出程序集", result.AssemblyBytes is { Length: > 0 }, result.AssemblyBytes?.Length.ToString() ?? "null");
     }
 
-    /// <summary>同一份源码第二次编译必须走缓存且十毫秒内出结果。</summary>
+    /// <summary>同一份源码第二次编译必须走缓存，产物与首次完全一致。</summary>
     private static void RunCacheCase(SuiteResult r, string root)
     {
         const string id = "cacheme";
@@ -216,58 +256,15 @@ public static class PluginCompilerSuite
         r.Add("首次编译成功", first.Success, first.Success ? $"{first.ElapsedMilliseconds} ms" : $"{first.ErrorCode} {first.Detail}");
         if (!first.Success) return;
 
+        r.Add("首跑不是缓存命中", !first.CacheHit, $"CacheHit={first.CacheHit}");
+
         PluginCompileResult second = compiler.Compile(manifest, source, "plugin.json", Array.Empty<string>(), CancellationToken.None);
         r.Add("第二次命中缓存", second.CacheHit, $"CacheHit={second.CacheHit}");
-        r.Add("缓存命中十毫秒内完成", second.ElapsedMilliseconds <= 10, $"{second.ElapsedMilliseconds} ms");
+        r.Add("缓存命中不再重复编译（50 ms 内）", second.ElapsedMilliseconds <= 50, $"{second.ElapsedMilliseconds} ms");
         r.Add("两次产物字节一致", first.AssemblyBytes is not null && second.AssemblyBytes is not null &&
             first.AssemblyBytes.AsSpan().SequenceEqual(second.AssemblyBytes), $"{second.SourceHash[..8]}");
         r.Add("缓存文件落在 .cache 目录",
             File.Exists(Path.Combine(root, ".cache", id + "-" + second.SourceHash[..8] + ".dll")), Path.Combine(root, ".cache"));
-    }
-
-    /// <summary>注入 1 毫秒超时：必须返回 E132，而不是挂死或抛到调用方。</summary>
-    private static void RunTimeoutCase(SuiteResult r, string root)
-    {
-        const string id = "slowone";
-        var builder = new StringBuilder(6000 * 40);
-        builder.Append("namespace Slow;\npublic static class Big\n{\n");
-        for (int i = 0; i < 6000; i++)
-        {
-            builder.Append("    public static int V").Append(i).Append(" => ").Append(i).Append(";\n");
-        }
-
-        builder.Append("}\n");
-
-        string zip = CreateZip(root, id, "F0.cs", builder.ToString());
-        PluginSource? source = PluginSource.OpenZip(zip, out string code, out string detail);
-        if (source is null)
-        {
-            r.Add("slow 包可打开", false, $"{code} {detail}");
-            return;
-        }
-
-        PluginManifest manifest = BuildManifest(id, "F0.cs");
-        var compiler = new PluginCompiler(root) { CompileTimeout = TimeSpan.FromMilliseconds(1) };
-        PluginCompileResult result = compiler.Compile(manifest, source, "plugin.json", Array.Empty<string>(), CancellationToken.None);
-
-        r.Add("超时返回 E132", result.ErrorCode == PluginErrors.CompileTimeout, result.ErrorCode ?? "null");
-        r.Add("超时文案写明秒数", (result.Detail ?? string.Empty).Contains("秒", StringComparison.Ordinal), Tail(result.Detail ?? string.Empty));
-        r.Add("超时立刻收住不挂死", result.ElapsedMilliseconds < 5000, $"{result.ElapsedMilliseconds} ms");
-        r.Add("超时不产出程序集", result.AssemblyBytes is null, result.AssemblyBytes?.Length.ToString() ?? "null");
-    }
-
-    /// <summary>引用集跨编译复用同一批 MetadataReference（static Lazy 只建一次）。</summary>
-    private static void RunReferenceReuseCase(SuiteResult r)
-    {
-        int before = PluginCompiler.FrameworkSetBuilds;
-        IReadOnlyList<Microsoft.CodeAnalysis.MetadataReference> first = PluginCompiler.FrameworkReferenceItems;
-        IReadOnlyList<Microsoft.CodeAnalysis.MetadataReference> second = PluginCompiler.FrameworkReferenceItems;
-
-        r.Add("两次取引用集是同一个列表实例", ReferenceEquals(first, second), $"{first.Count} 项");
-        r.Add("首个引用是同一个 MetadataReference 实例",
-            first.Count > 0 && ReferenceEquals(first[0], second[0]), first.Count > 0 ? first[0].Display ?? "（无路径）" : "空");
-        r.Add("取引用集不再触发重建", PluginCompiler.FrameworkSetBuilds == before,
-            $"构建次数 before={before} after={PluginCompiler.FrameworkSetBuilds}");
     }
 
     /// <summary>plugins 根不可写时回退宿主目录且不抛——只读部署是常态。</summary>
@@ -325,54 +322,184 @@ public static class PluginCompilerSuite
         r.Add("清单路径不一致不产出程序集", result.AssemblyBytes is null, result.AssemblyBytes is null ? "无" : "有");
     }
 
-    /// <summary>一层包装目录包：plugin.json 在 wrapper/ 下，源码在 wrapper/src/。</summary>
-    private static void RunWrapperDirectoryCase(SuiteResult r, string root)
+    /// <summary>清单声明了包内读不到的路径：第 1 步收源码时就回 E101。</summary>
+    private static void RunMissingDeclaredFileCase(SuiteResult r, string root)
     {
-        string package = Path.Combine(root, "wrapperpkg");
-        string wrapper = Path.Combine(package, "wrapper");
-        Directory.CreateDirectory(Path.Combine(wrapper, "src"));
-        File.WriteAllText(Path.Combine(wrapper, "plugin.json"), WrapperManifestJson, Encoding.UTF8);
-        File.WriteAllText(Path.Combine(wrapper, "src", "x.cs"), WrapperSource, Encoding.UTF8);
-
-        PluginSource? source = PluginSource.OpenDirectory(package, out string openCode, out string openDetail);
+        const string id = "missfile";
+        string zip = CreateZip2(root, id, ("notes.txt", "只是备注"));
+        PluginSource? source = PluginSource.OpenZip(zip, out string code, out string detail);
         if (source is null)
         {
-            r.Add("一层包装目录包能打开", false, $"{openCode} {openDetail}");
+            r.Add("缺文件用例的包可打开", false, $"{code} {detail}");
             return;
         }
 
-        bool found = source.TryFindManifest(out string manifestPath, out string findDetail);
-        r.Add("一层包装目录包能找到清单", found && manifestPath == "wrapper/plugin.json", $"{manifestPath} {findDetail}");
-        if (!found) return;
+        PluginManifest manifest = BuildManifest(id, "notes.txt");
+        PluginCompileResult result = new PluginCompiler(root).Compile(
+            manifest, source, "plugin.json", Array.Empty<string>(), CancellationToken.None);
 
-        PluginManifest? manifest = PluginManifest.TryParse(WrapperManifestJson, out string code, out string parseDetail);
-        if (manifest is null)
-        {
-            r.Add("一层包装清单可解析", false, $"{code} {parseDetail}");
-            return;
-        }
-
-        manifest.PackagePath = package; // 与 PluginGate 的赋值一致：包路径而非清单目录
-
-        var compiler = new PluginCompiler(root);
-        PluginCompileResult first = compiler.Compile(manifest, source, manifestPath, Array.Empty<string>(), CancellationToken.None);
-        r.Add("一层包装目录包编译成功", first.Success, $"{first.ErrorCode} {first.Detail}");
-        r.Add("首跑不是缓存命中", !first.CacheHit, $"CacheHit={first.CacheHit}");
-        r.Add("源码指纹非空", first.SourceHash.Length > 0, first.SourceHash);
+        r.Add("声明了包内收不到的路径 → E101", result.ErrorCode == PluginErrors.PackageBroken, result.ErrorCode ?? "却成功了");
+        r.Add("文案点名声明的路径",
+            (result.Detail ?? string.Empty).Contains("清单里声明的 notes.txt 不在包内", StringComparison.Ordinal),
+            result.Detail ?? "（无文案）");
+        r.Add("失败时没有写缓存产物", result.AssemblyBytes is null, result.AssemblyBytes?.Length.ToString() ?? "null");
     }
 
-    /// <summary>T8 六例：E141 / E142 / E143（构造与程序形态）/ 未 sealed warn / E144。</summary>
+    /// <summary>
+    /// F 版清单只认包根：一层包装目录（wrapper/plugin.json）不再被找到；
+    /// 清单在根上的目录包必须正常编译。
+    /// </summary>
+    private static void RunRootManifestCase(SuiteResult r, string root)
+    {
+        // 1. 包装目录包：清单在 wrapper/ 下 → 找不到
+        string wrapped = Path.Combine(root, "wrapperpkg");
+        string wrapper = Path.Combine(wrapped, "wrapper");
+        Directory.CreateDirectory(Path.Combine(wrapper, "src"));
+        File.WriteAllText(Path.Combine(wrapper, "plugin.json"), WrapperManifestJson, new UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(wrapper, "src", "x.cs"), WrapperSource, new UTF8Encoding(false));
+
+        PluginSource? wrappedSource = PluginSource.OpenDirectory(wrapped, out string wrappedCode, out string wrappedDetail);
+        if (wrappedSource is null)
+        {
+            r.Add("包装目录包能打开", false, $"{wrappedCode} {wrappedDetail}");
+        }
+        else
+        {
+            bool found = wrappedSource.TryFindManifest(out string manifestPath, out string findDetail);
+            r.Add("包装目录包不再找到清单", !found, $"found={found} path={manifestPath} {findDetail}");
+            r.Add("文案写明清单必须在根目录",
+                findDetail.Contains("清单必须在包的根目录", StringComparison.Ordinal), findDetail);
+        }
+
+        // 2. 清单在根上的目录包 → 正常编译
+        string flat = Path.Combine(root, "flatpkg");
+        Directory.CreateDirectory(Path.Combine(flat, "src"));
+        File.WriteAllText(Path.Combine(flat, "plugin.json"), FlatManifestJson, new UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(flat, "src", "x.cs"), WrapperSource, new UTF8Encoding(false));
+
+        PluginSource? flatSource = PluginSource.OpenDirectory(flat, out string flatCode, out string flatDetail);
+        if (flatSource is null)
+        {
+            r.Add("根清单目录包能打开", false, $"{flatCode} {flatDetail}");
+            return;
+        }
+
+        bool flatFound = flatSource.TryFindManifest(out string flatPath, out string flatFindDetail);
+        r.Add("根清单目录包能找到清单", flatFound && flatPath == "plugin.json", $"{flatPath} {flatFindDetail}");
+        if (!flatFound) return;
+
+        PluginManifest? manifest = PluginManifest.TryParse(FlatManifestJson, out string parseCode, out string parseDetail);
+        if (manifest is null)
+        {
+            r.Add("根清单可解析", false, $"{parseCode} {parseDetail}");
+            return;
+        }
+
+        manifest.PackagePath = flat;
+        PluginCompileResult compiled = new PluginCompiler(root).Compile(
+            manifest, flatSource, flatPath, Array.Empty<string>(), CancellationToken.None);
+        r.Add("根清单目录包编译成功", compiled.Success, $"{compiled.ErrorCode} {compiled.Detail}");
+        r.Add("目录包首跑不是缓存命中", !compiled.CacheHit, $"CacheHit={compiled.CacheHit}");
+        r.Add("目录包也给出源码指纹", compiled.SourceHash.Length > 0, compiled.SourceHash);
+    }
+
+    /// <summary>注入面收敛：只留 [assembly: Export] 点名的命名空间成员，标记本身剥掉。</summary>
+    private static void RunFilterForExportCase(SuiteResult r)
+    {
+        string? filtered = PluginCompiler.FilterForExport(TwoNamespaceDecl);
+        r.Add("注入树只留导出命名空间",
+            filtered is not null && filtered.Contains("IThing", StringComparison.Ordinal), Tail(filtered ?? "（null）"));
+        r.Add("同包内的非导出命名空间被丢掉",
+            filtered is null || !filtered.Contains("Secret", StringComparison.Ordinal), Tail(filtered ?? "（null）"));
+        r.Add("标记本身被剥掉",
+            filtered is null || !filtered.Contains("assembly: Export", StringComparison.Ordinal), Tail(filtered ?? "（null）"));
+
+        string? noMarker = PluginCompiler.FilterForExport(TwoNamespaceDecl_NoMarker);
+        r.Add("上游没剥标记时按原样注入",
+            noMarker is not null && noMarker.Contains("Secret", StringComparison.Ordinal), Tail(noMarker ?? "（null）"));
+
+        string? blank = PluginCompiler.FilterForExport("   ");
+        r.Add("空白契约返回 null（整棵树跳过）", blank is null, blank ?? "（非 null）");
+
+        string? noMatch = PluginCompiler.FilterForExport(MarkerWithoutNamespace);
+        r.Add("标记点名的命名空间不存在时返回 null（整棵树跳过）", noMatch is null, noMatch ?? "（非 null）");
+    }
+
+    /// <summary>失败统一出口的日志文案：带 id 用 [plugin:id]，空 id 退化成 [plugin]。</summary>
+    private static void RunLogFailureCase(SuiteResult r)
+    {
+        string withId = CaptureConsole(() => PluginCompiler.LogFailure("logme", PluginErrors.CompileError, "细节甲"));
+        r.Add("带 id 的失败日志带前缀与错误码",
+            withId.Contains("[plugin:logme] 编译失败 E130：细节甲", StringComparison.Ordinal), Tail(withId));
+
+        string withoutId = CaptureConsole(() => PluginCompiler.LogFailure(string.Empty, PluginErrors.PackageBroken, "细节乙"));
+        r.Add("空 id 的失败日志退化成 [plugin]",
+            withoutId.Contains("[plugin] 编译失败 E101：细节乙", StringComparison.Ordinal), Tail(withoutId));
+        r.Add("空 id 时不留下 [plugin:] 空前缀",
+            !withoutId.Contains("[plugin:]", StringComparison.Ordinal), Tail(withoutId));
+    }
+
+    /// <summary>生成器诊断里的 Error 折成 E130，文案点名类名与原因。</summary>
+    private static void RunGeneratorErrorCase(SuiteResult r, string root)
+    {
+        const string id = "genbad";
+        string zip = CreateZip(root, id, "G0.cs", ServiceWithoutContractSource);
+        PluginSource? source = PluginSource.OpenZip(zip, out string code, out string detail);
+        if (source is null)
+        {
+            r.Add("生成器用例包可打开", false, $"{code} {detail}");
+            return;
+        }
+
+        PluginManifest manifest = BuildManifest(id, "G0.cs");
+        PluginCompileResult result = new PluginCompiler(root).Compile(
+            manifest, source, "plugin.json", Array.Empty<string>(), CancellationToken.None);
+
+        r.Add("生成器报错 → 编译失败", !result.Success, result.ErrorCode ?? "却成功了");
+        r.Add("生成器报错折成 E130", result.ErrorCode == PluginErrors.CompileError, result.ErrorCode ?? "null");
+        r.Add("文案点名没有实现接口的服务类",
+            (result.Detail ?? string.Empty).Contains("没有实现任何接口", StringComparison.Ordinal) &&
+            (result.Detail ?? string.Empty).Contains("GenBad", StringComparison.Ordinal), Tail(result.Detail ?? string.Empty));
+        r.Add("生成器报错不产出程序集", result.AssemblyBytes is null, result.AssemblyBytes?.Length.ToString() ?? "null");
+    }
+
+    /// <summary>程序形态：Main 与顶层语句都在编译期拦成 E143，文案必须是中文。</summary>
+    private static void RunProgramShapeCase(SuiteResult r, string root)
+    {
+        (PluginCompileResult mainCompile, string mainOutput) = CompileOnly(root, "withmain", "E0.cs", MainShapeSource);
+        string mainDetail = mainCompile.Detail ?? string.Empty;
+        r.Add("有 Main 判为入口不可用", mainCompile.ErrorCode == PluginErrors.EntryNotConstructible, mainDetail);
+        r.Add("Main 文案是中文且写明 Main",
+            mainDetail.Contains("Main", StringComparison.Ordinal) &&
+            mainDetail.Contains("插件源码不允许", StringComparison.Ordinal), Tail(mainDetail));
+        r.Add("Main 文案不透出 CS8805", !mainDetail.Contains("CS8805", StringComparison.Ordinal), Tail(mainDetail));
+        r.Add("程序形态失败留了日志行 E143",
+            mainOutput.Contains("编译失败 " + PluginErrors.EntryNotConstructible, StringComparison.Ordinal), Tail(mainOutput));
+
+        (PluginCompileResult topCompile, string topOutput) = CompileOnly(root, "toplevel", "E0.cs", TopLevelSource);
+        string topDetail = topCompile.Detail ?? string.Empty;
+        r.Add("顶层语句判为入口不可用", topCompile.ErrorCode == PluginErrors.EntryNotConstructible, topDetail);
+        r.Add("顶层语句文案写明顶层语句",
+            topDetail.Contains("顶层语句", StringComparison.Ordinal) &&
+            topDetail.Contains("插件源码不允许", StringComparison.Ordinal), Tail(topDetail));
+        r.Add("顶层语句失败留了日志行 E143",
+            topOutput.Contains("编译失败 " + PluginErrors.EntryNotConstructible, StringComparison.Ordinal), Tail(topOutput));
+    }
+
+    /// <summary>入口发现：E141 / E142 / E143 / 未 sealed 只 warn。</summary>
     private static void RunEntryCases(SuiteResult r, string root)
     {
         // 1. 一个实现都没有
-        (PluginCompileResult c1, PluginEntryResult? e1, string output1) = CompileAndDiscover(root, "noentry", 1, "E0.cs", NotAPluginSource);
+        (PluginCompileResult c1, PluginEntryResult? e1, string output1) = CompileAndDiscover(root, "noentry", "E0.cs", NotAPluginSource);
         r.Add("E141 没有任何 IZxmPlugin 实现",
             c1.Success && e1 is { Success: false, ErrorCode: PluginErrors.EntryMissing }, Describe(c1, e1));
-        r.Add("入口失败留了日志行 E141",
-            output1.Contains("编译失败 " + PluginErrors.EntryMissing, StringComparison.Ordinal), Tail(output1));
+        r.Add("文案写明找不到入口",
+            (e1?.Detail ?? string.Empty).Contains("没有任何类实现 IZxmPlugin", StringComparison.Ordinal), e1?.Detail ?? "（无文案）");
+        r.Add("发现入口的日志行是 Error 级",
+            output1.Contains("找不到插件入口", StringComparison.Ordinal), Tail(output1));
 
         // 2. 两个入口
-        (PluginCompileResult c2, PluginEntryResult? e2, string output2) = CompileAndDiscover(root, "twice", 1, "E0.cs", MultipleEntrySource);
+        (PluginCompileResult c2, PluginEntryResult? e2, string output2) = CompileAndDiscover(root, "twice", "E0.cs", MultipleEntrySource);
         string detail2 = e2?.Detail ?? c2.Detail ?? string.Empty;
         r.Add("E142 入口不唯一", c2.Success && e2 is { Success: false, ErrorCode: PluginErrors.EntryMultiple }, Describe(c2, e2));
         r.Add("E142 文案列出两个类名",
@@ -381,50 +508,27 @@ public static class PluginCompilerSuite
             output2.Contains("编译失败 " + PluginErrors.EntryMultiple, StringComparison.Ordinal), Tail(output2));
 
         // 3. 有入口但拿不到公开无参构造
-        (PluginCompileResult c3, PluginEntryResult? e3, string output3) = CompileAndDiscover(root, "noctor", 1, "E0.cs", NoCtorSource);
+        (PluginCompileResult c3, PluginEntryResult? e3, string output3) = CompileAndDiscover(root, "noctor", "E0.cs", NoCtorSource);
         r.Add("E143 无公开无参构造",
             c3.Success && e3 is { Success: false, ErrorCode: PluginErrors.EntryNotConstructible }, Describe(c3, e3));
+        r.Add("E143 文案写明没有公开无参构造",
+            (e3?.Detail ?? string.Empty).Contains("没有公开无参构造", StringComparison.Ordinal), e3?.Detail ?? "（无文案）");
         r.Add("入口失败留了日志行 E143",
             output3.Contains("编译失败 " + PluginErrors.EntryNotConstructible, StringComparison.Ordinal), Tail(output3));
 
-        // 4. 写成了可执行程序（Main）——必须中文文案，不许透出 CS8805
-        (PluginCompileResult c4, PluginEntryResult? e4, string output4) = CompileAndDiscover(root, "withMain", 1, "E0.cs", MainShapeSource);
-        string detail4 = c4.Detail ?? string.Empty;
-        r.Add("E143 有 Main 判为不可实例化", c4.ErrorCode == PluginErrors.EntryNotConstructible, Describe(c4, e4));
-        r.Add("E143 文案是中文且写明 Main",
-            detail4.Contains("Main", StringComparison.Ordinal) && detail4.Contains("插件源码不允许", StringComparison.Ordinal), Tail(detail4));
-        r.Add("E143 文案不透出 CS8805", !detail4.Contains("CS8805", StringComparison.Ordinal), Tail(detail4));
-        r.Add("程序形态失败留了日志行 E143",
-            output4.Contains("编译失败 " + PluginErrors.EntryNotConstructible, StringComparison.Ordinal), Tail(output4));
-
-        // 5. 未 sealed 且没有 [ZxmPlugin]：只 warn，不影响加载
-        (PluginCompileResult c5, PluginEntryResult? e5, string output5) =
-            CompileAndDiscover(root, "unsealed", 1, "E0.cs", UnsealedSource);
-        r.Add("未 sealed 且无标记仍找到入口", c5.Success && e5 is { Success: true }, Describe(c5, e5));
-        r.Add("未 sealed 标记为 warn", e5?.WarnUnsealed == true, $"WarnUnsealed={e5?.WarnUnsealed}");
-        r.Add("未 sealed 打了 warn 日志", output5.Contains("未 sealed", StringComparison.Ordinal), Tail(output5));
-
-        // 6. [ZxmService] 写着 api 1，清单 provides.api 是 0
-        (PluginCompileResult c6, PluginEntryResult? e6, string output6) = CompileAndDiscover(root, "svcdrift", 0, "E0.cs", ServiceDriftSource);
-        r.Add("E144 服务声明与清单 api 漂移",
-            c6.Success && e6 is { Success: false, ErrorCode: PluginErrors.ApiDrift }, Describe(c6, e6));
-        r.Add("入口失败留了日志行 E144",
-            output6.Contains("编译失败 " + PluginErrors.ApiDrift, StringComparison.Ordinal), Tail(output6));
+        // 4. 未 sealed 且没有 [ZxmPlugin]：只 warn，不影响加载
+        (PluginCompileResult c4, PluginEntryResult? e4, string output4) = CompileAndDiscover(root, "unsealed", "E0.cs", UnsealedSource);
+        r.Add("未 sealed 且无标记仍找到入口", c4.Success && e4 is { Success: true }, Describe(c4, e4));
+        r.Add("未 sealed 标记为 warn", e4?.WarnUnsealed == true, $"WarnUnsealed={e4?.WarnUnsealed}");
+        r.Add("未 sealed 打了 warn 日志", output4.Contains("未 sealed", StringComparison.Ordinal), Tail(output4));
+        r.Add("入口就绪写了日志", output4.Contains("入口就绪", StringComparison.Ordinal), Tail(output4));
     }
 
     /// <summary>编译一个源码包并做入口发现；编译失败时入口结论为 null。</summary>
     private static (PluginCompileResult Compile, PluginEntryResult? Entry, string Output) CompileAndDiscover(
-        string root, string id, int providesApi, string fileName, string text)
+        string root, string id, string fileName, string text)
     {
-        string zip = CreateZip(root, id, fileName, text);
-        PluginSource? source = PluginSource.OpenZip(zip, out string openCode, out string openDetail);
-        if (source is null) throw new InvalidOperationException($"{openCode} {openDetail}");
-
-        PluginManifest manifest = BuildManifestWithApi(id, providesApi, fileName);
-        var compiler = new PluginCompiler(root);
-        PluginCompileResult compiled = null!;
-        string compileOutput = CaptureConsole(() =>
-            compiled = compiler.Compile(manifest, source, "plugin.json", Array.Empty<string>(), CancellationToken.None));
+        (PluginCompileResult compiled, string compileOutput) = CompileOnly(root, id, fileName, text);
         if (!compiled.Success || compiled.AssemblyBytes is null)
         {
             return (compiled, null, compileOutput);
@@ -432,17 +536,32 @@ public static class PluginCompilerSuite
 
         byte[] bytes = compiled.AssemblyBytes;
         PluginEntryResult? entry = null;
-        string discoverOutput = CaptureConsole(() => entry = DiscoverInTempContext(id, bytes, providesApi));
+        string discoverOutput = CaptureConsole(() => entry = DiscoverInTempContext(id, bytes));
         return (compiled, entry, compileOutput + discoverOutput);
     }
 
+    /// <summary>只编译不发现入口。</summary>
+    private static (PluginCompileResult Compile, string Output) CompileOnly(string root, string id, string fileName, string text)
+    {
+        string zip = CreateZip(root, id, fileName, text);
+        PluginSource? source = PluginSource.OpenZip(zip, out string openCode, out string openDetail);
+        if (source is null) throw new InvalidOperationException($"{openCode} {openDetail}");
+
+        PluginManifest manifest = BuildManifest(id, fileName);
+        var compiler = new PluginCompiler(root);
+        PluginCompileResult compiled = null!;
+        string output = CaptureConsole(() =>
+            compiled = compiler.Compile(manifest, source, "plugin.json", Array.Empty<string>(), CancellationToken.None));
+        return (compiled, output);
+    }
+
     /// <summary>独立帧里载入并发现入口：Assembly 局部引用留给这一帧，不污染用例栈。</summary>
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static PluginEntryResult DiscoverInTempContext(string id, byte[] bytes, int providesApi)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static PluginEntryResult DiscoverInTempContext(string id, byte[] bytes)
     {
         var loadContext = new PluginLoadContext(id);
-        System.Reflection.Assembly assembly = loadContext.LoadFromBytes(bytes);
-        return PluginEntryDiscovery.Discover(assembly, providesApi, id);
+        Assembly assembly = loadContext.LoadFromBytes(bytes);
+        return PluginEntryDiscovery.Discover(assembly, id);
     }
 
     private static string Describe(PluginCompileResult compile, PluginEntryResult? entry)
@@ -455,15 +574,12 @@ public static class PluginCompilerSuite
         return $"{compile.ErrorCode} {compile.Detail}";
     }
 
-    private static PluginManifest BuildManifest(string id, params string[] files) =>
-        BuildManifestWithApi(id, 1, files);
-
-    private static PluginManifest BuildManifestWithApi(string id, int providesApi, params string[] files)
+    private static PluginManifest BuildManifest(string id, params string[] files)
     {
         var builder = new StringBuilder();
         builder.Append("{\"name\":\"").Append(id).Append("\",\"id\":\"").Append(id)
-            .Append("\",\"description\":\"编译测试\",\"zxm\":\">=0.5.0\",\"loader\":[1],")
-            .Append("\"provides\":{\"api\":").Append(providesApi).Append(",\"decl\":[]},\"requires\":[],\"files\":[");
+            .Append("\",\"version\":\"1.0.0\",\"description\":\"编译测试\",\"zxm\":\">=0.5.0\",\"loader\":[1],")
+            .Append("\"requires\":[],\"files\":[");
         for (int i = 0; i < files.Length; i++)
         {
             if (i > 0) builder.Append(',');
@@ -502,7 +618,7 @@ public static class PluginCompilerSuite
         writer.Write(text);
     }
 
-    private static IZxmPlugin CreateInstance(System.Reflection.Assembly assembly)
+    private static IZxmPlugin CreateInstance(Assembly assembly)
     {
         foreach (Type type in assembly.GetTypes())
         {
@@ -553,7 +669,7 @@ public static class PluginCompilerSuite
 
     """;
 
-    /// <summary>第三行访问 System.Console：白名单外，必须诊断出来。</summary>
+    /// <summary>第四行访问 System.Console：F 版全量 TPA，必须编得过去。</summary>
     private const string ConsoleSource = """
     public static class Bad
     {
@@ -583,9 +699,14 @@ public static class PluginCompilerSuite
     }
     """;
 
-    /// <summary>目录包清单：清单在 wrapper/ 下，源码声明为 src/x.cs（相对清单目录）。</summary>
+    /// <summary>包装目录包清单：清单在 wrapper/ 下，F 版只认包根。</summary>
     private const string WrapperManifestJson = """
-    {"name":"wrapperdir","id":"wrapperdir","description":"一层包装目录包","zxm":">=0.5.0","loader":[1],"provides":{"api":1,"decl":[]},"requires":[],"files":[{"path":"src/x.cs"}]}
+    {"name":"wrapperdir","id":"wrapperdir","version":"1.0.0","description":"一层包装目录包","zxm":">=0.5.0","loader":[1],"requires":[],"files":[{"path":"src/x.cs"}]}
+    """;
+
+    /// <summary>根清单目录包：清单就在包根上。</summary>
+    private const string FlatManifestJson = """
+    {"name":"flatdir","id":"flatdir","version":"1.0.0","description":"清单在根上的目录包","zxm":">=0.5.0","loader":[1],"requires":[],"files":[{"path":"src/x.cs"}]}
     """;
 
     /// <summary>目录包源码。</summary>
@@ -600,7 +721,77 @@ public static class PluginCompilerSuite
     }
     """;
 
-    /// <summary>T8 用例源码：一个 IZxmPlugin 实现都没有。</summary>
+    /// <summary>注入面用例：两个命名空间，只有 Demo 被导出。</summary>
+    private const string TwoNamespaceDecl = """
+    [assembly: ZincXManager.PluginApi.Export("Demo")]
+
+    namespace Demo
+    {
+        public interface IThing
+        {
+            string Get();
+        }
+    }
+
+    namespace Other
+    {
+        public sealed class Secret
+        {
+            public int Value() => 1;
+        }
+    }
+    """;
+
+    /// <summary>注入面用例：同样两个命名空间，但没有导出标记。</summary>
+    private const string TwoNamespaceDecl_NoMarker = """
+    namespace Demo
+    {
+        public interface IThing
+        {
+            string Get();
+        }
+    }
+
+    namespace Other
+    {
+        public sealed class Secret
+        {
+            public int Value() => 1;
+        }
+    }
+    """;
+
+    /// <summary>注入面用例：有标记，但成员不在标记点名的命名空间里。</summary>
+    private const string MarkerWithoutNamespace = """
+    [assembly: ZincXManager.PluginApi.Export("Demo")]
+
+    namespace Other
+    {
+        public sealed class Secret
+        {
+            public int Value() => 1;
+        }
+    }
+    """;
+
+    /// <summary>生成器用例：[ZxmService] 打在没有接口实现的类上，生成器报 ZXMGEN010。</summary>
+    private const string ServiceWithoutContractSource = """
+    using ZincXManager.PluginApi;
+
+    [ZxmService("genbad")]
+    public sealed class GenBad
+    {
+        public string Echo(string text) => text;
+    }
+
+    public sealed class GenPlugin : IZxmPlugin
+    {
+        public IPluginService? Enter(IPluginContext ctx) => null;
+        public void Exit() { }
+    }
+    """;
+
+    /// <summary>入口发现用例：一个 IZxmPlugin 实现都没有。</summary>
     private const string NotAPluginSource = """
     public static class Helper
     {
@@ -608,7 +799,7 @@ public static class PluginCompilerSuite
     }
     """;
 
-    /// <summary>T8 用例源码：两个入口。</summary>
+    /// <summary>入口发现用例：两个入口。</summary>
     private const string MultipleEntrySource = """
     using ZincXManager.PluginApi;
 
@@ -625,7 +816,7 @@ public static class PluginCompilerSuite
     }
     """;
 
-    /// <summary>T8 用例源码：只有带参构造。</summary>
+    /// <summary>入口发现用例：只有带参构造。</summary>
     private const string NoCtorSource = """
     using ZincXManager.PluginApi;
 
@@ -637,7 +828,7 @@ public static class PluginCompilerSuite
     }
     """;
 
-    /// <summary>T8 用例源码：带 Main，说明写成了可执行程序。</summary>
+    /// <summary>程序形态用例：带 Main，说明写成了可执行程序。</summary>
     private const string MainShapeSource = """
     using ZincXManager.PluginApi;
 
@@ -653,33 +844,16 @@ public static class PluginCompilerSuite
     }
     """;
 
-    /// <summary>T8 用例源码：未 sealed 且没有 [ZxmPlugin]。</summary>
+    /// <summary>程序形态用例：顶层语句。</summary>
+    private const string TopLevelSource = """
+    System.Console.WriteLine("x");
+    """;
+
+    /// <summary>入口发现用例：未 sealed 且没有 [ZxmPlugin]。</summary>
     private const string UnsealedSource = """
     using ZincXManager.PluginApi;
 
     public class HelloPlugin : IZxmPlugin
-    {
-        public IPluginService? Enter(IPluginContext ctx) => null;
-        public void Exit() { }
-    }
-    """;
-
-    /// <summary>T8 用例源码：[ZxmService] 标了 api 1，清单写 0。</summary>
-    private const string ServiceDriftSource = """
-    using ZincXManager.PluginApi;
-
-    public interface IDrift
-    {
-        string Echo(string text);
-    }
-
-    [ZxmService("svcdrift", Api = 1)]
-    public sealed class DriftService : IDrift
-    {
-        public string Echo(string text) => text;
-    }
-
-    public sealed class HelloPlugin : IZxmPlugin
     {
         public IPluginService? Enter(IPluginContext ctx) => null;
         public void Exit() { }

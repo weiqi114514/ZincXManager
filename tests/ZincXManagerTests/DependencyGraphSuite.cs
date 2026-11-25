@@ -7,8 +7,9 @@ using ZincXManagerServer.Plugins; // DependencyGraph、PluginManifest、PluginEr
 namespace ZincXManagerTests;
 
 /// <summary>
-/// 套件 34:依赖图。环 / 缺失 / 范围不符 / 同层字典序 / 自依赖 / 重复声明六路，
-/// 外加一条不变式：每个输入 id 要么进 Order、要么进 Rejects。
+/// 套件 34:依赖图（F 版）。环 / 缺失 / 版本不符 / 同层字典序 / 自依赖 / 重复声明六路，
+/// 外加两条不变式：每个输入 id 要么进 Order、要么进 Rejects；判定只存内存不落盘。
+/// F 版没有 api 世代号，requires 元素是 {id, version}，比的是前置清单里的 version。
 /// </summary>
 public static class DependencyGraphSuite
 {
@@ -22,12 +23,13 @@ public static class DependencyGraphSuite
         {
             CycleRejectsAll(r);
             MissingDependency(r);
-            RangeMismatch(r);
+            VersionMismatch(r);
             RequiresOrderIrrelevant(r);
             SelfDependency(r);
             DuplicateRequirement(r);
             ChainOrderAndCoverage(r);
             CascadeAfterUpstreamRejected(r);
+            DuplicateIdAcrossPackages(r);
         }
         catch (Exception ex)
         {
@@ -37,7 +39,7 @@ public static class DependencyGraphSuite
         return Task.CompletedTask;
     }
 
-    /// <summary>验收 1:a → b → c → a 全拒，文案逐字。</summary>
+    /// <summary>验收 1:a → b → c → a 全拒，两行文案逐字。</summary>
     private static void CycleRejectsAll(SuiteResult r)
     {
         DependencyGraphResult result = DependencyGraph.Build(new[]
@@ -67,29 +69,28 @@ public static class DependencyGraphSuite
         GraphReject? reject = result.RejectOf("main");
         r.AddTrue("缺失：main 被拒", reject is not null, "rejects=" + result.Rejects.Count);
         r.AddTrue("缺失：错误码 E111", reject is not null && reject.ErrorCode == PluginErrors.DependencyMissing, reject?.ErrorCode ?? "(null)");
-        r.AddTrue("缺失：原因含「缺失 qqbot」", reject is not null && reject.Reason.Contains("缺失 qqbot", StringComparison.Ordinal), reject?.Reason ?? "(null)");
+        r.AddTrue("缺失：原因逐字「缺前置 qqbot」", reject is not null && reject.Reason == "缺前置 qqbot", reject?.Reason ?? "(null)");
         r.AddTrue("缺失：Order 为空", result.Order.Count == 0, "Order.Count=" + result.Order.Count);
         r.Note("[实测] 缺失原文：" + (reject?.Reason ?? "(null)"));
     }
 
-    /// <summary>验收 3:需要 ">=2 <3"、实际 api=1。</summary>
-    private static void RangeMismatch(SuiteResult r)
+    /// <summary>验收 3:前置 lib 版本 1.0.0，main 要求 &gt;=2.0.0 &lt;3.0.0。</summary>
+    private static void VersionMismatch(SuiteResult r)
     {
         DependencyGraphResult result = DependencyGraph.Build(new[]
         {
-            Man("lib", "[]", api: 1),
-            Man("main", ReqWith("lib", ">=2 <3")),
+            Man("lib", "[]", "1.0.0"),
+            Man("main", ReqWith("lib", ">=2.0.0 <3.0.0")),
         });
         GraphReject? reject = result.RejectOf("main");
-        r.AddTrue("范围：main 被拒", reject is not null, "rejects=" + result.Rejects.Count);
-        r.AddTrue("范围：错误码 E112", reject is not null && reject.ErrorCode == PluginErrors.DependencyRange, reject?.ErrorCode ?? "(null)");
-        r.AddTrue("范围：原因含需要的 >=2 <3", reject is not null && reject.Reason.Contains(">=2 <3", StringComparison.Ordinal), reject?.Reason ?? "(null)");
-        r.AddTrue("范围：原因含实际的裸 1", reject is not null && reject.Reason.Contains("实际 1", StringComparison.Ordinal) && !reject.Reason.Contains("1.0.0", StringComparison.Ordinal), reject?.Reason ?? "(null)");
-        r.AddTrue("范围：lib 仍可加载", result.RejectOf("lib") is null && result.Order.Contains("lib"), "Order=" + result.OrderText());
-        r.Note("[实测] 范围原文：" + (reject?.Reason ?? "(null)"));
+        r.AddTrue("版本：main 被拒", reject is not null, "rejects=" + result.Rejects.Count);
+        r.AddTrue("版本：错误码 E112", reject is not null && reject.ErrorCode == PluginErrors.DependencyRange, reject?.ErrorCode ?? "(null)");
+        r.AddTrue("版本：原因逐字写出前置版本与要求", reject is not null && reject.Reason == "前置 lib 版本 1.0.0，要求 >=2.0.0 <3.0.0", reject?.Reason ?? "(null)");
+        r.AddTrue("版本：lib 仍可加载", result.RejectOf("lib") is null && result.Order.Contains("lib"), "Order=" + result.OrderText());
+        r.Note("[实测] 版本原文：" + (reject?.Reason ?? "(null)"));
     }
 
-    /// <summary>验收 4:打乱 requires 数组顺序，Order 不变。</summary>
+    /// <summary>验收 4:打乱 requires 数组顺序，Order 不变（同层按 id 字典序）。</summary>
     private static void RequiresOrderIrrelevant(SuiteResult r)
     {
         string[] build = { "alpha", "beta" }; // 两个无前置的插件，同层
@@ -113,13 +114,13 @@ public static class DependencyGraphSuite
         r.Note("[实测] 第二份 Order（gamma.requires = beta,alpha）：" + second.OrderText());
     }
 
-    /// <summary>验收 5 之一：自依赖 → E113。</summary>
+    /// <summary>验收 5 之一：自依赖 → E113，文案逐字。</summary>
     private static void SelfDependency(SuiteResult r)
     {
         DependencyGraphResult result = DependencyGraph.Build(new[] { Man("solo", Req("solo")) });
         GraphReject? reject = result.RejectOf("solo");
         r.AddTrue("自依赖：错误码 E113", reject is not null && reject.ErrorCode == PluginErrors.DependencySelf, reject?.ErrorCode ?? "(null)");
-        r.AddTrue("自依赖：文案与门 2 同一句", reject is not null && reject.Reason == "requires 里不能依赖自己：solo", reject?.Reason ?? "(null)");
+        r.AddTrue("自依赖：文案逐字", reject is not null && reject.Reason == "requires 里不能依赖自己：solo", reject?.Reason ?? "(null)");
     }
 
     /// <summary>验收 5 之二：requires 里重复声明同一个前置 → E114。</summary>
@@ -127,12 +128,12 @@ public static class DependencyGraphSuite
     {
         DependencyGraphResult result = DependencyGraph.Build(new[]
         {
-            Man("lib", "[]", api: 1),
+            Man("lib", "[]"),
             Man("dup", ReqTwo("lib", "lib")),
         });
         GraphReject? reject = result.RejectOf("dup");
         r.AddTrue("重复声明：错误码 E114", reject is not null && reject.ErrorCode == PluginErrors.DependencyDuplicate, reject?.ErrorCode ?? "(null)");
-        r.AddTrue("重复声明：文案与门 2 同一句", reject is not null && reject.Reason == "requires 里重复声明同一个前置：lib", reject?.Reason ?? "(null)");
+        r.AddTrue("重复声明：文案逐字", reject is not null && reject.Reason == "requires 里重复声明同一个前置：lib", reject?.Reason ?? "(null)");
     }
 
     /// <summary>链式顺序 + 不变式：每个 id 要么进 Order、要么进 Rejects。</summary>
@@ -162,15 +163,30 @@ public static class DependencyGraphSuite
         GraphReject? app = result.RejectOf("app");
         r.AddTrue("级联：app 被拒", app is not null, "rejects=" + result.Rejects.Count);
         r.AddTrue("级联：沿用上游 E111", app is not null && app.ErrorCode == PluginErrors.DependencyMissing, app?.ErrorCode ?? "(null)");
-        r.AddTrue("级联：原因写出上游 id", app is not null && app.Reason.Contains("上游不可用：main", StringComparison.Ordinal), app?.Reason ?? "(null)");
+        r.AddTrue("级联：原因写出上游 id 与码", app is not null && app.Reason == "上游不可用：main（E111）", app?.Reason ?? "(null)");
         r.AddTrue("级联：Order 为空", result.Order.Count == 0, result.OrderText());
     }
 
-    /// <summary>拼一条 requires 元素，api 缺省 >=0.0.0。</summary>
-    private static string ReqElement(string id, string api = ">=0.0.0") => $"{{\"id\":\"{id}\",\"api\":\"{api}\"}}";
+    /// <summary>同一个 id 在一个输入里出现两次：整个 id 拒收，不排进 Order（无法判定该载哪一份）。</summary>
+    private static void DuplicateIdAcrossPackages(SuiteResult r)
+    {
+        DependencyGraphResult result = DependencyGraph.Build(new[]
+        {
+            Man("same", "[]"),
+            Man("same", "[]"),
+        });
+        GraphReject? reject = result.RejectOf("same");
+        r.AddTrue("同 id：只记一条拒收", result.Rejects.Count == 1, "rejects=" + result.Rejects.Count);
+        r.AddTrue("同 id：错误码 E103", reject is not null && reject.ErrorCode == PluginErrors.IdInvalid, reject?.ErrorCode ?? "(null)");
+        r.AddTrue("同 id：文案逐字", reject is not null && reject.Reason == "同一个 id 出现两次：same", reject?.Reason ?? "(null)");
+        r.AddTrue("同 id：整个 id 不进 Order", result.Order.Count == 0, result.OrderText());
+    }
 
-    /// <summary>拼一个单元素 requires 数组，可带 api 范围。</summary>
-    private static string ReqWith(string id, string api) => "[" + ReqElement(id, api) + "]";
+    /// <summary>拼一条 requires 元素，版本要求缺省 &gt;=0.0.0。</summary>
+    private static string ReqElement(string id, string version = ">=0.0.0") => $"{{\"id\":\"{id}\",\"version\":\"{version}\"}}";
+
+    /// <summary>拼一个单元素 requires 数组，可带版本要求。</summary>
+    private static string ReqWith(string id, string version) => "[" + ReqElement(id, version) + "]";
 
     /// <summary>拼一个两元素 requires 数组，顺序就是数组顺序。</summary>
     private static string ReqTwo(string first, string second) => "[" + ReqElement(first) + "," + ReqElement(second) + "]";
@@ -183,11 +199,11 @@ public static class DependencyGraphSuite
         return "[" + string.Join(",", elements) + "]";
     }
 
-    /// <summary>用清单 JSON 造一个过门形态的 PluginManifest，尽力而为，解析失败直接抛。</summary>
-    private static PluginManifest Man(string id, string requires, int api = 0)
+    /// <summary>用清单 JSON 造一个过门形态的 PluginManifest（9 字段，无 provides），解析失败直接抛。</summary>
+    private static PluginManifest Man(string id, string requires, string version = "1.0.0")
     {
-        string json = "{\"name\":\"" + id + "\",\"id\":\"" + id + "\",\"description\":\"示例\"," +
-                      "\"zxm\":\">=0.0.0\",\"loader\":[1],\"provides\":{\"api\":" + api + "}," +
+        string json = "{\"name\":\"" + id + "\",\"id\":\"" + id + "\",\"version\":\"" + version + "\"," +
+                      "\"description\":\"示例\",\"zxm\":\">=0.0.0\",\"loader\":[1]," +
                       "\"requires\":" + requires + ",\"files\":[{\"path\":\"Main.cs\"}]}";
         PluginManifest? manifest = PluginManifest.TryParse(json, out string errorCode, out string detail);
         if (manifest is null) throw new InvalidOperationException("造清单失败：" + errorCode + " " + detail);

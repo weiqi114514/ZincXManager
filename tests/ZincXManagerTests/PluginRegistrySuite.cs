@@ -1,14 +1,15 @@
-using System; // Guid、Environment、StringComparison
+using System; // Guid、Environment、StringComparison、Action
 using System.Collections.Generic; // List
-using System.IO; // Path、Directory、File
-using System.Text; // UTF8Encoding
+using System.IO; // Path、Directory、File、TextWriter、StringWriter
+using System.Text; // UTF8Encoding、Encoding
 using System.Threading.Tasks; // Task
-using ZincXManagerServer.Plugins; // PluginRegistry、PluginHost、PluginState、PluginStateKind
+using ZincXManagerServer.Plugins; // PluginRegistry、PluginManifest、DependencyGraph、GraphReject、DependencyGraphResult、PluginState、PluginStateKind、PluginErrors
+using ZincXManagerShared.Logging; // Logger、LogLevel
 
 namespace ZincXManagerTests;
 
 /// <summary>
-/// 套件 38:插件注册表。空目录、坏包、依赖顺序、停止、重复启动五组端到端用例。
+/// 套件 38:插件注册表。空目录、坏包、依赖顺序、停止、重复启动、依赖图拒收、id 占用、等待前置八组端到端用例。
 /// 插件包用临时目录里的真实源码构造，走完整门禁 → 编译 → 装配 → Enter 链路。
 /// </summary>
 public static class PluginRegistrySuite
@@ -19,7 +20,7 @@ public static class PluginRegistrySuite
     /// <param name="results">总表。</param>
     public static Task RunAsync(List<SuiteResult> results)
     {
-        var r = new SuiteResult { Name = "38 插件注册表(发现 + 启动顺序 + 停止)" };
+        var r = new SuiteResult { Name = "38 插件注册表(发现 + 依赖图 + 启动顺序 + 停止)" };
         results.Add(r);
 
         string root = Path.Combine(Path.GetTempPath(), "zxm-plugin-registry-" + Guid.NewGuid().ToString("N")[..8]);
@@ -34,6 +35,10 @@ public static class PluginRegistrySuite
             BrokenPackage(r, root);
             DependencyOrder(r, root, marker);
             RepeatedStart(r, root, marker);
+            GraphRejectsInMemory(r);
+            CycleEndToEnd(r, root);
+            ReservedIdCollision(r, root, marker);
+            WaitingDeps(r, root, marker);
         }
         catch (Exception ex)
         {
@@ -101,15 +106,14 @@ public static class PluginRegistrySuite
     private static void DependencyOrder(SuiteResult r, string root, string marker)
     {
         string pluginRoot = Path.Combine(root, "order-root");
-        WritePlugin(pluginRoot, "alpha", requires: null);
-        WritePlugin(pluginRoot, "beta", requires: """[ { "id": "alpha" } ]""");
+        WritePlugin(pluginRoot, "alpha", "alpha", requires: null, version: "1.0.0");
+        WritePlugin(pluginRoot, "beta", "beta", requires: """[ { "id": "alpha", "version": ">=1.0.0" } ]""", version: "1.0.0");
         if (File.Exists(marker)) File.Delete(marker);
 
         bool started = PluginRegistry.StartAt(pluginRoot);
         r.Add("依赖顺序：StartAt 返回 true", started, "返回 " + started);
         r.Add("依赖顺序：两个插件都运行", PluginRegistry.Hosts.Count == 2, "实际 " + PluginRegistry.Hosts.Count);
-        r.Add("依赖顺序：全部 Running",
-            AllRunning(), DescribeAll());
+        r.Add("依赖顺序：全部 Running", AllRunning(), DescribeAll());
         r.Add("依赖顺序：alpha 先于 beta", SequenceIsAlphaFirst(), "实际 " + string.Join(" → ", PluginRegistry.StartOrder));
 
         List<string> lines = ReadLines(marker);
@@ -122,6 +126,7 @@ public static class PluginRegistrySuite
         PluginRegistry.Stop();
         r.Add("停止：Host 数为 0", PluginRegistry.Hosts.Count == 0, "实际 " + PluginRegistry.Hosts.Count);
         r.Add("停止：StartOrder 清空", PluginRegistry.StartOrder.Count == 0, "实际 " + PluginRegistry.StartOrder.Count);
+        r.Add("停止：连状态表一起清空", PluginRegistry.States.Count == 0, "实际 " + PluginRegistry.States.Count);
 
         List<string> afterStop = ReadLines(marker);
         r.Add("停止：每个插件 Exit 各调用一次",
@@ -132,11 +137,11 @@ public static class PluginRegistrySuite
         r.Note("[实测] 停止后标记行 " + string.Join(" | ", afterStop));
     }
 
-    /// <summary>⑤ 重复 Start 不重复加载：第二次返回 false，Host 数与 Enter 次数不变。</summary>
+    /// <summary>⑤ 重复 Start 不重复加载：第二次返回 false，Host 数与 Enter 次数不变；Stop 之后可再启动。</summary>
     private static void RepeatedStart(SuiteResult r, string root, string marker)
     {
         string pluginRoot = Path.Combine(root, "again-root");
-        WritePlugin(pluginRoot, "alpha", requires: null);
+        WritePlugin(pluginRoot, "alpha", "alpha", requires: null, version: "1.0.0");
         if (File.Exists(marker)) File.Delete(marker);
 
         bool first = PluginRegistry.StartAt(pluginRoot);
@@ -149,27 +154,233 @@ public static class PluginRegistrySuite
         r.Add("重复启动：Enter 仍只有 1 次", CountOf(ReadLines(marker), "enter alpha") == 1, string.Join(" | ", ReadLines(marker)));
 
         PluginRegistry.Stop();
+        bool third = PluginRegistry.StartAt(pluginRoot);
+        r.Add("重复启动：Stop 之后能重新启动", third && PluginRegistry.Hosts.Count == 1,
+            "返回 " + third + "，Host 数 " + PluginRegistry.Hosts.Count);
+        PluginRegistry.Stop();
     }
 
-    /// <summary>在根目录下写一个可编译的插件包（清单 + 源码）。</summary>
-    private static void WritePlugin(string pluginRoot, string id, string? requires)
+    /// <summary>⑥ 依赖图五种拒收：自依赖、重复声明、缺前置、版本不符、环（含上游被拒沿用错误码）。</summary>
+    private static void GraphRejectsInMemory(SuiteResult r)
+    {
+        // 自依赖：requires 里点了自己
+        PluginManifest self = ParseManifest("selfdep", "1.0.0", """[ { "id": "selfdep", "version": ">=1.0.0" } ]""");
+        DependencyGraphResult selfResult = DependencyGraph.Build(new[] { self });
+        GraphReject? selfReject = selfResult.RejectOf("selfdep");
+        r.Add("依赖图：自依赖判 E113", selfReject is not null && selfReject.ErrorCode == PluginErrors.DependencySelf,
+            selfReject?.ToString() ?? "没有被拒");
+        r.Add("依赖图：自依赖文案是「requires 里不能依赖自己：selfdep」",
+            selfReject is not null && string.Equals(selfReject.Reason, "requires 里不能依赖自己：selfdep", StringComparison.Ordinal),
+            selfReject?.Reason ?? "null");
+
+        // 重复声明：同一个前置写两次
+        PluginManifest duplicate = ParseManifest("dupreq", "1.0.0",
+            """[ { "id": "alpha", "version": ">=1.0.0" }, { "id": "alpha", "version": ">=1.0.0" } ]""");
+        PluginManifest alphaOnce = ParseManifest("alpha", "1.0.0", "[]");
+        DependencyGraphResult duplicateResult = DependencyGraph.Build(new[] { duplicate, alphaOnce });
+        GraphReject? duplicateReject = duplicateResult.RejectOf("dupreq");
+        r.Add("依赖图：重复声明判 E114", duplicateReject is not null && duplicateReject.ErrorCode == PluginErrors.DependencyDuplicate,
+            duplicateReject?.ToString() ?? "没有被拒");
+        r.Add("依赖图：重复声明文案是「requires 里重复声明同一个前置：alpha」",
+            duplicateReject is not null && string.Equals(duplicateReject.Reason, "requires 里重复声明同一个前置：alpha", StringComparison.Ordinal),
+            duplicateReject?.Reason ?? "null");
+
+        // 缺前置：requires 指向包里不存在的 id
+        PluginManifest missing = ParseManifest("needghost", "1.0.0", """[ { "id": "ghost", "version": ">=1.0.0" } ]""");
+        DependencyGraphResult missingResult = DependencyGraph.Build(new[] { missing });
+        GraphReject? missingReject = missingResult.RejectOf("needghost");
+        r.Add("依赖图：缺前置判 E111", missingReject is not null && missingReject.ErrorCode == PluginErrors.DependencyMissing,
+            missingReject?.ToString() ?? "没有被拒");
+        r.Add("依赖图：缺前置文案是「缺前置 ghost」",
+            missingReject is not null && string.Equals(missingReject.Reason, "缺前置 ghost", StringComparison.Ordinal),
+            missingReject?.Reason ?? "null");
+
+        // 版本不符：比较的是前置清单里的 version 字段
+        PluginManifest lowAlpha = ParseManifest("alpha", "1.0.0", "[]");
+        PluginManifest wantsTwo = ParseManifest("wantstwo", "1.0.0", """[ { "id": "alpha", "version": ">=2.0.0" } ]""");
+        DependencyGraphResult rangeResult = DependencyGraph.Build(new[] { lowAlpha, wantsTwo });
+        GraphReject? rangeReject = rangeResult.RejectOf("wantstwo");
+        r.Add("依赖图：版本不符判 E112", rangeReject is not null && rangeReject.ErrorCode == PluginErrors.DependencyRange,
+            rangeReject?.ToString() ?? "没有被拒");
+        r.Add("依赖图：版本不符文案带上双方版本与要求",
+            rangeReject is not null && string.Equals(rangeReject.Reason, "前置 alpha 版本 1.0.0，要求 >=2.0.0", StringComparison.Ordinal),
+            rangeReject?.Reason ?? "null");
+
+        // 环：a → b → a，文案按方案逐字两行
+        PluginManifest cycleA = ParseManifest("a", "1.0.0", """[ { "id": "b", "version": ">=1.0.0" } ]""");
+        PluginManifest cycleB = ParseManifest("b", "1.0.0", """[ { "id": "a", "version": ">=1.0.0" } ]""");
+        DependencyGraphResult cycleResult = DependencyGraph.Build(new[] { cycleA, cycleB });
+        GraphReject? cycleReject = cycleResult.RejectOf("a");
+        r.Add("依赖图：环判 E110", cycleReject is not null && cycleReject.ErrorCode == PluginErrors.DependencyCycle,
+            cycleReject?.ToString() ?? "没有被拒");
+        r.Add("依赖图：环文案是两行且带完整链路",
+            cycleReject is not null
+            && cycleReject.Reason.Contains("拒绝加载：检测到循环依赖 a → b → a", StringComparison.Ordinal)
+            && cycleReject.Reason.Contains("\n涉及的 2 个插件都不会被加载。请断开其中一条 requires。", StringComparison.Ordinal),
+            cycleReject?.Reason ?? "null");
+        r.Add("依赖图：环上两个成员各有一条拒收记录",
+            cycleResult.IsRejected("a") && cycleResult.IsRejected("b") && cycleResult.Order.Count == 0,
+            "Order " + cycleResult.OrderText() + " / 拒收 " + cycleResult.Rejects.Count + " 条");
+
+        // 上游被拒：下游沿用上游错误码，并说明上游不可用
+        PluginManifest gamma = ParseManifest("gamma", "1.0.0", """[ { "id": "b", "version": ">=1.0.0" } ]""");
+        DependencyGraphResult upstreamResult = DependencyGraph.Build(new[] { cycleA, cycleB, gamma });
+        GraphReject? gammaReject = upstreamResult.RejectOf("gamma");
+        r.Add("依赖图：上游被拒的下游沿用上游错误码",
+            gammaReject is not null && gammaReject.ErrorCode == PluginErrors.DependencyCycle,
+            gammaReject?.ToString() ?? "没有被拒");
+        r.Add("依赖图：上游被拒文案是「上游不可用：b（E110）」",
+            gammaReject is not null && string.Equals(gammaReject.Reason, "上游不可用：b（E110）", StringComparison.Ordinal),
+            gammaReject?.Reason ?? "null");
+    }
+
+    /// <summary>⑦ 环的两个包端到端走注册表：两个都 Rejected + E110，Host 为 0。</summary>
+    private static void CycleEndToEnd(SuiteResult r, string root)
+    {
+        string pluginRoot = Path.Combine(root, "cycle-root");
+        WritePlugin(pluginRoot, "cyc_a", "cyc_a", """[ { "id": "cyc_b", "version": ">=1.0.0" } ]""", version: "1.0.0");
+        WritePlugin(pluginRoot, "cyc_b", "cyc_b", """[ { "id": "cyc_a", "version": ">=1.0.0" } ]""", version: "1.0.0");
+
+        bool started = PluginRegistry.StartAt(pluginRoot);
+        r.Add("环：StartAt 返回 true（拒收发生在图阶段）", started, "返回 " + started);
+        r.Add("环：没有插件进入", PluginRegistry.Hosts.Count == 0, "实际 " + PluginRegistry.Hosts.Count);
+
+        PluginState? stateA = FindState("cyc_a");
+        PluginState? stateB = FindState("cyc_b");
+        r.Add("环：两个包都落成 Rejected",
+            stateA is not null && stateA.Kind == PluginStateKind.Rejected
+            && stateB is not null && stateB.Kind == PluginStateKind.Rejected,
+            "cyc_a=" + (stateA?.Describe() ?? "null") + " / cyc_b=" + (stateB?.Describe() ?? "null"));
+        r.Add("环：错误码是 E110",
+            stateA is not null && stateA.ErrorCode == PluginErrors.DependencyCycle
+            && stateB is not null && stateB.ErrorCode == PluginErrors.DependencyCycle,
+            (stateA?.ErrorCode ?? "null") + "/" + (stateB?.ErrorCode ?? "null"));
+        r.Add("环：状态文案带循环依赖链路",
+            stateA is not null && (stateA.Detail ?? string.Empty).Contains("检测到循环依赖 cyc_a → cyc_b → cyc_a", StringComparison.Ordinal),
+            stateA?.Detail ?? "null");
+        r.Note("[实测] 环 " + (stateA?.Describe() ?? "null") + " / 详情 " + (stateA?.Detail ?? "null"));
+
+        PluginRegistry.Stop();
+    }
+
+    /// <summary>⑧ 同 id 两个包：目录序在前的通过，后一个被拒 E103「id 已被占用」。</summary>
+    private static void ReservedIdCollision(SuiteResult r, string root, string marker)
+    {
+        string pluginRoot = Path.Combine(root, "dup-root");
+        WritePlugin(pluginRoot, "dup_one", "same", requires: null, version: "1.0.0");
+        WritePlugin(pluginRoot, "dup_two", "same", requires: null, version: "1.0.0");
+        if (File.Exists(marker)) File.Delete(marker);
+
+        string output = CaptureConsole(() =>
+        {
+            bool started = PluginRegistry.StartAt(pluginRoot);
+            r.Add("id 占用：StartAt 返回 true", started, "返回 " + started);
+        });
+
+        r.Add("id 占用：只进入 1 个插件", PluginRegistry.Hosts.Count == 1, "实际 " + PluginRegistry.Hosts.Count);
+        r.Add("id 占用：第二个包的拒收写了 E103 日志",
+            output.Contains("[plugin] same 未通过检查：E103", StringComparison.Ordinal), Tail(output));
+        r.Add("id 占用：拒收文案是「id 已被占用：same」",
+            output.Contains("id 已被占用：same", StringComparison.Ordinal), Tail(output));
+        r.Add("id 占用：启动顺序里只有一条 same",
+            PluginRegistry.StartOrder.Count == 1 && string.Equals(PluginRegistry.StartOrder[0], "same", StringComparison.Ordinal),
+            "实际 " + string.Join(" → ", PluginRegistry.StartOrder));
+
+        // 状态表按 id 去重只留最后一次写入：先拒收、后进入，最终只剩 Running 一条
+        PluginState? state = FindState("same");
+        r.Add("id 占用：状态表按 id 去重，最终只留进入后的 Running 一条",
+            state is not null && state.Kind == PluginStateKind.Running && PluginRegistry.States.Count == 1,
+            (state?.Kind.ToString() ?? "null") + " / 状态条数 " + PluginRegistry.States.Count);
+        r.Note("[实测] id 占用拒收只留在日志里，状态表被进入覆盖（见产品侧问题清单）；日志 " + Tail(output));
+
+        PluginRegistry.Stop();
+    }
+
+    /// <summary>⑨ 上游编译失败：下游落成 WaitingDeps 并写「临时禁用：上游已关闭 prod」。</summary>
+    private static void WaitingDeps(SuiteResult r, string root, string marker)
+    {
+        string pluginRoot = Path.Combine(root, "wait-root");
+        WriteContractPlugin(pluginRoot, "prod");
+        WritePlugin(pluginRoot, "cons", "cons", """[ { "id": "prod", "version": ">=1.0.0" } ]""", version: "1.0.0");
+        if (File.Exists(marker)) File.Delete(marker);
+
+        bool started = PluginRegistry.StartAt(pluginRoot);
+        r.Add("等待前置：StartAt 返回 true", started, "返回 " + started);
+        r.Add("等待前置：上游编译失败，没有插件进入", PluginRegistry.Hosts.Count == 0, "实际 " + PluginRegistry.Hosts.Count);
+
+        PluginState? producer = FindState("prod");
+        r.Add("等待前置：上游状态是 CompileFailed + E130",
+            producer is not null && producer.Kind == PluginStateKind.CompileFailed && producer.ErrorCode == PluginErrors.CompileError,
+            producer is null ? "没找到" : producer.Kind + " / " + (producer.ErrorCode ?? "null"));
+
+        PluginState? consumer = FindState("cons");
+        r.Add("等待前置：下游状态是 WaitingDeps", consumer is not null && consumer.Kind == PluginStateKind.WaitingDeps,
+            consumer?.Kind.ToString() ?? "没找到");
+        r.Add("等待前置：下游记下上游 id", consumer is not null && string.Equals(consumer.UpstreamId, "prod", StringComparison.Ordinal),
+            consumer?.UpstreamId ?? "null");
+        r.Add("等待前置：原因记成 UpstreamClosed",
+            consumer is not null && consumer.Reason == WaitingReason.UpstreamClosed,
+            consumer?.Reason.ToString() ?? "null");
+        r.Add("等待前置：Describe 逐字「临时禁用：上游已关闭 prod」",
+            consumer is not null && string.Equals(consumer.Describe(), "临时禁用：上游已关闭 prod", StringComparison.Ordinal),
+            consumer?.Describe() ?? "null");
+        r.Note("[实测] 等待前置 " + (consumer?.Describe() ?? "null") + " / 上游 " + (producer?.Describe() ?? "null"));
+
+        PluginRegistry.Stop();
+    }
+
+    /// <summary>写一个可编译的插件包（清单 + 源码），清单九字段齐全。</summary>
+    /// <param name="pluginRoot">包根目录。</param>
+    /// <param name="directoryName">包目录名，同 id 两份时用它区分目录。</param>
+    /// <param name="id">清单 id。</param>
+    /// <param name="requires">requires 数组文本，null 表示不写。</param>
+    /// <param name="version">清单 version。</param>
+    private static void WritePlugin(string pluginRoot, string directoryName, string id, string? requires, string version)
+    {
+        string directory = Path.Combine(pluginRoot, directoryName);
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, "plugin.json"), ManifestJson(id, requires, version), new UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(directory, "Plugin.cs"), PluginSource, new UTF8Encoding(false));
+    }
+
+    /// <summary>写一个「门 4 通过、编译不过」的包：导出契约成立，另一个命名空间里引用了不存在的名字。</summary>
+    private static void WriteContractPlugin(string pluginRoot, string id)
     {
         string directory = Path.Combine(pluginRoot, id);
         Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, "plugin.json"), ManifestJson(id, requires: null, version: "1.0.0"),
+            new UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(directory, "Plugin.cs"), ContractWithBadSource, new UTF8Encoding(false));
+    }
 
-        string manifest = $$"""
+    /// <summary>拼一份九字段清单。</summary>
+    private static string ManifestJson(string id, string? requires, string version, string? files = null)
+    {
+        return $$"""
         {
           "name": "{{id}}",
           "id": "{{id}}",
+          "version": "{{version}}",
           "description": "套件 38 的测试插件",
           "zxm": ">=0.0.0",
           "loader": [ 1 ],
-          "files": [ { "path": "Plugin.cs" } ]
+          "files": {{files ?? """[ { "path": "Plugin.cs" } ]"""}}
           {{(requires is null ? string.Empty : ",\n  \"requires\": " + requires)}}
         }
         """;
-        File.WriteAllText(Path.Combine(directory, "plugin.json"), manifest, new UTF8Encoding(false));
-        File.WriteAllText(Path.Combine(directory, "Plugin.cs"), PluginSource, new UTF8Encoding(false));
+    }
+
+    /// <summary>只有清单没有文件系统的内存清单，供依赖图直接吃。</summary>
+    private static PluginManifest ParseManifest(string id, string version, string requires)
+    {
+        string? json = ManifestJson(id, requires, version);
+        PluginManifest? manifest = PluginManifest.TryParse(json, out string code, out string detail);
+        if (manifest is null)
+        {
+            throw new InvalidOperationException($"套件 38 的清单解析失败：{code} {detail}");
+        }
+
+        return manifest;
     }
 
     /// <summary>插件源码：Enter / Exit 各写一行到标记文件，用来数调用次数与顺序。</summary>
@@ -205,6 +416,28 @@ public static class PluginRegistrySuite
     }
     """;
 
+    /// <summary>契约成立、实现引用了不存在的名字：门 4 只验导出命名空间的形态，编译阶段折 E130。</summary>
+    /// <remarks>两个命名空间必须写成块式：一个文件只允许一条「文件式命名空间」声明。</remarks>
+    private const string ContractWithBadSource = """
+    [assembly: ZincXManager.PluginApi.Export("prod")]
+
+    namespace prod // 首段必须等于插件 id，成员是接口，门 4 通过
+    {
+        public interface IProd
+        {
+            string Ping();
+        }
+    }
+
+    namespace prod.bad // 不在导出名单里，门 4 不看它，编译期才失败
+    {
+        public static class Bad
+        {
+            public static int Value() => 不存在的名字;
+        }
+    }
+    """;
+
     private static PluginState? FindState(string id)
     {
         foreach (PluginState state in PluginRegistry.States)
@@ -235,6 +468,46 @@ public static class PluginRegistrySuite
         }
 
         return parts.Count == 0 ? "没有发现结果" : string.Join(" / ", parts);
+    }
+
+    /// <summary>把 Logger 的输出同时引到临时控制台，注册表的拒收只落在日志里。</summary>
+    /// <param name="action">要跑的动作。</param>
+    /// <returns>日志文本。</returns>
+    private static string CaptureConsole(Action action)
+    {
+        TextWriter original = Console.Out;
+        bool originalEcho = Logger.EchoToConsole;
+        var writer = new StringWriter();
+        try
+        {
+            Console.SetOut(writer);
+            Logger.EchoToConsole = true;
+            action();
+        }
+        finally
+        {
+            Logger.EchoToConsole = originalEcho;
+            Console.SetOut(original);
+        }
+
+        return writer.ToString();
+    }
+
+    /// <summary>取文本尾部若干行，失败详情用。</summary>
+    /// <param name="text">全文。</param>
+    /// <returns>尾部文本。</returns>
+    private static string Tail(string text)
+    {
+        string[] lines = text.Split('\n');
+        int start = Math.Max(0, lines.Length - 12);
+        var kept = new List<string>();
+        for (int i = start; i < lines.Length; i++)
+        {
+            string line = lines[i].TrimEnd('\r');
+            if (line.Length > 0) kept.Add(line);
+        }
+
+        return string.Join("\n", kept);
     }
 
     private static bool SequenceIsAlphaFirst()

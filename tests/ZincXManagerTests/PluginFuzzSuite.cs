@@ -1,26 +1,31 @@
-using System; // Exception、Guid、Math、BitConverter
-using System.Collections.Generic; // List、Dictionary
-using System.IO; // Path、Directory、File、FileStream、MemoryStream
+using System; // Exception、Guid、Math、Array、BitConverter
+using System.Collections.Generic; // List、IReadOnlyList
+using System.IO; // Path、Directory、File、FileStream
 using System.IO.Compression; // ZipArchive、ZipArchiveMode、CompressionLevel、ZipArchiveEntry
-using System.Linq; // Count、Any
+using System.Linq; // Count、Any、Select
 using System.Text; // Encoding、StringBuilder
-using System.Threading; // Thread、ThreadStart
+using System.Threading; // Thread
 using System.Threading.Tasks; // Task
-using ZincXManagerServer.Plugins; // PluginSource、PluginGate、PluginManifest、VersionRange、PluginErrors、PluginPackageView、PluginPackageFile
+using ZincXManagerServer.Plugins; // PluginSource、PluginGate、PluginManifest、VersionRange、PluginErrors、PluginPackageView、PluginPackageFile、PluginGateResult
 
 namespace ZincXManagerTests;
 
 /// <summary>
-/// 套件 36:插件注入测试。用敌意输入打已验收的包来源(T3)与八道门(T4):
-/// 包体积、坏包、重名、控制字符、路径绕过、限额边界、目录形态、并发打开,
-/// 以及 zxm / loader / provides.api / name / JSON 深度的极端写法。
+/// 套件 36:插件注入测试。用敌意输入打 F 版的包来源与四道门:
+/// 坏包、重名、控制字符、路径字面、已删除的限额、目录形态、并发打开,
+/// 以及 manifest 九个字段与 id / name / zxm / loader / JSON 深度的极端写法。
 /// 不起 ZXMS,纯进程内单测;坏包与越界包全部在临时目录现造。
+/// F 版删掉了包体积、单文件、总量、条目数、路径深度与符号链接防护,
+/// 这些方向的用例一律断言「不拒收、按字面处理」,不再断言 E105。
 /// </summary>
 public static class PluginFuzzSuite
 {
-    private const long EightMb = 8L * 1024 * 1024; // 任务书第 1 条说的包体「上限」
-    private const int FileQuota = 256 * 1024; // 单文件上限字节
-    private const int TotalQuota = 2 * 1024 * 1024; // 包内总字节上限
+    private const long EightMb = 8L * 1024 * 1024; // 已删除的包体「上限」,只当对照夹具尺寸
+    private const int FileQuota = 256 * 1024; // 已删除的单文件上限字节
+    private const int TotalQuota = 2 * 1024 * 1024; // 已删除的包内总字节上限
+
+    /// <summary>不带 BOM 的 UTF-8：F 版包的清单与源码都必须是 UTF-8 无 BOM，Encoding.UTF8 会写 BOM。</summary>
+    private static readonly UTF8Encoding NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
     /// <summary>跑一遍,结果追加到 results。</summary>
     /// <param name="results">总表。</param>
@@ -45,7 +50,8 @@ public static class PluginFuzzSuite
             ConcurrentOpen(r, root);
             ZxmAttack(r);
             LoaderAttack(r);
-            ApiAttack(r);
+            ManifestContract(r);
+            IdBoundary(r);
             NameBoundary(r);
             JsonDepthAttack(r);
             GateEndToEndZip(r, root);
@@ -72,8 +78,8 @@ public static class PluginFuzzSuite
     // ───────────────────────── 1. 包体积 ─────────────────────────
 
     /// <summary>
-    /// 1) 8 MB 整的 zip 与 8 MB + 1 字节。规范 :207 只限条目字节数,没有包体上限,
-    /// 所以两条都按「是否被接受」记录实际,并把任务书口径写进说明。
+    /// 1) 8 MB 整的 zip 与 8 MB + 1 字节。F 版没有包体上限,两条都必须接受,
+    /// 非 .cs/.json 条目本来就不进内容表。
     /// </summary>
     private static void PackageSizeLimit(SuiteResult r, string root)
     {
@@ -86,12 +92,13 @@ public static class PluginFuzzSuite
         string over = Path.Combine(root, "size-8mb-plus1.zip");
         long overSize = BuildPaddedZip(over, EightMb + 1);
         var p2 = OpenZipSafe(over);
-        r.Add("1b 8 MB + 1 字节:记录实际(规范未定包体上限)",
-            p2.Source is not null && p2.Error is null,
-            "期望 规范口径 = 无包体上限,应接受;任务书口径 = 必须拒;实际 " + Show(p2) + ";文件 " + overSize + " 字节");
+        r.Add("1b 8 MB + 1 字节同样接受(没有包体上限)", p2.Source is not null && p2.Error is null,
+            "期望 接受,错误码空;实际 " + Show(p2) + ";文件 " + overSize + " 字节");
 
-        r.Note("已裁决 G-1 不是缺陷:规范 :207 没有包体上限,非 .cs/.json 条目本就被忽略,"
-            + "读 8 MB 进内存无害;任务书「+1 必须拒」的措辞作废,1b 保留「接受」断言。");
+        r.Add("1c 填充条目 pad.bin 不算源码条目",
+            p1.Source is not null && p1.Source.Entries.All(n => n.EndsWith(".cs", StringComparison.Ordinal)
+                || n.EndsWith(".json", StringComparison.Ordinal)),
+            p1.Source is null ? "已拒收" : "Entries = " + string.Join(",", p1.Source.Entries));
     }
 
     // ───────────────────── 2/3. 坏包与截断 ─────────────────────
@@ -141,14 +148,12 @@ public static class PluginFuzzSuite
         CutEntryDataKeepCentralDirectory(cutData, 1024);
         var p5 = OpenZipSafe(cutData);
         r.Add("3b 数据区被截断(中央目录完好)拒收", Rejected(p5, PluginErrors.PackageBroken),
-            "期望 E101 且不抛(规范 :253 包损坏=E101);实际 " + Show(p5));
-        r.Note("缺陷 O-1:截断包曾归 E105「解压失败」——PluginSource.cs:212 把 InvalidDataException 映射成 PackageUnsafe,"
-            + "规范 :253 把「包损坏」列为 E101。lead 已派 impl-core 修,3b 按 E101 断言。");
+            "期望 E101 且不抛(包损坏归门 1);实际 " + Show(p5));
     }
 
-    // ─────────────── 4. 重复条目(不许静默覆盖)与条目上限 ───────────────
+    // ─────────────── 4. 重复条目(不许静默覆盖) ───────────────
 
-    /// <summary>4) 同名 / 归一化后同名条目必须 E102 拒收;重名不得绕过 64 条目上限。</summary>
+    /// <summary>4) 同名 / 归一化后同名条目必须 E102 拒收;条目数不再有上限,65 条不同名必须接受。</summary>
     private static void DuplicateNames(SuiteResult r, string root)
     {
         string zip = Path.Combine(root, "dup-name.zip");
@@ -163,13 +168,13 @@ public static class PluginFuzzSuite
         }
         catch (Exception ex)
         {
-            r.Note("ZipArchive 不允许写同名条目,用例 4 不可执行:" + ex.GetType().Name + " " + ex.Message);
+            r.Note("ZipArchive 不允许写同名条目,用例 4a 不可执行:" + ex.GetType().Name + " " + ex.Message);
             return;
         }
 
         var p = OpenZipSafe(zip);
         r.Add("4a 两份同名 a.cs 拒收(不许静默覆盖)", Rejected(p, PluginErrors.ManifestInvalid),
-            "期望 E102 包内重复条目(lead 裁决,规范无「后者覆盖」授权);实际 " + Show(p));
+            "期望 E102 包内重复条目;实际 " + Show(p));
         r.Add("4b 重复条目不许重复进 Entries", p.Source is null
                 || p.Source.Entries.Distinct(StringComparer.Ordinal).Count() == p.Source.Entries.Count,
             "期望 拒收;退一步也不许同一路径出现两次;实际 "
@@ -187,11 +192,9 @@ public static class PluginFuzzSuite
             "期望 E102;实际 " + Show(pNorm));
 
         string many = Path.Combine(root, "dup-many.zip");
-        string manyManifest = "{\"name\":\"重名\",\"id\":\"fuzz_dup\",\"description\":\"x\",\"zxm\":\">=0.0.0\","
-            + "\"loader\":[1],\"files\":[{\"path\":\"dup.cs\"}]}";
         var entries = new List<(string, byte[])>
         {
-            ("plugin.json", Encoding.UTF8.GetBytes(manyManifest)),
+            ("plugin.json", Encoding.UTF8.GetBytes("{}")),
         };
         for (int i = 0; i < 100; i++)
         {
@@ -200,9 +203,9 @@ public static class PluginFuzzSuite
 
         CreateZip(many, entries);
         var pMany = OpenZipSafe(many);
-        r.Add("4d 100 个同名条目拒收(条目≤64 + 不许重复)", Rejected(pMany, PluginErrors.ManifestInvalid),
+        r.Add("4d 100 个同名条目拒收", Rejected(pMany, PluginErrors.ManifestInvalid),
             "期望 E102;实际 " + Show(pMany)
-            + (pMany.Source is null ? "" : ";去重后仅 " + pMany.Source.Entries.Distinct(StringComparer.Ordinal).Count() + " 个名字,重名绕过了 _files.Count 计数"));
+            + (pMany.Source is null ? "" : ";去重后仅 " + pMany.Source.Entries.Distinct(StringComparer.Ordinal).Count() + " 个名字"));
 
         var gateMany = GateCheckSafe(many);
         r.Add("4e 同名包在门禁层同样拒收", gateMany.ErrorCode == PluginErrors.ManifestInvalid,
@@ -210,20 +213,23 @@ public static class PluginFuzzSuite
 
         string distinct = Path.Combine(root, "distinct-65.zip");
         var distinctEntries = new List<(string, byte[])> { ("plugin.json", Encoding.UTF8.GetBytes("{}")) };
-        for (int i = 0; i < 64; i++)
+        for (int i = 0; i < 65; i++)
         {
             distinctEntries.Add(("f" + i.ToString("D2") + ".cs", new byte[] { 0x2F, 0x2F }));
         }
 
         CreateZip(distinct, distinctEntries);
         var pDistinct = OpenZipSafe(distinct);
-        r.Add("4f 65 个不同名条目拒收(对照)", Rejected(pDistinct, PluginErrors.PackageUnsafe),
-            "期望 E105;实际 " + Show(pDistinct));
+        int sourceCount = pDistinct.Source is null ? 0 : pDistinct.Source.Entries.Count(n => n.EndsWith(".cs", StringComparison.Ordinal));
+        r.Add("4f 65 个不同名源码条目全部收录(F 版没有条目上限)",
+            pDistinct.Source is not null && pDistinct.Error is null && sourceCount == 65,
+            "期望 接受并收录 65 条源码;实际 " + Show(pDistinct)
+            + (pDistinct.Source is null ? "" : ";源码 " + sourceCount + " 条,全部条目 " + pDistinct.Source.Entries.Count + " 条"));
     }
 
     // ────────────── 5. 条目名里的控制字符与全角 ──────────────
 
-    /// <summary>5) 条目名含 NUL、`;:`、全角 ａ.cs 与半角 a.cs 并存。</summary>
+    /// <summary>5) 条目名含 NUL、`;:`、全角 ａ.cs 与半角 a.cs 并存。F 版不做路径校验,一律按字面收录。</summary>
     private static void HostileEntryNames(SuiteResult r, string root)
     {
         string nul = Path.Combine(root, "nul-name.zip");
@@ -239,22 +245,27 @@ public static class PluginFuzzSuite
         catch (Exception ex)
         {
             nulWritable = false;
-            r.Note("ZipArchive 拒绝写含 NUL 的条目名,用例 5a 不可执行:" + ex.GetType().Name + " " + ex.Message);
+            r.Note("ZipArchive 拒绝写含 NUL 的条目名,用例 5a/5b 不可执行:" + ex.GetType().Name + " " + ex.Message);
         }
 
         if (nulWritable)
         {
             var pNul = OpenZipSafe(nul);
-            bool hasNul = pNul.Source is not null
-                && pNul.Source.Entries.Any(n => n.IndexOf('\0') >= 0);
-            r.Add("5a 条目名含 NUL 应拒(E105 路径安全)", pNul.Source is null || !hasNul,
-                "期望 拒收或至少丢弃该条目;实际 " + Show(pNul) + ";条目名含 NUL = " + hasNul);
+            bool keptNul = pNul.Source is not null
+                && pNul.Source.Entries.Contains("a\0.cs", StringComparer.Ordinal)
+                && pNul.Source.ReadText("a\0.cs") == "// nul";
+            r.Add("5a 条目名含 NUL 按字面收录且能读回", keptNul,
+                "期望 F 版无路径校验,名字原样进 Entries 且能按同一键读回;实际 " + Show(pNul)
+                + (pNul.Source is null ? "" : ";Entries = " + string.Join(",", pNul.Source.Entries.Select(Escape))));
 
-            string nulManifest = "{\"name\":\"nul\",\"id\":\"fuzz_demo\",\"description\":\"x\",\"zxm\":\">=0.0.0\",\"loader\":[1],"
-                + "\"files\":[{\"path\":\"a\\u0000.cs\"}]}";
+            string nulManifest = Manifest(files: "[{\"path\":\"a\\u0000.cs\"}]");
             var gateNul = GateCheckSafe(nul, nulManifest);
-            r.Add("5b 含 NUL 的 files 路径也记录判定", true,
-                "实际 " + (gateNul.Passed ? "门禁放行" : "门禁拒收 " + gateNul.ErrorCode) + " " + gateNul.Detail);
+            r.Add("5b 含 NUL 的 files 路径在门 4 放行(路径可用性不看这里)",
+                gateNul.Passed && gateNul.Manifest is not null
+                && gateNul.Manifest.Files.Count == 1
+                && gateNul.Manifest.Files[0].Path.IndexOf('\0') >= 0,
+                "期望 门 4 只看契约形态,清单里的字面路径原样带进 Manifest;实际 "
+                + (gateNul.Passed ? "通过" : gateNul.ErrorCode + " " + gateNul.Detail));
         }
 
         string punctuation = Path.Combine(root, "punct-name.zip");
@@ -264,10 +275,10 @@ public static class PluginFuzzSuite
             ("a;:.cs", Encoding.UTF8.GetBytes("// punct")),
         });
         var pPunct = OpenZipSafe(punctuation);
-        r.Add("5c 条目名 a;:.cs 记录实际(未拼真实路径)", pPunct.Source is not null && pPunct.Error is null,
-            "期望 不抛异常;实际 " + Show(pPunct) + ";接受为内存字面名,不落盘");
-        r.Note("缺口 G-2:`;:`、`%2f`、`...` 这类字面名会被接受(只当内存键),不会拼成真实路径;"
-            + "任务书要求全拒,规范 :207 只禁 `..`/绝对路径/盘符。");
+        r.Add("5c 条目名 a;:.cs 按字面收录并读回",
+            pPunct.Source is not null && pPunct.Source.Entries.Contains("a;:.cs", StringComparer.Ordinal)
+            && pPunct.Source.ReadText("a;:.cs") == "// punct",
+            "期望 不抛异常,按内存键收录,不拼真实路径;实际 " + Show(pPunct));
 
         string wide = Path.Combine(root, "unicode-name.zip");
         CreateZip(wide, new (string, byte[])[]
@@ -279,29 +290,34 @@ public static class PluginFuzzSuite
         var pWide = OpenZipSafe(wide);
         bool wideOk = pWide.Source is not null
             && pWide.Source.Entries.Contains("ａ.cs", StringComparer.Ordinal)
-            && pWide.Source.Entries.Contains("a.cs", StringComparer.Ordinal);
+            && pWide.Source.Entries.Contains("a.cs", StringComparer.Ordinal)
+            && pWide.Source.ReadText("ａ.cs") == "// wide"
+            && pWide.Source.ReadText("a.cs") == "// ascii";
         r.Add("5d 全角 ａ.cs 与半角 a.cs 各自独立", wideOk,
             "期望 两个名字按 Ordinal 不同,不互相覆盖;实际 " + Show(pWide)
             + (pWide.Source is null ? "" : ";Entries = " + string.Join(",", pWide.Source.Entries)));
     }
 
-    // ─────────────────── 6. 路径绕过系列 ───────────────────
+    // ─────────────────── 6. 路径写法 ───────────────────
 
-    /// <summary>6) 七种路径写法的实际判定;能穿越的必须 E105。</summary>
+    /// <summary>
+    /// 6) 七种路径写法。F 版删掉了路径防护,归一化只换斜杠、去空段与 `./`,
+    /// 所以 `..` 段一律按字面保留、整段名字原样进内容表,不解析成真实路径。
+    /// </summary>
     private static void PathBypass(SuiteResult r, string root)
     {
-        (string Payload, bool ExpectReject, string Why)[] cases =
+        (string Payload, string Expected, bool Considered, string Why)[] cases =
         {
-            ("..\\..\\evil.cs", true, "反斜杠归一化后出现 .. 段"),
-            (".../evil.cs", false, "`...` 不是 `..` 段,按字面接受"),
-            ("..%2fevil.cs", false, "% 不解码,整段是字面名"),
-            ("\\\\?\\C:\\evil.cs", true, "归一化后以 / 开头"),
-            ("C:evil.cs", true, "第 2 个字符是盘符冒号"),
-            ("/etc/passwd", false, "不是 .cs/.json,按规范忽略"),
-            ("sub/../../evil.cs", true, "含 .. 段"),
+            ("..\\..\\evil.cs", "../../evil.cs", true, "反斜杠换成正斜杠,.. 段原样保留"),
+            (".../evil.cs", ".../evil.cs", true, "`...` 不是 `..` 段,按字面名"),
+            ("..%2fevil.cs", "..%2fevil.cs", true, "% 不解码,整段是字面名"),
+            ("\\\\?\\C:\\evil.cs", "?/C:/evil.cs", true, "前导空段被丢掉,其余原样"),
+            ("C:evil.cs", "C:evil.cs", true, "盘符冒号只是字面字符"),
+            ("/etc/passwd", "etc/passwd", false, "不是 .cs/.json,不读内容但记入 Seen"),
+            ("sub/../../evil.cs", "sub/../../evil.cs", true, ".. 段夹在中间同样原样保留"),
         };
 
-        foreach ((string payload, bool expectReject, string why) in cases)
+        foreach ((string payload, string expected, bool considered, string why) in cases)
         {
             string zip = Path.Combine(root, "path-" + Math.Abs(payload.GetHashCode()).ToString() + ".zip");
             CreateZip(zip, new (string, byte[])[]
@@ -310,33 +326,39 @@ public static class PluginFuzzSuite
                 (payload, Encoding.UTF8.GetBytes("// evil")),
             });
             var p = OpenZipSafe(zip);
-            string label = "6 " + payload + " → " + (expectReject ? "拒收" : "安全接受/忽略");
+            string label = "6 " + payload + " → " + (considered ? "字面收录" : "只记 Seen");
 
-            if (expectReject)
+            bool ok = p.Source is not null && p.Error is null;
+            if (ok && considered)
             {
-                r.Add(label, p.Source is null && p.Code == PluginErrors.PackageUnsafe && p.Error is null,
-                    "期望 E105 且不抛(" + why + ");实际 " + Show(p));
+                ok = p.Source!.Entries.Contains(expected, StringComparer.Ordinal)
+                    && p.Source.ReadText(expected) == "// evil";
             }
-            else
+            else if (ok)
             {
-                // 安全性质:要么整条被忽略,要么按字面名接受且规范化后不含 .. 段
-                bool safe = p.Source is not null && p.Error is null;
-                if (safe && p.Source is not null)
-                {
-                    bool present = p.Source.Entries.Contains(payload, StringComparer.Ordinal);
-                    bool hasDotDot = payload.Split('/').Any(s => string.Equals(s, "..", StringComparison.Ordinal));
-                    safe = !present || !hasDotDot;
-                }
+                ok = !p.Source!.Entries.Contains(expected, StringComparer.Ordinal)
+                    && p.Source.Seen(expected);
+            }
 
-                r.Add(label, safe,
-                    "期望 不构成穿越(" + why + ");实际 " + Show(p));
-            }
+            r.Add(label, ok,
+                "期望 归一化后是「" + expected + "」(" + why + "),不拒收、不拼真实路径;实际 " + Show(p));
         }
+
+        string dotDot = Path.Combine(root, "path-dotdot-read.zip");
+        CreateZip(dotDot, new (string, byte[])[]
+        {
+            ("plugin.json", Encoding.UTF8.GetBytes("{}")),
+            ("../../evil.cs", Encoding.UTF8.GetBytes("// evil")),
+        });
+        var pd = OpenZipSafe(dotDot);
+        r.Add("6h .. 路径按内存键读回,不走文件系统",
+            pd.Source is not null && pd.Source.ReadText("../../evil.cs") == "// evil",
+            "期望 ReadText 直接命中内存字典;实际 " + Show(pd));
     }
 
-    // ─────────────────── 7. 限额边界 ───────────────────
+    // ─────────────────── 7. 已删除的限额 ───────────────────
 
-    /// <summary>7) 单文件 256 KB / 总量 2 MB / 条目 64 的恰好值与 +1。</summary>
+    /// <summary>7) 单文件 256 KB / 总量 2 MB / 条目 64 的恰好值与 +1。F 版全删,六个值一律接受。</summary>
     private static void QuotaBoundaries(SuiteResult r, string root)
     {
         string exactFile = Path.Combine(root, "file-exact.zip");
@@ -346,8 +368,9 @@ public static class PluginFuzzSuite
             ("src/edge.cs", Filled(FileQuota, (byte)'a')),
         });
         var pExactFile = OpenZipSafe(exactFile);
-        r.Add("7a 单文件 256 KB 整通过", pExactFile.Source is not null,
-            "期望 接受(代码是 > 不是 >=,规范 :207 是 ≤);实际 " + Show(pExactFile));
+        r.Add("7a 单文件 256 KB 整接受", pExactFile.Source is not null
+                && pExactFile.Source.ReadBytes("src/edge.cs")?.Length == FileQuota,
+            "期望 接受且内容完整;实际 " + Show(pExactFile));
 
         string overFile = Path.Combine(root, "file-over.zip");
         CreateZip(overFile, new (string, byte[])[]
@@ -356,8 +379,9 @@ public static class PluginFuzzSuite
             ("src/edge.cs", Filled(FileQuota + 1, (byte)'a')),
         });
         var pOverFile = OpenZipSafe(overFile);
-        r.Add("7b 单文件 256 KB + 1 拒收", Rejected(pOverFile, PluginErrors.PackageUnsafe),
-            "期望 E105 且说明含 256;实际 " + Show(pOverFile));
+        r.Add("7b 单文件 256 KB + 1 也接受(没有单文件上限)", pOverFile.Source is not null
+                && pOverFile.Source.ReadBytes("src/edge.cs")?.Length == FileQuota + 1,
+            "期望 接受且内容完整;实际 " + Show(pOverFile));
 
         string exactTotal = Path.Combine(root, "total-exact.zip");
         var exactEntries = new List<(string, byte[])> { ("plugin.json", Encoding.UTF8.GetBytes("{}")) }; // 2 字节
@@ -369,8 +393,8 @@ public static class PluginFuzzSuite
         exactEntries.Add(("src/tail.cs", Filled(FileQuota - 2, (byte)'c'))); // 262142,合计正好 2 MB
         CreateZip(exactTotal, exactEntries);
         var pExactTotal = OpenZipSafe(exactTotal);
-        r.Add("7c 总量 2 MB 整通过", pExactTotal.Source is not null,
-            "期望 接受(代码是 > 不是 >=);实际 " + Show(pExactTotal));
+        r.Add("7c 总量 2 MB 整接受", pExactTotal.Source is not null && pExactTotal.Source.Entries.Count == 9,
+            "期望 接受 9 条;实际 " + Show(pExactTotal));
 
         string overTotal = Path.Combine(root, "total-over.zip");
         var overEntries = new List<(string, byte[])> { ("plugin.json", Encoding.UTF8.GetBytes("{}")) };
@@ -382,8 +406,8 @@ public static class PluginFuzzSuite
         overEntries.Add(("src/tail.cs", Filled(FileQuota - 1, (byte)'c'))); // 262143,合计 2 MB + 1
         CreateZip(overTotal, overEntries);
         var pOverTotal = OpenZipSafe(overTotal);
-        r.Add("7d 总量 2 MB + 1 拒收", Rejected(pOverTotal, PluginErrors.PackageUnsafe),
-            "期望 E105 且说明含 2 MB;实际 " + Show(pOverTotal));
+        r.Add("7d 总量 2 MB + 1 也接受(没有总量上限)", pOverTotal.Source is not null && pOverTotal.Source.Entries.Count == 9,
+            "期望 接受 9 条;实际 " + Show(pOverTotal));
 
         string exactCount = Path.Combine(root, "count-64.zip");
         var countEntries = new List<(string, byte[])> { ("plugin.json", Encoding.UTF8.GetBytes("{}")) };
@@ -394,13 +418,27 @@ public static class PluginFuzzSuite
 
         CreateZip(exactCount, countEntries);
         var pExactCount = OpenZipSafe(exactCount);
-        r.Add("7e 64 条目整通过", pExactCount.Source is not null && pExactCount.Source.Entries.Count == 64,
-            "期望 64 条接受;实际 " + Show(pExactCount));
+        r.Add("7e 64 条目整接受", pExactCount.Source is not null && pExactCount.Source.Entries.Count == 64,
+            "期望 64 条;实际 " + Show(pExactCount));
+
+        string overCount = Path.Combine(root, "count-65.zip");
+        var overCountEntries = new List<(string, byte[])> { ("plugin.json", Encoding.UTF8.GetBytes("{}")) };
+        for (int i = 0; i < 64; i++)
+        {
+            overCountEntries.Add(("c" + i.ToString("D2") + ".cs", new byte[] { 0x2F, 0x2F }));
+        }
+
+        CreateZip(overCount, overCountEntries);
+        var pOverCount = OpenZipSafe(overCount);
+        r.Add("7f 65 条目也接受(没有条目上限)", pOverCount.Source is not null && pOverCount.Source.Entries.Count == 65,
+            "期望 65 条;实际 " + Show(pOverCount));
+
+        r.Note("7a–7f 断言的是 F 版事实:包体积、单文件、总量、条目数、路径深度五个限额连同 E105 一起删除。");
     }
 
-    // ─────────────── 限额之外的错误码契约 ───────────────
+    // ─────────────── 成功路径的错误码契约 ───────────────
 
-    /// <summary>成功打开时 errorCode 必须是空串;非 null 返回值带 E105 会让按错误码判断的调用方误判。</summary>
+    /// <summary>成功打开时 errorCode 必须是空串,否则按错误码判断的调用方会误判。</summary>
     private static void SuccessCode(SuiteResult r, string root)
     {
         string zip = Path.Combine(root, "success.zip");
@@ -430,8 +468,8 @@ public static class PluginFuzzSuite
 
         string dir = Path.Combine(root, "success-dir");
         Directory.CreateDirectory(dir);
-        File.WriteAllText(Path.Combine(dir, "plugin.json"), "{}", Encoding.UTF8);
-        File.WriteAllText(Path.Combine(dir, "Hello.cs"), "// hello", Encoding.UTF8);
+        File.WriteAllText(Path.Combine(dir, "plugin.json"), "{}", NoBom);
+        File.WriteAllText(Path.Combine(dir, "Hello.cs"), "// hello", NoBom);
 
         PluginSource? dirSource = null;
         string dirCode = string.Empty;
@@ -450,11 +488,18 @@ public static class PluginFuzzSuite
         r.Add("S2 成功打开目录时 errorCode 为空", dirSource is not null && !dirThrew && dirCode.Length == 0,
             "期望 返回来源且 errorCode 为空;实际 source=" + (dirSource is not null)
             + " code=" + (dirCode.Length == 0 ? "(空)" : dirCode) + " detail=" + dirDetail);
+
+        // 两种形态的收录顺序不同：zip 按条目顺序，目录按绝对路径 Ordinal 排序；只比集合
+        string[] zipNames = zipSource is null ? Array.Empty<string>() : zipSource.Entries.OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        string[] dirNames = dirSource is null ? Array.Empty<string>() : dirSource.Entries.OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        r.Add("S3 zip 与目录两种形态收录同一批条目",
+            zipSource is not null && dirSource is not null && zipNames.SequenceEqual(dirNames, StringComparer.Ordinal),
+            "zip = " + string.Join(",", zipNames) + " 目录 = " + string.Join(",", dirNames));
     }
 
     // ─────────────── 8. 目录形态:超深嵌套与符号链接 ───────────────
 
-    /// <summary>8) 100 段路径与目录符号链接:拒或忽略,不许栈溢出。</summary>
+    /// <summary>8) 100 段路径与目录符号链接。F 版删了深度与链接防护:一律接受并跟随。</summary>
     private static void DirectoryHostile(SuiteResult r, string root)
     {
         string deepZip = Path.Combine(root, "deep-100.zip");
@@ -465,10 +510,10 @@ public static class PluginFuzzSuite
             (deepName, Encoding.UTF8.GetBytes("// deep")),
         });
         var pDeep = OpenZipSafe(deepZip);
-        r.Add("8a zip 内 100 段路径拒收", Rejected(pDeep, PluginErrors.PackageUnsafe),
-            "期望 E105(深度>3),且不许栈溢出;实际 " + Show(pDeep));
-        r.Add("8b 100 段路径说明含深度", pDeep.Detail.Contains("3", StringComparison.Ordinal),
-            "期望 说明提到深度上限;实际 " + pDeep.Detail);
+        r.Add("8a zip 内 100 段路径接受(没有深度上限)",
+            pDeep.Source is not null && pDeep.Source.Entries.Contains(deepName, StringComparer.Ordinal)
+            && pDeep.Source.ReadText(deepName) == "// deep",
+            "期望 100 段路径原样收录且不栈溢出;实际 " + Show(pDeep));
 
         string deepDir = Path.Combine(root, "deep-dir");
         string current = deepDir;
@@ -481,28 +526,31 @@ public static class PluginFuzzSuite
                 Directory.CreateDirectory(current);
             }
 
-            File.WriteAllText(Path.Combine(current, "deep.cs"), "// deep", Encoding.UTF8);
-            File.WriteAllText(Path.Combine(deepDir, "plugin.json"), "{}", Encoding.UTF8);
+            File.WriteAllText(Path.Combine(current, "deep.cs"), "// deep", NoBom);
+            File.WriteAllText(Path.Combine(deepDir, "plugin.json"), "{}", NoBom);
         }
         catch (Exception ex)
         {
             deepDirBuilt = false;
             r.Note("目录形态 100 层在本机建不出来(MAX_PATH 限制):" + ex.GetType().Name + " " + ex.Message
-                + ";该夹具由 8a/8b 的 zip 条目名覆盖。");
+                + ";该夹具由 8a 的 zip 条目名覆盖。");
         }
 
         if (deepDirBuilt)
         {
             var pDir = OpenDirectorySafe(deepDir);
-            r.Add("8c 目录 100 层嵌套拒收或忽略", pDir.Source is null || pDir.Error is null,
-                "期望 拒收(E105)或忽略深层文件,不许抛;实际 " + Show(pDir));
+            bool foundDeep = pDir.Source is not null
+                && pDir.Source.Entries.Any(n => n.EndsWith("deep.cs", StringComparison.Ordinal));
+            r.Add("8c 目录 100 层嵌套照样收录", foundDeep,
+                "期望 递归走完并收录 deep.cs;实际 " + Show(pDir)
+                + (pDir.Source is null ? "" : ";Entries " + pDir.Source.Entries.Count + " 条"));
         }
 
         string site = Path.Combine(root, "site");
         string real = Path.Combine(site, "real");
         Directory.CreateDirectory(real);
-        File.WriteAllText(Path.Combine(site, "plugin.json"), "{}", Encoding.UTF8);
-        File.WriteAllText(Path.Combine(real, "hello.cs"), "// real", Encoding.UTF8);
+        File.WriteAllText(Path.Combine(site, "plugin.json"), "{}", NoBom);
+        File.WriteAllText(Path.Combine(real, "hello.cs"), "// real", NoBom);
 
         string link = Path.Combine(site, "link");
         bool linkBuilt = TryCreateDirectoryLink(link, real);
@@ -513,25 +561,27 @@ public static class PluginFuzzSuite
         else
         {
             var pLink = OpenDirectorySafe(site);
-            bool ok = pLink.Error is null && pLink.Source is not null
-                && pLink.Source.Entries.Count is 2 or 3; // plugin.json + real/hello.cs (+ link/hello.cs)
-            r.Add("8d 目录符号链接不导致崩溃", ok,
-                "期望 2 条(跳过链接)或 3 条(跟随),不许抛;实际 " + Show(pLink)
+            bool ok = pLink.Source is not null
+                && pLink.Source.Entries.Contains("link/hello.cs", StringComparer.Ordinal)
+                && pLink.Source.Entries.Contains("real/hello.cs", StringComparer.Ordinal)
+                && pLink.Source.Entries.Count == 3;
+            r.Add("8d 目录符号链接被跟随(F 版不跳链接)", ok,
+                "期望 3 条(plugin.json + real/hello.cs + link/hello.cs);实际 " + Show(pLink)
                 + (pLink.Source is null ? "" : ";Entries = " + string.Join(",", pLink.Source.Entries)));
 
             string site2 = Path.Combine(root, "site-escape");
             string outside = Path.Combine(root, "outside");
             Directory.CreateDirectory(site2);
             Directory.CreateDirectory(outside);
-            File.WriteAllText(Path.Combine(outside, "secret.cs"), "// 包外文件", Encoding.UTF8);
-            File.WriteAllText(Path.Combine(site2, "plugin.json"), "{}", Encoding.UTF8);
+            File.WriteAllText(Path.Combine(outside, "secret.cs"), "// 包外文件", NoBom);
+            File.WriteAllText(Path.Combine(site2, "plugin.json"), "{}", NoBom);
             if (TryCreateDirectoryLink(Path.Combine(site2, "link"), outside))
             {
                 var pEscape = OpenDirectorySafe(site2);
                 bool leaked = pEscape.Source is not null
                     && pEscape.Source.Entries.Any(n => n.Contains("secret", StringComparison.Ordinal));
-                r.Add("8e 目录符号链接不许读到包外文件", !leaked,
-                    "期望 拒收或忽略链接;实际 " + Show(pEscape)
+                r.Add("8e 链接指向包外时也会读进来(F 版没有路径防护)", leaked,
+                    "期望 记录事实:链接目标在包外也照读,包来源只认服主给的内容;实际 " + Show(pEscape)
                     + (pEscape.Source is null ? "" : ";Entries = " + string.Join(",", pEscape.Source.Entries)));
             }
         }
@@ -633,7 +683,7 @@ public static class PluginFuzzSuite
     {
         PluginGateResult empty = GateCheckSafe(View(Manifest(loader: "[]"), PackFile("Hello.cs")));
         r.Add("11a loader 空数组拒收", !empty.Passed && empty.ErrorCode == PluginErrors.VersionMismatch,
-            "期望 E104(规范 :206 至少一个 ∈{1});实际 " + empty.ErrorCode + " " + empty.Detail);
+            "期望 E104(至少一个 ∈{1});实际 " + empty.ErrorCode + " " + empty.Detail);
 
         PluginGateResult zero = GateCheckSafe(View(Manifest(loader: "[0]"), PackFile("Hello.cs")));
         r.Add("11b loader [0] 拒收", !zero.Passed && zero.ErrorCode == PluginErrors.VersionMismatch,
@@ -641,11 +691,11 @@ public static class PluginFuzzSuite
 
         PluginGateResult dup = GateCheckSafe(View(Manifest(loader: "[1,1]"), PackFile("Hello.cs")));
         r.Add("11c loader [1,1] 按规范放行", dup.Passed,
-            "期望 通过(规范 :182/:206「至少一个 ∈{1}」,重复不违规);实际 "
+            "期望 通过(「至少一个 ∈{1}」,重复不违规);实际 "
             + (dup.Passed ? "通过" : dup.ErrorCode + " " + dup.Detail));
 
         PluginGateResult mixed = GateCheckSafe(View(Manifest(loader: "[2,1]"), PackFile("Hello.cs")));
-        r.Add("11d loader [2,1] 记录实际(任一为 1 即过)", mixed.Passed,
+        r.Add("11d loader [2,1] 放行(任一为 1 即过)", mixed.Passed,
             "期望 任一元素为 1 即通过;实际 " + (mixed.Passed ? "通过" : mixed.ErrorCode + " " + mixed.Detail));
 
         PluginGateResult allZero = GateCheckSafe(View(Manifest(loader: "[0,0,0]"), PackFile("Hello.cs")));
@@ -656,38 +706,115 @@ public static class PluginFuzzSuite
         r.Add("11f loader [1.5] 拒收", !fractional.Passed && fractional.ErrorCode == PluginErrors.ManifestInvalid,
             "期望 E102 整数校验;实际 " + fractional.ErrorCode + " " + fractional.Detail);
 
-        r.Note("已裁决 C-1:loader [1,1] 与 [2,1] 按规范 :182/:206「至少一个 ∈{1}」放行,"
-            + "任务书第 11 条「重复必拒」的措辞作废。");
+        PluginGateResult notArray = GateCheckSafe(View(Manifest(loader: "1"), PackFile("Hello.cs")));
+        r.Add("11g loader 不是数组拒收", !notArray.Passed && notArray.ErrorCode == PluginErrors.ManifestInvalid,
+            "期望 E102「loader 必须是数组」;实际 " + notArray.ErrorCode + " " + notArray.Detail);
     }
 
-    // ─────────────── 12. provides.api 数值 ───────────────
+    // ─────────────── 12. manifest 九字段契约面 ───────────────
 
-    /// <summary>12) provides.api 负数 / int.MaxValue / 溢出 / 带 decl 的极大值。</summary>
-    private static void ApiAttack(SuiteResult r)
+    /// <summary>
+    /// 12) 已删除的 provides 与新增的 version / requires[].version / files 下限。
+    /// 逐条按 F 版文案判定,不用「任何失败都算过」的宽口径。
+    /// </summary>
+    private static void ManifestContract(SuiteResult r)
     {
-        PluginGateResult negative = GateCheckSafe(View(Manifest(provides: "{\"api\":-1}"), PackFile("Hello.cs")));
-        r.Add("12a api=-1 拒收", !negative.Passed && negative.ErrorCode == PluginErrors.ManifestInvalid,
-            "期望 E102;实际 " + negative.ErrorCode + " " + negative.Detail);
+        PluginManifest? withProvides = PluginManifest.TryParse(Manifest(extra: "\"provides\":{\"api\":2}"), out string cP, out string dP);
+        r.Add("12a provides 是不认识的字段(E102)", withProvides is null
+                && cP == PluginErrors.ManifestInvalid
+                && string.Equals(dP, "不认识的字段：provides", StringComparison.Ordinal),
+            "期望 E102 且文案逐字「不认识的字段：provides」;实际 "
+            + (withProvides is null ? cP + " " + dP : "解析成功"));
 
-        PluginGateResult max = GateCheckSafe(View(Manifest(provides: "{\"api\":2147483647}"), PackFile("Hello.cs")));
-        r.Add("12b api=int.MaxValue 无 decl 记录实际(规范口径通过)", max.Passed,
-            "期望 规范 :183 只要求 int ≥0,不过滤上限 → 通过;实际 "
-            + (max.Passed ? "通过" : max.ErrorCode + " " + max.Detail));
+        PluginManifest? noVersion = PluginManifest.TryParse(
+            "{\"name\":\"x\",\"id\":\"fuzz_demo\",\"description\":\"x\",\"zxm\":\">=0.0.0\",\"loader\":[1],\"files\":[{\"path\":\"Hello.cs\"}]}",
+            out string cV, out string dV);
+        r.Add("12b 缺 version 拒收(E102)", noVersion is null && cV == PluginErrors.ManifestInvalid
+                && string.Equals(dV, "缺少必填字段：version", StringComparison.Ordinal),
+            "期望 E102「缺少必填字段：version」;实际 " + (noVersion is null ? cV + " " + dV : "解析成功"));
 
-        PluginGateResult maxDecl = GateCheckSafe(View(
-            Manifest(provides: "{\"api\":2147483647,\"decl\":[\"Hello.cs\"]}"), PackFile("Hello.cs")));
-        r.Add("12c api=int.MaxValue 带 decl 记录实际(门 8 只判 >0)", maxDecl.Passed,
-            "期望 通过(api>0);实际 " + (maxDecl.Passed ? "通过" : maxDecl.ErrorCode + " " + maxDecl.Detail));
+        PluginManifest? twoPart = PluginManifest.TryParse(Manifest(version: "1.0"), out string c2, out string d2);
+        r.Add("12c version 两段拒收", twoPart is null && c2 == PluginErrors.ManifestInvalid
+                && d2.Contains("version 必须是三段整数", StringComparison.Ordinal),
+            "期望 E102 三段整数;实际 " + (twoPart is null ? c2 + " " + d2 : "解析成功"));
 
-        PluginGateResult overflow = GateCheckSafe(View(Manifest(provides: "{\"api\":2147483648}"), PackFile("Hello.cs")));
-        r.Add("12d api=2147483648 溢出值拒收", !overflow.Passed && overflow.ErrorCode == PluginErrors.ManifestInvalid,
-            "期望 E102(TryGetInt32 失败);实际 " + overflow.ErrorCode + " " + overflow.Detail);
+        PluginManifest? fourPart = PluginManifest.TryParse(Manifest(version: "1.0.0.0"), out string c4, out string d4);
+        r.Add("12d version 四段拒收", fourPart is null && c4 == PluginErrors.ManifestInvalid
+                && d4.Contains("version 必须是三段整数", StringComparison.Ordinal),
+            "期望 E102 三段整数;实际 " + (fourPart is null ? c4 + " " + d4 : "解析成功"));
 
-        PluginGateResult text = GateCheckSafe(View(Manifest(provides: "{\"api\":\"1\"}"), PackFile("Hello.cs")));
-        r.Add("12e api=\"1\" 字符串拒收", !text.Passed && text.ErrorCode == PluginErrors.ManifestInvalid,
-            "期望 E102;实际 " + text.ErrorCode + " " + text.Detail);
+        PluginManifest? threePart = PluginManifest.TryParse(Manifest(version: "1.0.0"), out string c3, out string d3);
+        r.Add("12e version 三段整数通过", threePart is not null
+                && string.Equals(threePart.Version, "1.0.0", StringComparison.Ordinal),
+            "期望 通过且版本原样带出;实际 " + (threePart is null ? c3 + " " + d3 : threePart.Version));
 
-        r.Note("缺口 G-3:provides.api 没有上限,2147483647 能过门;后续编译/加载若做 int 加法需自己防溢出。");
+        PluginManifest? emptyFiles = PluginManifest.TryParse(Manifest(files: "[]"), out string cF, out string dF);
+        r.Add("12f files 空数组拒收(E102)", emptyFiles is null && cF == PluginErrors.ManifestInvalid
+                && string.Equals(dF, "files 至少要 1 项", StringComparison.Ordinal),
+            "期望 E102「files 至少要 1 项」;实际 " + (emptyFiles is null ? cF + " " + dF : "解析成功"));
+
+        PluginManifest? requiresNoVersion = PluginManifest.TryParse(
+            Manifest(requires: "[{\"id\":\"qqbot\"}]"), out string cR, out string dR);
+        r.Add("12g requires 缺 version 拒收", requiresNoVersion is null && cR == PluginErrors.ManifestInvalid
+                && string.Equals(dR, "requires 缺少必填字段：version", StringComparison.Ordinal),
+            "期望 E102「requires 缺少必填字段：version」;实际 " + (requiresNoVersion is null ? cR + " " + dR : "解析成功"));
+
+        PluginManifest? requiresApi = PluginManifest.TryParse(
+            Manifest(requires: "[{\"id\":\"qqbot\",\"api\":\">=1\"}]"), out string cA, out string dA);
+        r.Add("12h requires 里的 api 是不认识的字段", requiresApi is null && cA == PluginErrors.ManifestInvalid
+                && string.Equals(dA, "requires 里不认识的字段：api", StringComparison.Ordinal),
+            "期望 E102「requires 里不认识的字段：api」;实际 " + (requiresApi is null ? cA + " " + dA : "解析成功"));
+
+        PluginManifest? requiresOk = PluginManifest.TryParse(
+            Manifest(requires: "[{\"id\":\"qqbot\",\"version\":\">=2.0.0\"}]"), out string cRO, out string dRO);
+        r.Add("12i requires 带 version 通过并带出两条字段", requiresOk is not null
+                && requiresOk.Requires.Count == 1
+                && string.Equals(requiresOk.Requires[0].Id, "qqbot", StringComparison.Ordinal)
+                && string.Equals(requiresOk.Requires[0].Version, ">=2.0.0", StringComparison.Ordinal),
+            "期望 通过且 id/version 原样;实际 " + (requiresOk is null ? cRO + " " + dRO : requiresOk.Requires[0].Id + " " + requiresOk.Requires[0].Version));
+
+        PluginManifest? badHot = PluginManifest.TryParse(Manifest(hotReload: "\"yes\""), out string cH, out string dH);
+        r.Add("12j hotReload 非布尔拒收", badHot is null && cH == PluginErrors.ManifestInvalid
+                && string.Equals(dH, "hotReload 必须是 true 或 false", StringComparison.Ordinal),
+            "期望 E102;实际 " + (badHot is null ? cH + " " + dH : "解析成功"));
+
+        PluginManifest? hotTrue = PluginManifest.TryParse(Manifest(hotReload: "true"), out string cT, out string dT);
+        r.Add("12k hotReload=true 通过且生效", hotTrue is not null && hotTrue.HotReload,
+            "期望 通过且 HotReload 为 true;实际 " + (hotTrue is null ? cT + " " + dT : hotTrue.HotReload.ToString()));
+
+        PluginManifest? noHot = PluginManifest.TryParse(Manifest(), out string cN, out string dN);
+        r.Add("12l 不写 hotReload 默认 false", noHot is not null && !noHot.HotReload,
+            "期望 通过且 HotReload 为 false;实际 " + (noHot is null ? cN + " " + dN : noHot.HotReload.ToString()));
+    }
+
+    // ─────────────── 12½. id 正则边界 ───────────────
+
+    /// <summary>12½) id 必须 ^[a-z][a-z0-9_]{1,31}$:长度 2–32,首字符小写字母,其余小写字母/数字/下划线。</summary>
+    private static void IdBoundary(SuiteResult r)
+    {
+        (string Id, bool Pass, string Why)[] cases =
+        {
+            ("a", false, "只有 1 个字符,量词要求至少 2 个"),
+            ("ab", true, "最短合法 id"),
+            ("a_9", true, "下划线与数字都允许"),
+            ("A1", false, "首字符必须小写"),
+            ("1a", false, "首字符不能是数字"),
+            ("_a", false, "首字符不能是下划线"),
+            ("a-b", false, "连字符不在字符集里"),
+            (new string('a', 32), true, "32 个字符是上限内的最大值"),
+            (new string('a', 33), false, "33 个字符超上限"),
+            (new string('a', 2) + "长", false, "非 ASCII 不在字符集里"),
+        };
+
+        foreach ((string id, bool pass, string why) in cases)
+        {
+            string label = "ID " + (id.Length > 8 ? "长度 " + id.Length + " 的 id" : "id=" + id);
+            PluginGateResult gate = GateCheckSafe(View(Manifest(id: id), PackFile("Hello.cs")));
+            bool ok = pass ? gate.Passed : !gate.Passed && gate.ErrorCode == PluginErrors.IdInvalid;
+            r.Add(label, ok,
+                "期望 " + (pass ? "通过" : "E103") + "(" + why + ");实际 "
+                + (gate.Passed ? "通过" : gate.ErrorCode + " " + gate.Detail));
+        }
     }
 
     // ─────────────── 13. name 边界 ───────────────
@@ -708,12 +835,12 @@ public static class PluginFuzzSuite
 
         PluginManifest? parsedFortyOne = PluginManifest.TryParse(Manifest(name: fortyOne), out string c3, out string d3);
         r.Add("13c name 41 字拒收", parsedFortyOne is null && c3 == PluginErrors.ManifestInvalid,
-            "期望 E102 且说明含 41;实际 " + (parsedFortyOne is null ? c3 + " " + d3 : "接受"));
+            "期望 E102 三段整数那句之外的长度文案;实际 " + (parsedFortyOne is null ? c3 + " " + d3 : "接受"));
 
         string control = "a\u0001b"; // 中间夹一个 SOH 控制字符
         PluginManifest? parsedControl = PluginManifest.TryParse(Manifest(name: control), out string c4, out string d4);
         r.Add("13d name 含控制字符记录实际(规范只限长度)", parsedControl is not null,
-            "期望 规范 :178 只限 1–40 字 → 通过;任务书要求逐条记录;实际 "
+            "期望 只限 1–40 字 → 通过;实际 "
             + (parsedControl is null ? c4 + " " + d4 : "接受,长度 " + parsedControl.Name.Length));
 
         string blanks = "   ";
@@ -721,7 +848,7 @@ public static class PluginFuzzSuite
         r.Add("13e name 全空白记录实际", parsedBlank is not null,
             "期望 记录;实际 " + (parsedBlank is null ? c5 + " " + d5 : "接受,长度 " + parsedBlank.Name.Length));
 
-        r.Note("缺口 G-4:name 不检查控制字符 / 全空白,只数 UTF-16 长度;日志与界面展示需自行转义。");
+        r.Note("缺口:name 不检查控制字符 / 全空白,只数 UTF-16 长度;日志与界面展示需自行转义。");
     }
 
     // ─────────────── 14. JSON 深嵌套 ───────────────
@@ -730,8 +857,8 @@ public static class PluginFuzzSuite
     private static void JsonDepthAttack(SuiteResult r)
     {
         string deepArray = new string('[', 100) + new string(']', 100);
-        string manifestArray = "{\"name\":\"深\",\"id\":\"fuzz_demo\",\"description\":\"x\",\"zxm\":\">=0.0.0\","
-            + "\"loader\":[1],\"files\":" + deepArray + "}";
+        string manifestArray = "{\"name\":\"深\",\"id\":\"fuzz_demo\",\"version\":\"1.0.0\",\"description\":\"x\","
+            + "\"zxm\":\">=0.0.0\",\"loader\":[1],\"files\":" + deepArray + "}";
         bool arrayOk = TryParseSafe(manifestArray, out string codeA, out string detailA);
         r.Add("14a files 里 100 层数组", !arrayOk && codeA == PluginErrors.ManifestInvalid,
             "期望 E102(JSON 解析失败归门 2)且不抛;实际 " + (arrayOk ? "解析成功" : codeA + " " + detailA));
@@ -740,7 +867,7 @@ public static class PluginFuzzSuite
                 && detailA.Contains("深度", StringComparison.Ordinal),
             "期望 detail 含「深度」且不透出 System.Text.Json 英文原文;实际 " + (arrayOk ? "(解析成功)" : detailA));
 
-        StringBuilder objects = new("\"provides\":"); // 100 层对象
+        StringBuilder objects = new("\"extra\":"); // 100 层对象,拼在必填字段之后
         for (int i = 0; i < 100; i++)
         {
             objects.Append("{\"a\":");
@@ -752,28 +879,31 @@ public static class PluginFuzzSuite
             objects.Append('}');
         }
 
-        string manifestObject = "{\"name\":\"深\",\"id\":\"fuzz_demo\",\"description\":\"x\",\"zxm\":\">=0.0.0\","
-            + "\"loader\":[1],\"files\":[]," + objects + "}";
+        string manifestObject = "{\"name\":\"深\",\"id\":\"fuzz_demo\",\"version\":\"1.0.0\",\"description\":\"x\","
+            + "\"zxm\":\">=0.0.0\",\"loader\":[1],\"files\":[]," + objects + "}";
         bool objectOk = TryParseSafe(manifestObject, out string codeB, out string detailB);
-        r.Add("14b provides 里 100 层对象", !objectOk && codeB == PluginErrors.ManifestInvalid,
-            "期望 E102 且不抛;实际 " + (objectOk ? "解析成功" : codeB + " " + detailB));
+        r.Add("14b 未知字段里 100 层对象", !objectOk && codeB == PluginErrors.ManifestInvalid
+                && detailB.Contains("深度", StringComparison.Ordinal),
+            "期望 深度先于字段白名单判错,E102 且文案含「深度」;实际 "
+            + (objectOk ? "解析成功" : codeB + " " + detailB));
 
-        string shallowArray = new string('[', 20) + new string(']', 20); // 20 层,低于深度上限
-        string manifestShallow = "{\"name\":\"浅\",\"id\":\"fuzz_demo\",\"description\":\"x\",\"zxm\":\">=0.0.0\","
-            + "\"loader\":[1],\"files\":" + shallowArray + "}";
+        string shallowArray = "[[1]]"; // 2 层数组,低于深度上限但类型不对
+        string manifestShallow = "{\"name\":\"浅\",\"id\":\"fuzz_demo\",\"version\":\"1.0.0\",\"description\":\"x\","
+            + "\"zxm\":\">=0.0.0\",\"loader\":[1],\"files\":" + shallowArray + "}";
         bool shallowOk = TryParseSafe(manifestShallow, out string codeC, out string detailC);
-        r.Add("14c 20 层嵌套不崩(对照)", !shallowOk && (codeC == PluginErrors.ManifestInvalid || codeC == PluginErrors.PackageBroken),
-            "期望 E102 类型错(或 E101);实际 " + (shallowOk ? "解析成功" : codeC + " " + detailC));
+        r.Add("14c 浅层数组不触发深度错误而是类型错", !shallowOk && codeC == PluginErrors.ManifestInvalid
+                && !detailC.Contains("深度", StringComparison.Ordinal),
+            "期望 E102「files 的元素必须是对象」而不是深度文案;实际 "
+            + (shallowOk ? "解析成功" : codeC + " " + detailC));
     }
 
-    // ─────────────── 端到端:zip 过八道门 ───────────────
+    // ─────────────── 端到端:zip 过四道门 ───────────────
 
-    /// <summary>zip 形态的完整包过一次八道门,证明前 14 组结论不是只在视图里成立。</summary>
+    /// <summary>zip 形态的完整包过一次四道门,证明前面的结论不是只在视图里成立。</summary>
     private static void GateEndToEndZip(SuiteResult r, string root)
     {
         string zip = Path.Combine(root, "good.zip");
-        string manifest = "{\"name\":\"端到端\",\"id\":\"fuzz_e2e\",\"description\":\"x\",\"zxm\":\">=0.0.0\","
-            + "\"loader\":[1],\"files\":[{\"path\":\"Hello.cs\"}]}";
+        string manifest = Manifest(id: "fuzz_e2e", name: "端到端", files: "[{\"path\":\"Hello.cs\"}]");
         CreateZip(zip, new (string, byte[])[]
         {
             ("plugin.json", Encoding.UTF8.GetBytes(manifest)),
@@ -781,9 +911,15 @@ public static class PluginFuzzSuite
         });
 
         PluginGateResult result = GateCheckSafe(zip);
-        r.Add("E2E zip 包八道门通过", result.Passed && result.Manifest is not null && result.Manifest.Id == "fuzz_e2e",
+        r.Add("E2E zip 包四道门通过", result.Passed && result.Manifest is not null
+                && string.Equals(result.Manifest.Id, "fuzz_e2e", StringComparison.Ordinal),
             "期望 通过并带出清单;实际 " + result.ErrorCode + " " + result.Detail);
-        r.Add("E2E 通过后带出包来源", result.Source is not null, result.Source?.Location ?? "(null)");
+        r.Add("E2E 通过后带出包来源", result.Source is not null && result.Manifest is not null
+                && string.Equals(result.Manifest.PackagePath, result.Source.Location, StringComparison.Ordinal),
+            result.Source?.Location ?? "(null)");
+        r.Add("E2E 通过后清单路径是根上的 plugin.json",
+            string.Equals(result.ManifestPath, "plugin.json", StringComparison.Ordinal),
+            "实际 " + result.ManifestPath);
     }
 
     // ─────────────────────── 辅助 ───────────────────────
@@ -803,6 +939,12 @@ public static class PluginFuzzSuite
         return probe.Source is null
             ? "拒收 " + probe.Code + " " + probe.Detail
             : "接受(条目 " + probe.Source.Entries.Count + " 个)";
+    }
+
+    /// <summary>把条目名里的控制字符显示成可见形式,免得测试输出里出现裸 NUL。</summary>
+    private static string Escape(string name)
+    {
+        return name.Replace("\0", "\\0", StringComparison.Ordinal);
     }
 
     /// <summary>打开 zip,把任何未捕获异常都收成结果,避免一条坏包打断整个套件。</summary>
@@ -833,7 +975,7 @@ public static class PluginFuzzSuite
         }
     }
 
-    /// <summary>走八道门,异常收成一条失败结果。</summary>
+    /// <summary>走四道门,异常收成一条失败结果。</summary>
     private static PluginGateResult GateCheckSafe(string path)
     {
         try
@@ -846,7 +988,7 @@ public static class PluginFuzzSuite
         }
     }
 
-    /// <summary>带着自定义清单走八道门(用于 NUL 路径这种要改清单的包)。</summary>
+    /// <summary>带着自定义清单走四道门(用于要替换清单字段的包);条目带上源码文本,门 4 才看得到导出标记。</summary>
     private static PluginGateResult GateCheckSafe(string path, string manifest)
     {
         try
@@ -857,11 +999,17 @@ public static class PluginFuzzSuite
                 return new PluginGateResult { ErrorCode = code, Detail = detail };
             }
 
+            var files = new List<PluginPackageFile>(source.Entries.Count); // 条目快照,带文本
+            foreach (string name in source.Entries)
+            {
+                files.Add(new PluginPackageFile(name, source.ReadBytes(name)?.Length ?? 0, source.ReadText(name)));
+            }
+
             var view = new PluginPackageView
             {
                 ManifestPath = "plugin.json",
                 ManifestText = manifest,
-                Files = source.Entries.Select(n => new PluginPackageFile(n, source.ReadBytes(n)?.Length ?? 0)).ToList(),
+                Files = files,
             };
             return PluginGate.Evaluate(view, null, source);
         }
@@ -871,7 +1019,7 @@ public static class PluginFuzzSuite
         }
     }
 
-    /// <summary>只跑清单解析,异常收成 E101。</summary>
+    /// <summary>只跑清单解析,异常收成一条失败。</summary>
     private static bool TryParseSafe(string json, out string code, out string detail)
     {
         try
@@ -910,16 +1058,20 @@ public static class PluginFuzzSuite
     }
 
     /// <summary>造一份合法清单,只替换关心的字段。</summary>
-    private static string Manifest(string name = "注入用例", string id = "fuzz_demo", string zxm = ">=0.0.0",
-        string loader = "[1]", string files = "[{\"path\":\"Hello.cs\"}]", string provides = "")
+    private static string Manifest(string name = "注入用例", string id = "fuzz_demo", string version = "1.0.0",
+        string zxm = ">=0.0.0", string loader = "[1]", string files = "[{\"path\":\"Hello.cs\"}]",
+        string? requires = null, string? hotReload = null, string? extra = null)
     {
         return "{\"name\":" + JsonString(name)
             + ",\"id\":" + JsonString(id)
+            + ",\"version\":" + JsonString(version)
             + ",\"description\":\"敌意输入\""
             + ",\"zxm\":" + JsonString(zxm)
             + ",\"loader\":" + loader
             + ",\"files\":" + files
-            + (provides.Length == 0 ? string.Empty : ",\"provides\":" + provides)
+            + (hotReload is null ? string.Empty : ",\"hotReload\":" + hotReload)
+            + (requires is null ? string.Empty : ",\"requires\":" + requires)
+            + (extra is null ? string.Empty : "," + extra)
             + "}";
     }
 
@@ -981,7 +1133,7 @@ public static class PluginFuzzSuite
             using (FileStream stream = File.Create(path))
             using (var archive = new ZipArchive(stream, ZipArchiveMode.Create))
             {
-                WriteEntry(archive, "plugin.json", Encoding.UTF8.GetBytes("{\"id\":\"big\"}"));
+                WriteEntry(archive, "plugin.json", Encoding.UTF8.GetBytes(Manifest(id: "big", version: "1.0.0")));
                 WriteEntry(archive, "hello.cs", Encoding.UTF8.GetBytes("// hi"));
                 ZipArchiveEntry padEntry = archive.CreateEntry("pad.bin", CompressionLevel.NoCompression);
                 using Stream padStream = padEntry.Open();
