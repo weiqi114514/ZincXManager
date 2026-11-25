@@ -65,7 +65,8 @@ internal sealed class PluginHost : IDisposable
         _instance = instance;
         _dependencies = dependencies;
         _proxyFactories = proxyFactories ?? new Dictionary<string, Func<IPluginService, object>>(StringComparer.Ordinal);
-        _identity = new PluginIdentity(manifest.Id, manifest.Name, manifest.ProvidesApi);
+        // F 版没有 api 世代号，契约面由 [assembly: Export] 的命名空间描述，这里只留兼容位
+        _identity = new PluginIdentity(manifest.Id, manifest.Name, 0);
         State = new PluginState(manifest.Id, PluginStateKind.Compiling);
     }
 
@@ -142,13 +143,13 @@ internal sealed class PluginHost : IDisposable
         State.Kind = PluginStateKind.Running;
         State.ErrorCode = null;
         State.Detail = null;
-        Logger.Log(LogLevel.Info, $"[plugin:{Id}] 已进入，对外 api={_manifest.ProvidesApi}");
+        Logger.Log(LogLevel.Info, $"[plugin:{Id}] 已进入");
         return true;
     }
 
     /// <summary>
-    /// 按契约顺序退出：Track 逆序撤销 → 插件 Exit → 卸载装配上下文。
-    /// <para>单个副作用 Dispose 抛异常不影响其余撤销。</para>
+    /// 按契约顺序退出：插件 Exit → IDisposable.Dispose → Track 逆序撤销 → 卸载装配上下文。
+    /// <para>任何一步抛异常都不中断后续撤销，最多记一条 Error。</para>
     /// </summary>
     /// <returns>装配上下文是否真被回收；false 即卸载残留。</returns>
     internal bool Exit()
@@ -174,7 +175,9 @@ internal sealed class PluginHost : IDisposable
             _exiting = true;
         }
 
-        // 撤销清单里可能有插件类型实例：必须留在这之外的独立帧，否则 Exit 帧把它钉到卸载判定之后
+        // 顺序按方案 §8 第 8 步：插件 Exit → 插件自身 Dispose → 逆序清 Track，最后才卸上下文。
+        // 每一步都在独立栈帧里跑，Exit 帧不许持有插件类型实例，否则回收判定会误判残留。
+        ExitPlugin();
         DisposeTrackedResources();
 
         bool freed;
@@ -217,7 +220,53 @@ internal sealed class PluginHost : IDisposable
     }
 
     /// <summary>
-    /// 独立栈帧里逆序撤销副作用：Exit 帧若仍持有插件实例，回收判定就会误判残留。
+    /// 独立栈帧里调用插件 Exit 与自身的 Dispose，然后断开实例引用。
+    /// </summary>
+    /// <remarks>
+    /// 两件事放在同一个不含 await 的小帧里做：实例只在这一帧存活，退出后立刻释放引用。
+    /// 插件没实现 IDisposable 时跳过，不报错。
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ExitPlugin()
+    {
+        IZxmPlugin? instance;
+        lock (_gate)
+        {
+            instance = _instance;
+            _instance = null;
+        }
+
+        if (instance is null)
+        {
+            return;
+        }
+
+        try
+        {
+            instance.Exit();
+        }
+        catch (Exception ex)
+        {
+            // 契约要求实现里不许抛；真抛了也继续走 Dispose 与卸载
+            Logger.Log(LogLevel.Error, $"[plugin:{Id}] Exit 抛异常：{ex.GetType().Name}: {ex.Message}");
+        }
+
+        if (instance is IDisposable disposable)
+        {
+            try
+            {
+                disposable.Dispose();
+            }
+            catch (Exception ex)
+            {
+                // 单个 Dispose 抛异常不影响 Track 清理与卸载
+                Logger.Log(LogLevel.Error, $"[plugin:{Id}] Dispose 抛异常：{ex.GetType().Name}: {ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// 独立栈帧里逆序撤销插件登记的副作用：Track 里可能有插件类型实例，Exit 帧不许持有。
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void DisposeTrackedResources()
@@ -238,38 +287,25 @@ internal sealed class PluginHost : IDisposable
             }
             catch (Exception ex)
             {
+                // 一条撤销失败不挡其余条目
                 Logger.Log(LogLevel.Error, $"[plugin:{Id}] 撤销资源抛异常：{ex.GetType().Name}: {ex.Message}");
             }
         }
     }
 
     /// <summary>
-    /// 独立栈帧里断开插件引用再卸载：宿主对象被外部持有时残留判定仍要准。
+    /// 独立栈帧里断开宿主持有的全部插件引用再卸载：宿主对象被外部持有时残留判定仍要准。
     /// </summary>
     /// <returns>装配上下文是否真被回收。</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool ShutdownCore()
     {
-        IZxmPlugin? instance = _instance;
-        _instance = null;
-        try
-        {
-            instance?.Exit();
-        }
-        catch (Exception ex)
-        {
-            // 契约要求实现里不许抛；真抛了也继续卸载
-            Logger.Log(LogLevel.Error, $"[plugin:{Id}] Exit 抛异常：{ex.GetType().Name}: {ex.Message}");
-        }
-
-        instance = null;
-
-        PluginLoadContext? loadContext = _loadContext;
-        _loadContext = null;
         _service = null;
         // 依赖口与代理工厂委托都指向插件程序集：不置空会把上下文钉住
         _dependencies = null;
         _proxyFactories = null;
+        PluginLoadContext? loadContext = _loadContext;
+        _loadContext = null;
         if (loadContext is null) return true;
         return loadContext.Unload();
     }

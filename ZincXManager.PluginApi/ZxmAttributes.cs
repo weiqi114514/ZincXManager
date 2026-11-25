@@ -17,9 +17,24 @@ public sealed class ZxmServiceAttribute : Attribute
 
     /// <summary>服务提供方的插件 id。</summary>
     public string PluginId { get; }
+}
 
-    /// <summary>契约接口版本；必须与清单 provides.api 一致，缺省 0 表示未声明。</summary>
-    public int Api { get; init; }
+/// <summary>
+/// 声明本程序集导出一个契约命名空间；导出单位是命名空间，不是文件。
+/// 必打在契约文件顶部：宿主只按这个标记找契约，不再看清单里的文件列表。
+/// </summary>
+[AttributeUsage(AttributeTargets.Assembly, AllowMultiple = true)]
+public sealed class ExportAttribute : Attribute
+{
+    /// <summary>标记一个导出命名空间。</summary>
+    /// <param name="namespace">导出命名空间全名；第一段必须是插件自己的 id。</param>
+    public ExportAttribute(string @namespace)
+    {
+        Namespace = @namespace ?? string.Empty;
+    }
+
+    /// <summary>导出命名空间全名。</summary>
+    public string Namespace { get; }
 }
 
 /// <summary>

@@ -71,9 +71,6 @@ public interface IPluginService
     /// <summary>提供方插件 id。</summary>
     string PluginId { get; }
 
-    /// <summary>提供方声明的契约版本。</summary>
-    int ApiVersion { get; }
-
     /// <summary>
     /// 同步调用一个方法；参数与返回值都是 JSON 文本。
     /// </summary>

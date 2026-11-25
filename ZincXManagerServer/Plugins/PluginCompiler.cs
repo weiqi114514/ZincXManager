@@ -44,8 +44,8 @@ internal sealed class PluginCompileResult
 
 /// <summary>
 /// 源码编译管线：把插件包里的 .cs 编成内存程序集。
-/// <para>十步顺序固定（§4.8）：限额 → 通道 → 哈希 → 缓存 → 语法树 → 诊断 → 禁用 API → Emit → 写缓存 → 返回字节。</para>
-/// <para>本类不判断包该不该加载，也不实例化插件。</para>
+/// <para>十步顺序固定（§7）：收集 files[] → 通道检查 → sourceHash → 查缓存 → 每文件语法树 → 编译取诊断 → 注入面收敛 → Emit → 写缓存 → 返回字节。</para>
+/// <para>本类不判断包该不该加载，也不实例化插件；没有限额、超时与禁用 API 扫描（F 版删净）。</para>
 /// </summary>
 internal sealed class PluginCompiler
 {
@@ -56,10 +56,6 @@ internal sealed class PluginCompiler
     private static readonly Lazy<FrameworkReferenceSet> FrameworkReferences =
         new(BuildFrameworkReferences, LazyThreadSafetyMode.ExecutionAndPublication);
 
-    /// <summary>编译超时上限。</summary>
-    /// <summary>单次编译的取消上限；用例可注入更短的值验证超时路径。</summary>
-    internal TimeSpan CompileTimeout { get; set; } = TimeSpan.FromSeconds(10);
-
     private static int _frameworkSetBuilds; // 引用集真实构建次数，用例据此证明 Lazy 只建一次
 
     /// <summary>框架引用集构建次数；Lazy 生效时全程只增一次。</summary>
@@ -67,9 +63,6 @@ internal sealed class PluginCompiler
 
     /// <summary>框架引用集条目；跨编译是同一批实例。</summary>
     internal static IReadOnlyList<MetadataReference> FrameworkReferenceItems => FrameworkReferences.Value.Items;
-
-    /// <summary>单包源码总行数上限。</summary>
-    internal const int MaxSourceLines = 20000;
 
     /// <summary>诊断文案最多列几条，超出的折叠成计数。</summary>
     private const int MaxDiagnosticsShown = 5;
@@ -121,22 +114,21 @@ internal sealed class PluginCompiler
             return Fail(manifest.Id, PluginErrors.PackageBroken, $"清单路径与包内容不一致：{manifestPath}", stopwatch);
         }
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(CompileTimeout);
-        CancellationToken token = timeout.Token;
+        CancellationToken token = cancellationToken;
 
         try
         {
-            // 第 1 步：限额。条目数、单文件、总字节在 PluginSource 打开时已卡，这里只剩行数
-            if (!CollectSources(manifest, source, manifestPath, out List<(string Path, string Text)> files, out PluginCompileResult? limitFailure))
+            // 第 1 步：收集清单声明的源码。包已整包读进内存，这里取不到只可能是清单写了包外的路径
+            List<(string Path, string Text)> files;
+            if (!CollectSources(manifest, source, manifestPath, out files, out PluginCompileResult? collectFailure))
             {
-                return limitFailure!;
+                return collectFailure!;
             }
 
-            // 第 2 步：通道混用。清单声明了 .dll 就是预编译通道，与源码通道不可混
-            if (IsChannelMixed(manifest, out string? channelDetail))
+            // 第 2 步：通道混用。清单声明的源码与包内 lib/ 同名声明互斥
+            if (IsChannelMixed(manifest, source, out string? channelDetail))
             {
-                return Fail(manifest.Id, PluginErrors.CompileChannelMixed, channelDetail!, stopwatch);
+                return Fail(manifest.Id, PluginErrors.ChannelMixed, channelDetail!, stopwatch);
             }
 
             // 第 3 步：源码哈希
@@ -161,30 +153,23 @@ internal sealed class PluginCompiler
 
             // 第 5 步：每文件一棵语法树，路径用合成名，诊断里不出现本机绝对路径
             var trees = new List<SyntaxTree>(files.Count + injectedDecls.Count);
-            try
+            foreach ((string path, string text) in files)
             {
-                foreach ((string path, string text) in files)
-                {
-                    token.ThrowIfCancellationRequested();
-                    trees.Add(CSharpSyntaxTree.ParseText(text, ParseOptions, SyntheticPath(manifest.Id, source.Kind, path), Encoding.UTF8, token));
-                }
-
-                foreach (string decl in injectedDecls)
-                {
-                    token.ThrowIfCancellationRequested();
-                    trees.Add(CSharpSyntaxTree.ParseText(decl, ParseOptions, SyntheticPath(manifest.Id, source.Kind, "decl.cs"), Encoding.UTF8, token));
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                return Fail(manifest.Id, PluginErrors.CompileTimeout, $"编译超过 {CompileTimeout.TotalSeconds:0} 秒未完成", stopwatch);
+                token.ThrowIfCancellationRequested();
+                trees.Add(CSharpSyntaxTree.ParseText(text, ParseOptions, SyntheticPath(manifest.Id, source.Kind, path), Encoding.UTF8, token));
             }
 
-            // 第 5.1 步：前置 decl 的命名空间转成 global using
-            // 每棵语法树是独立编译单元，普通 using 不跨树，单独塞一棵树等于没写
-            if (BuildGlobalUsings(manifest.Id, source.Kind, injectedDecls) is SyntaxTree usingsTree)
+            // 注入面收敛：只把前置真正导出的命名空间塞进来，作者源码里写的 using 才能解析到
+            foreach (string decl in injectedDecls)
             {
-                trees.Add(usingsTree);
+                token.ThrowIfCancellationRequested();
+                string? trimmed = FilterForExport(decl);
+                if (trimmed is null)
+                {
+                    continue; // 整份 decl 都不在导出面里，塞进来只会让消费者看见没承诺过的东西
+                }
+
+                trees.Add(CSharpSyntaxTree.ParseText(trimmed, ParseOptions, SyntheticPath(manifest.Id, source.Kind, "decl.cs"), Encoding.UTF8, token));
             }
 
             // 第 5.5 步：程序形态。有 Main 或顶层语句说明写成了可执行程序，中文文案直接报原因
@@ -245,13 +230,9 @@ internal sealed class PluginCompiler
                 return Fail(manifest.Id, PluginErrors.CompileError, errorText!, stopwatch);
             }
 
-            // 第 7 步：禁用 API 扫描（T10 接 BannedApi.cs，当前恒为 null）
-            if (ScanBannedApis(compilation, token) is string banned)
-            {
-                return Fail(manifest.Id, PluginErrors.BannedReflection, banned, stopwatch);
-            }
+            // 第 6 步的禁用 API 扫描随 F 版整段删除：没有白名单，也就没有要拦的调用
 
-            // 第 8 步：Emit 到内存
+            // 第 7 步：Emit 到内存
             byte[] assemblyBytes;
             try
             {
@@ -267,7 +248,7 @@ internal sealed class PluginCompiler
             }
             catch (OperationCanceledException)
             {
-                return Fail(manifest.Id, PluginErrors.CompileTimeout, $"编译超过 {CompileTimeout.TotalSeconds:0} 秒未完成", stopwatch);
+                return Fail(manifest.Id, PluginErrors.CompileError, "编译被取消", stopwatch);
             }
 
             // 第 9 步：写缓存；失败不致命，只警告
@@ -286,11 +267,17 @@ internal sealed class PluginCompiler
         }
         catch (OperationCanceledException)
         {
-            return Fail(manifest.Id, PluginErrors.CompileTimeout, $"编译超过 {CompileTimeout.TotalSeconds:0} 秒未完成", stopwatch);
+            return Fail(manifest.Id, PluginErrors.CompileError, "编译被取消", stopwatch);
         }
     }
 
-    /// <summary>按清单收集源码文本，并卡总行数。</summary>
+    /// <summary>按清单收集源码文本；取不到源码就直接给出失败结果，由调用方原样返回。</summary>
+    /// <param name="manifest">已过门禁的清单。</param>
+    /// <param name="source">已读进内存的包。</param>
+    /// <param name="manifestPath">清单在包内的路径，用来定源码基准目录。</param>
+    /// <param name="files">清单声明的源码，路径保持包内相对形式。</param>
+    /// <param name="failure">失败时填好的结果。</param>
+    /// <returns>收集成功为 true。</returns>
     private static bool CollectSources(
         PluginManifest manifest,
         PluginSource source,
@@ -303,7 +290,6 @@ internal sealed class PluginCompiler
         // 基准取「清单在包内的目录」：一层包装包（wrapper/plugin.json）时源码在 wrapper/src 下，
         // 用包路径当基准会把 src/x.cs 解析到包根，取不到文件
         string manifestDirectory = PluginSource.DirectoryOf(manifestPath);
-        int totalLines = 0; // 所有 .cs 行数之和
 
         foreach (PluginFileEntry entry in manifest.Files)
         {
@@ -322,7 +308,6 @@ internal sealed class PluginCompiler
             }
 
             files.Add((entry.Path, text));
-            totalLines += CountLines(text);
         }
 
         if (files.Count == 0)
@@ -337,45 +322,28 @@ internal sealed class PluginCompiler
             return false;
         }
 
-        if (totalLines > MaxSourceLines)
-        {
-            string detail = $"源码总行数 {totalLines} 超过上限 {MaxSourceLines}";
-            LogFailure(manifest.Id, PluginErrors.CompileTooManyLines, detail);
-            failure = new PluginCompileResult
-            {
-                Success = false,
-                ErrorCode = PluginErrors.CompileTooManyLines,
-                Detail = detail,
-                ElapsedMilliseconds = 0
-            };
-            return false;
-        }
-
         return true;
     }
 
-    /// <summary>清单声明了 .dll 就属于预编译通道，与源码通道不可混用。</summary>
-    private static bool IsChannelMixed(PluginManifest manifest, out string? detail)
+    /// <summary>
+    /// 通道混用判据：源码通道只收 .cs，把 .dll 写进 files[] 就和包内 <c>lib/</c> 的加载通道打架。
+    /// </summary>
+    /// <param name="manifest">已过门禁的清单。</param>
+    /// <param name="source">已读进内存的包。</param>
+    /// <param name="detail">命中时的中文原因。</param>
+    /// <returns>混用为 true。</returns>
+    /// <remarks>预编译通道本身已开放（<see cref="PluginSource.Libraries"/> 只登记），所以不再「未开放」拦一道。</remarks>
+    private static bool IsChannelMixed(PluginManifest manifest, PluginSource source, out string? detail)
     {
+        _ = source; // 判据只看清单声明：lib/ 下的程序集由 ALC 加载，不进 files[]
         detail = null;
-        bool hasSource = false; // 有 .cs
-        bool hasBinary = false; // 有 .dll
         foreach (PluginFileEntry entry in manifest.Files)
         {
-            if (entry.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) hasSource = true;
-            if (entry.Path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) hasBinary = true;
-        }
-
-        if (hasSource && hasBinary)
-        {
-            detail = "包里同时有源码与预编译程序集，v1 只支持源码通道";
-            return true;
-        }
-
-        if (hasBinary && !hasSource)
-        {
-            detail = "预编译程序集通道尚未开放，请提供 .cs 源码";
-            return true;
+            if (entry.Path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            {
+                detail = $"清单把程序集 {entry.Path} 当成源码声明，与包内 lib/ 通道混用";
+                return true;
+            }
         }
 
         return false;
@@ -531,65 +499,85 @@ internal sealed class PluginCompiler
             : pluginId + "/!" + relativePath;
     }
 
-    /// <summary>把注入 decl 里的 using 提成 global using；跨树可见性只能这么给。</summary>
-    /// <param name="pluginId">插件 id，用于合成路径。</param>
-    /// <param name="kind">包形态，决定合成路径前缀。</param>
-    /// <param name="injectedDecls">注入的 decl 源码。</param>
-    /// <returns>using 树；没有可转的 using 时返回 null。</returns>
-    private static SyntaxTree? BuildGlobalUsings(string pluginId, PluginSourceKind kind,
-        IReadOnlyList<string> injectedDecls)
+    /// <summary>
+    /// 把注入的契约源码收敛到它自己声明的导出命名空间：只留 <c>[assembly: Export("Ns")]</c> 点名的命名空间成员。
+    /// </summary>
+    /// <param name="declText">注入的契约源码（上游已剥掉标记本身）。</param>
+    /// <returns>收敛后的源码；整份都不在导出面时返回 null，表示这棵注入树应当跳过。</returns>
+    /// <remarks>
+    /// 按语法节点重建而不是字符串删行：删行会连带删掉花括号、把后续代码块结构改坏，而 Roslyn 只认语法形状。
+    /// 顶层 using 保留（它们在 <see cref="CompilationUnitSyntax.Usings"/> 里，不受成员裁剪影响），
+    /// 所以消费者源码里的 <c>using QqBot;</c> 能解析到注入树里的类型。
+    /// </remarks>
+    internal static string? FilterForExport(string declText)
     {
-        var namespaces = new SortedSet<string>(StringComparer.Ordinal);
-        foreach (string decl in injectedDecls)
-        {
-            // decl 源码一般直接声明命名空间；作者的源码文件看不到它的类型，只能靠 global using 抬出来
-            SyntaxNode declRoot = CSharpSyntaxTree.ParseText(decl, ParseOptions).GetRoot();
-            foreach (FileScopedNamespaceDeclarationSyntax fileScoped in declRoot.DescendantNodes().OfType<FileScopedNamespaceDeclarationSyntax>())
-            {
-                namespaces.Add(fileScoped.Name.ToString());
-            }
-
-            foreach (NamespaceDeclarationSyntax blockScoped in declRoot.DescendantNodes().OfType<NamespaceDeclarationSyntax>())
-            {
-                namespaces.Add(blockScoped.Name.ToString());
-            }
-
-            foreach (string raw in decl.Split('\n'))
-            {
-                string line = raw.Trim();
-                if (line.Length <= 7 || !line.StartsWith("using ", StringComparison.Ordinal) ||
-                    !line.EndsWith(';'))
-                {
-                    continue;
-                }
-
-                // 别名与 static 导入不跨树等价，跳过
-                if (line.StartsWith("using static ", StringComparison.Ordinal) || line.Contains('='))
-                {
-                    continue;
-                }
-
-                string space = line.Substring(6, line.Length - 7).Trim();
-                if (space.Length > 0)
-                {
-                    namespaces.Add(space);
-                }
-            }
-        }
-
-        if (namespaces.Count == 0)
+        if (string.IsNullOrWhiteSpace(declText))
         {
             return null;
         }
 
-        var text = new StringBuilder(namespaces.Count * 24);
-        foreach (string space in namespaces)
+        CompilationUnitSyntax root = CSharpSyntaxTree.ParseText(declText, ParseOptions).GetCompilationUnitRoot();
+        IReadOnlyList<ExportMarker> markers = DeclContract.ParseExportMarkers(root, SyntheticPath("decl", PluginSourceKind.Zip, "decl.cs"), out _);
+        if (markers.Count == 0)
         {
-            text.Append("global using ").Append(space).AppendLine(";");
+            return declText; // 上游没剥干净标记时按原样注入，形态问题由门 4 报 E122/E160，不在这里改判
         }
 
-        return CSharpSyntaxTree.ParseText(text.ToString(), ParseOptions,
-            SyntheticPath(pluginId, kind, "usings.cs"), Encoding.UTF8);
+        var exported = new List<string>(markers.Count); // 标记点名的命名空间
+        foreach (ExportMarker marker in markers)
+        {
+            if (!exported.Contains(marker.Namespace))
+            {
+                exported.Add(marker.Namespace);
+            }
+        }
+
+        CompilationUnitSyntax stripped = DeclContract.StripExportAttributes(root);
+        var kept = new List<MemberDeclarationSyntax>(stripped.Members.Count);
+        foreach (MemberDeclarationSyntax member in stripped.Members)
+        {
+            if (IsExportedNamespace(member, exported))
+            {
+                kept.Add(member);
+            }
+        }
+
+        if (kept.Count == 0)
+        {
+            return null;
+        }
+
+        return stripped.WithMembers(SyntaxFactory.List(kept)).ToFullString();
+    }
+
+    /// <summary>成员是否落在导出命名空间里；只有命名空间声明算容器，其它顶层成员一律丢弃。</summary>
+    /// <param name="member">顶层成员。</param>
+    /// <param name="exported">标记点名的命名空间集合。</param>
+    /// <returns>落在导出面为 true。</returns>
+    private static bool IsExportedNamespace(MemberDeclarationSyntax member, IReadOnlyList<string> exported)
+    {
+        string? space = member switch
+        {
+            FileScopedNamespaceDeclarationSyntax fileScoped => fileScoped.Name.ToString(),
+            NamespaceDeclarationSyntax blockScoped => blockScoped.Name.ToString(),
+            _ => null
+        };
+
+        if (space is null)
+        {
+            return false;
+        }
+
+        foreach (string candidate in exported)
+        {
+            // 导出单位是命名空间，声明同名前缀下的子命名空间不在导出面里
+            if (string.Equals(candidate, space, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>失败统一出口：写一行 Error 日志；插件 id 为空时前缀退化成 [plugin]。</summary>
@@ -612,16 +600,6 @@ internal sealed class PluginCompiler
             Detail = detail,
             ElapsedMilliseconds = stopwatch.ElapsedMilliseconds
         };
-    }
-
-    /// <summary>
-    /// 禁用 API 扫描的接入点；T10 用 BannedApi.cs 补实现，当前一律放行。
-    /// </summary>
-    private static string? ScanBannedApis(CSharpCompilation compilation, CancellationToken token)
-    {
-        _ = compilation;
-        _ = token;
-        return null;
     }
 
     /// <summary>契约程序集引用的解析结果：失败时引用为 null，原因写进 FailureDetail。</summary>
@@ -711,65 +689,76 @@ internal sealed class PluginCompiler
         }
     }
 
-    /// <summary>框架引用集；只从运行时目录取，ref pack 与 runtime 混用会 CS0518。</summary>
+    /// <summary>框架引用集；F 版取全量 TPA，没有白名单。</summary>
     private sealed class FrameworkReferenceSet
     {
+        /// <summary>构造引用集。</summary>
+        /// <param name="items">可用的元数据引用。</param>
+        /// <param name="missing">点名出来的缺失项。</param>
         internal FrameworkReferenceSet(IReadOnlyList<MetadataReference> items, IReadOnlyList<string> missing)
         {
             Items = items;
             Missing = missing;
         }
 
+        /// <summary>可用的元数据引用。</summary>
         internal IReadOnlyList<MetadataReference> Items { get; }
 
+        /// <summary>点名出来的缺失项。</summary>
         internal IReadOnlyList<string> Missing { get; }
     }
 
+    /// <summary>
+    /// 建框架引用集：取运行时的全量 TPA（TRUSTED_PLATFORM_ASSEMBLIES）逐个建引用。
+    /// </summary>
+    /// <returns>引用集；TPA 缺失时 Items 为空、Missing 点名原因。</returns>
+    /// <remarks>
+    /// 白名单式 12 个程序集是 C 版的做法：插件里写 <c>using System.IO;</c> 会 CS0246。
+    /// 全量 TPA 与宿主同一套运行时程序集，插件能用什么就由运行时自己回答，不再由名单回答。
+    /// TPA 缺失只在启动早期（未进托管运行时）出现，拿不到就记 Warn 返回空集，让编译如期报 E130 而不是抛。
+    /// </remarks>
     private static FrameworkReferenceSet BuildFrameworkReferences()
     {
         Interlocked.Increment(ref _frameworkSetBuilds);
 
-        // 规范写「13 框架 + 1 契约 = 14 项」，但逐字名单只列了 12 个框架名；按名单实现，契约由实例单独装
-        string[] names =
-        {
-            "System.Runtime.dll",
-            "System.Private.CoreLib.dll",
-            "System.Collections.dll",
-            "System.Collections.Immutable.dll",
-            "System.Linq.dll",
-            "System.Text.dll",
-            "System.Text.Json.dll",
-            "System.Text.RegularExpressions.dll",
-            "System.Memory.dll",
-            "System.Threading.dll",
-            "System.Threading.Tasks.dll",
-            "netstandard.dll"
-        };
-
-        string runtimeDirectory = RuntimeEnvironment.GetRuntimeDirectory();
-        var items = new List<MetadataReference>(names.Length);
+        var items = new List<MetadataReference>();
         var missing = new List<string>();
-        foreach (string name in names)
+        if (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is not string tpa || tpa.Length == 0)
         {
-            string path = Path.Combine(runtimeDirectory, name);
-            if (File.Exists(path))
+            missing.Add("TRUSTED_PLATFORM_ASSEMBLIES");
+            Logger.Log(LogLevel.Warning, "[plugin] 运行时没有给出 TRUSTED_PLATFORM_ASSEMBLIES，框架引用集为空");
+            return new FrameworkReferenceSet(items, missing);
+        }
+
+        string[] paths = tpa.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+        foreach (string path in paths)
+        {
+            try
             {
-                items.Add(MetadataReference.CreateFromFile(path));
+                if (File.Exists(path))
+                {
+                    items.Add(MetadataReference.CreateFromFile(path));
+                }
+                else
+                {
+                    missing.Add(path);
+                }
             }
-            else
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException)
             {
-                missing.Add(name);
+                // 单个程序集读不了不该让整包编译失败，点名后跳过；真缺了会在编译诊断里以 CS0246/CS0012 现形
+                missing.Add(path);
+                Logger.Log(LogLevel.Warning, $"[plugin] 框架程序集不可用，已跳过：{path} —— {ex.Message}");
             }
         }
 
         if (missing.Count > 0)
         {
             // 缺项必须点名，不能只说「少了几项」
-            Logger.Log(LogLevel.Warning,
-                $"[plugin] 运行时目录缺以下框架程序集，已跳过：{string.Join("、", missing)}（目录 {runtimeDirectory}）");
+            Logger.Log(LogLevel.Warning, $"[plugin] 框架引用集缺以下项，已跳过：{string.Join("、", missing)}");
         }
 
-        Logger.Log(LogLevel.Debug, $"[plugin] 框架引用集就绪：{items.Count} 项（{runtimeDirectory}）");
+        Logger.Log(LogLevel.Debug, $"[plugin] 框架引用集就绪：{items.Count} 项（全量 TPA，共 {paths.Length} 条）");
         return new FrameworkReferenceSet(items, missing);
     }
 
@@ -840,28 +829,21 @@ internal static class PluginEntryDiscovery
 {
     /// <summary>从编译产物里找入口；判定顺序 E141 → E142 → E144 → E143。</summary>
     /// <param name="assembly">编译产物所在的程序集。</param>
-    /// <param name="providesApi">清单里的 provides.api。</param>
     /// <param name="pluginId">插件 id，用于日志；空串时前缀退化成 [plugin]。</param>
     /// <returns>入口结论；失败带错误码与中文说明。</returns>
-    internal static PluginEntryResult Discover(Assembly assembly, int providesApi, string pluginId)
+    internal static PluginEntryResult Discover(Assembly assembly, string pluginId)
     {
         ArgumentNullException.ThrowIfNull(assembly);
         ArgumentNullException.ThrowIfNull(pluginId);
 
         Type[] types = ReadTypes(assembly);
         var entries = new List<Type>(2);
-        var serviceTypes = new List<(Type Type, int Api)>(2);
         for (int i = 0; i < types.Length; i++)
         {
             Type type = types[i];
             if (type.IsClass && !type.IsAbstract && typeof(IZxmPlugin).IsAssignableFrom(type))
             {
                 entries.Add(type);
-            }
-
-            if (type.GetCustomAttribute<ZxmServiceAttribute>() is ZxmServiceAttribute service)
-            {
-                serviceTypes.Add((type, service.Api));
             }
         }
 
@@ -879,17 +861,6 @@ internal static class PluginEntryDiscovery
         }
 
         Type entry = entries[0];
-
-        // 清单与源码声明必须先对齐，否则后面所有跨插件调用都建在错的 api 上
-        for (int i = 0; i < serviceTypes.Count; i++)
-        {
-            (Type type, int api) = serviceTypes[i];
-            if (api != providesApi)
-            {
-                return PluginEntryResult.Fail(pluginId, PluginErrors.ApiDrift,
-                    $"api 声明漂移：{type.FullName} 的 [ZxmService] 写着 api {api}，清单 provides.api 为 {providesApi}");
-            }
-        }
 
         if (!entry.IsPublic || entry.GetConstructor(Type.EmptyTypes) is null)
         {
@@ -911,7 +882,7 @@ internal static class PluginEntryDiscovery
     }
 
     /// <summary>取全部类型；缺依赖时尽力取已载入的部分，不把整包判死在这里。</summary>
-    private static Type[] ReadTypes(Assembly assembly)
+    internal static Type[] ReadTypes(Assembly assembly)
     {
         try
         {

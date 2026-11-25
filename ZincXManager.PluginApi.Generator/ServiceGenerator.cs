@@ -1,5 +1,5 @@
 using System; // 提供 StringComparison、Array
-using System.Collections.Generic; // 提供 List、KeyValuePair
+using System.Collections.Generic; // 提供 List
 using System.Linq; // 提供 OfType
 using System.Text; // 提供 StringBuilder
 using Microsoft.CodeAnalysis; // 提供 IIncrementalGenerator、INamedTypeSymbol、Diagnostic
@@ -104,14 +104,6 @@ public sealed class ServiceGenerator : IIncrementalGenerator
         string pluginId = attribute.ConstructorArguments.Length > 0
             ? attribute.ConstructorArguments[0].Value as string ?? string.Empty
             : string.Empty;
-        int api = 0;
-        foreach (KeyValuePair<string, TypedConstant> named in attribute.NamedArguments)
-        {
-            if (named.Key == "Api" && named.Value.Value is int declared)
-            {
-                api = declared;
-            }
-        }
 
         INamedTypeSymbol? contract = classSymbol.AllInterfaces.FirstOrDefault(i => !IsFrameworkInterface(i));
         if (contract is null)
@@ -178,7 +170,6 @@ public sealed class ServiceGenerator : IIncrementalGenerator
         body.AppendLine("    }");
         body.AppendLine();
         body.Append("    public string PluginId => \"").Append(Escape(pluginId)).AppendLine("\";");
-        body.Append("    public int ApiVersion => ").Append(api).AppendLine(";");
         body.AppendLine();
         body.AppendLine("    /// <summary>按方法名分发；参数是 JSON 数组，返回值是 JSON 文本。</summary>");
         body.AppendLine("    public string Invoke(string method, string argsJson)");

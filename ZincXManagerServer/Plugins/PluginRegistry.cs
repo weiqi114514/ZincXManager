@@ -154,7 +154,7 @@ internal static class PluginRegistry
                 Logger.Log(LogLevel.Warning, $"[plugin] {manifest.Id}：{warning}");
             }
 
-            ReadDecl(manifest, gate);
+            RecordContracts(manifest, gate);
         }
 
         DependencyGraphResult graph = DependencyGraph.Build(manifests);
@@ -260,45 +260,23 @@ internal static class PluginRegistry
         return packages;
     }
 
-    /// <summary>读并校验一个包的 decl；不通过就落成被拒状态。</summary>
-    private static void ReadDecl(PluginManifest manifest, PluginGateResult gate)
+    /// <summary>
+    /// 记下门 4 已经算好的契约面：导出命名空间与注入文本都从 <see cref="PluginGateResult"/> 取。
+    /// </summary>
+    /// <param name="manifest">已过门禁的清单。</param>
+    /// <param name="gate">门禁结果，契约面在门 4 里已扫过一遍。</param>
+    /// <remarks>这里不再自己扫包：同一件事扫两遍必然出现两套口径，门 4 的结果就是唯一口径。</remarks>
+    private static void RecordContracts(PluginManifest manifest, PluginGateResult gate)
     {
-        if (manifest.ProvidesDecl.Count == 0)
+        if (gate.ContractTexts.Count == 0)
         {
-            return;
-        }
-
-        PluginSource? source = gate.Source;
-        if (source is null)
-        {
-            MarkRejected(manifest.Id, PluginErrors.PackageBroken, "门禁结果里没有包内容，读不到 decl");
-            return;
-        }
-
-        List<DeclFile> files = new();
-        foreach (string relativePath in manifest.ProvidesDecl)
-        {
-            string? text = source.ReadText(relativePath);
-            if (text is null)
-            {
-                MarkRejected(manifest.Id, PluginErrors.DeclInvalid, $"decl 文件读不到：{relativePath}");
-                return;
-            }
-
-            files.Add(new DeclFile(relativePath, text));
-        }
-
-        DeclCheckResult check = DeclContract.Check(files);
-        if (!check.Passed)
-        {
-            MarkRejected(manifest.Id, check.ErrorCode, check.Detail);
             return;
         }
 
         lock (_gate)
         {
-            _declTexts[manifest.Id] = new List<string>(check.Texts);
-            _declNamespaces[manifest.Id] = new List<string>(check.Namespaces);
+            _declTexts[manifest.Id] = new List<string>(gate.ContractTexts);
+            _declNamespaces[manifest.Id] = new List<string>(gate.ExportNamespaces);
         }
     }
 
@@ -321,6 +299,7 @@ internal static class PluginRegistry
             AddState(new PluginState(id, PluginStateKind.WaitingDeps)
             {
                 UpstreamId = injection.BlockedPluginId,
+                Reason = WaitingReason.UpstreamClosed,
                 Detail = injection.StatusText,
             });
             Logger.Log(LogLevel.Warning, $"[plugin] {id}：{injection.StatusText}");
@@ -347,7 +326,14 @@ internal static class PluginRegistry
             return;
         }
 
-        PluginHost host = CreateHost(manifest, compiled.AssemblyBytes);
+        // 载入与契约校验；任一步不通过都在方法内卸掉装配上下文，这里只落状态，不往 _hosts 里放半成品
+        PluginHost? host = CreateHost(manifest, compiled.AssemblyBytes, out string rejectCode, out string rejectDetail);
+        if (host is null)
+        {
+            MarkRejected(id, rejectCode, rejectDetail);
+            return;
+        }
+
         if (!host.TryEnter(out string errorCode, out string detail))
         {
             host.State.ErrorCode = errorCode;
@@ -372,27 +358,213 @@ internal static class PluginRegistry
             _states.Add(host.State);
         }
 
-        Logger.Log(LogLevel.Info, $"[plugin] {id} 已进入（api {manifest.ProvidesApi}，{compiled.ElapsedMilliseconds} ms）");
+        Logger.Log(LogLevel.Info, $"[plugin] {id} 已进入（{compiled.ElapsedMilliseconds} ms）");
     }
 
-    /// <summary>载入程序集并构造宿主；程序集引用留在独立栈帧里，避免回落到调用方。</summary>
+    /// <summary>载入程序集、校验契约标记并构造宿主；失败时卸掉装配上下文，不留半成品。</summary>
+    /// <param name="manifest">已过门禁的清单。</param>
+    /// <param name="assemblyBytes">编译产物字节。</param>
+    /// <param name="errorCode">失败时的错误码。</param>
+    /// <param name="detail">失败时的中文原因。</param>
+    /// <returns>可进入的宿主；失败返回 null。</returns>
+    /// <remarks>程序集引用留在独立栈帧里，避免回落到调用方；失败路径一律先 Unload 再返回。</remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static PluginHost CreateHost(PluginManifest manifest, byte[] assemblyBytes)
+    private static PluginHost? CreateHost(PluginManifest manifest, byte[] assemblyBytes, out string errorCode, out string detail)
     {
         var loadContext = new PluginLoadContext(manifest.Id);
-        Assembly assembly = loadContext.LoadFromBytes(assemblyBytes);
-        PluginEntryResult entry = PluginEntryDiscovery.Discover(assembly, manifest.ProvidesApi, manifest.Id);
-        if (!entry.Success || entry.EntryType is null)
+        try
         {
-            throw new InvalidOperationException($"入口不可用：{entry.ErrorCode} {entry.Detail}");
+            Assembly assembly = loadContext.LoadFromBytes(assemblyBytes);
+            PluginEntryResult entry = PluginEntryDiscovery.Discover(assembly, manifest.Id);
+            if (!entry.Success || entry.EntryType is null)
+            {
+                errorCode = entry.ErrorCode ?? PluginErrors.EntryMissing;
+                detail = entry.Detail ?? "入口不可用";
+                loadContext.Unload();
+                return null;
+            }
+
+            // E145 双向校验：契约标记与实现必须互相对应，校验不过就在实例化之前收住
+            if (VerifyServiceMarkers(assembly, manifest.Id) is string mismatch)
+            {
+                errorCode = PluginErrors.ProxyMismatch;
+                detail = mismatch;
+                loadContext.Unload();
+                return null;
+            }
+
+            if (Activator.CreateInstance(entry.EntryType) is not IZxmPlugin instance)
+            {
+                errorCode = PluginErrors.EntryNotConstructible;
+                detail = $"入口实例不是 IZxmPlugin：{entry.EntryType.FullName}";
+                loadContext.Unload();
+                return null;
+            }
+
+            errorCode = string.Empty;
+            detail = string.Empty;
+            return new PluginHost(manifest, loadContext, instance, _dependencies);
+        }
+        catch (Exception ex)
+        {
+            // 载入期异常（缺依赖程序集、构造抛错…）同样要收住，否则一个坏包能把整轮启动带崩
+            errorCode = PluginErrors.EnterFailed;
+            detail = $"{ex.GetType().Name}：{ex.Message}";
+            loadContext.Unload();
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// E145 双向校验：<c>[ZxmService(id)]</c> 的类必须实现本包导出的契约接口，实现导出接口的类必须打标记。
+    /// </summary>
+    /// <param name="assembly">插件的编译产物。</param>
+    /// <param name="pluginId">插件 id，也是导出命名空间的第一段。</param>
+    /// <returns>null 表示通过；否则是中文原因。</returns>
+    /// <remarks>
+    /// 只在生产者侧判：导出接口定义在自己的程序集里，身份比较不跨装配上下文。
+    /// 标记按属性全名比对而不是反射实例，避免插件程序集解析到另一份契约程序集时判假。
+    /// </remarks>
+    private static string? VerifyServiceMarkers(Assembly assembly, string pluginId)
+    {
+        Type[] types;
+        try
+        {
+            types = assembly.GetTypes();
+        }
+        catch (ReflectionTypeLoadException ex)
+        {
+            types = ex.Types.Where(t => t is not null).Select(t => t!).ToArray();
         }
 
-        if (Activator.CreateInstance(entry.EntryType) is not IZxmPlugin instance)
+        IReadOnlyList<string> exportedNamespaces = ExportedNamespaces(assembly);
+        var exported = new List<Type>(); // 本包导出的契约接口
+        foreach (Type type in types)
         {
-            throw new InvalidOperationException("入口实例不是 IZxmPlugin");
+            if (!type.IsInterface || !type.IsPublic)
+            {
+                continue;
+            }
+
+            string space = type.Namespace ?? string.Empty;
+            foreach (string candidate in exportedNamespaces)
+            {
+                if (string.Equals(candidate, space, StringComparison.Ordinal))
+                {
+                    exported.Add(type);
+                    break;
+                }
+            }
         }
 
-        return new PluginHost(manifest, loadContext, instance, _dependencies);
+        var marked = new List<Type>(); // 打了 [ZxmService(本包 id)] 的类
+        foreach (Type type in types)
+        {
+            if (!type.IsClass || type.IsAbstract)
+            {
+                continue;
+            }
+
+            if (HasServiceMarker(type, pluginId))
+            {
+                marked.Add(type);
+            }
+        }
+
+        foreach (Type type in marked)
+        {
+            bool implementsContract = false; // 该实现类是否落在导出契约上
+            foreach (Type contract in exported)
+            {
+                if (contract.IsAssignableFrom(type))
+                {
+                    implementsContract = true;
+                    break;
+                }
+            }
+
+            if (!implementsContract)
+            {
+                return $"{type.FullName} 打了 [ZxmService(\"{pluginId}\")] 却没有实现任何导出接口";
+            }
+        }
+
+        foreach (Type type in types)
+        {
+            if (!type.IsClass || type.IsAbstract)
+            {
+                continue;
+            }
+
+            Type? contract = null; // 该实现类命中的导出契约
+            foreach (Type candidate in exported)
+            {
+                if (candidate.IsAssignableFrom(type))
+                {
+                    contract = candidate;
+                    break;
+                }
+            }
+
+            if (contract is null || marked.Contains(type))
+            {
+                continue;
+            }
+
+            return $"实现了 {contract.FullName} 却没有 [ZxmService(\"{pluginId}\")]";
+        }
+
+        return null;
+    }
+
+    /// <summary>取程序集上的 <c>[assembly: Export("命名空间")]</c> 名单。</summary>
+    /// <param name="assembly">插件产物。</param>
+    /// <returns>导出命名空间；没有标记时为空表。</returns>
+    private static IReadOnlyList<string> ExportedNamespaces(Assembly assembly)
+    {
+        var namespaces = new List<string>();
+        foreach (CustomAttributeData attribute in assembly.GetCustomAttributesData())
+        {
+            if (!string.Equals(attribute.AttributeType.FullName, typeof(ExportAttribute).FullName, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (attribute.ConstructorArguments.Count == 1 &&
+                attribute.ConstructorArguments[0].Value is string name &&
+                name.Length > 0 &&
+                !namespaces.Contains(name, StringComparer.Ordinal))
+            {
+                namespaces.Add(name);
+            }
+        }
+
+        return namespaces;
+    }
+
+    /// <summary>类型是否打了指向本包的 <c>[ZxmService]</c>。</summary>
+    /// <param name="type">待判类型。</param>
+    /// <param name="pluginId">插件 id。</param>
+    /// <returns>命中为 true。</returns>
+    private static bool HasServiceMarker(Type type, string pluginId)
+    {
+        foreach (CustomAttributeData attribute in type.GetCustomAttributesData())
+        {
+            if (!string.Equals(attribute.AttributeType.FullName, typeof(ZxmServiceAttribute).FullName, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            // 指向别家 id 的标记是消费者侧的写法，不参与生产者校验
+            if (attribute.ConstructorArguments.Count == 1 &&
+                attribute.ConstructorArguments[0].Value is string owner &&
+                string.Equals(owner, pluginId, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>按当前运行状态构造前置 decl 提供者。</summary>
@@ -472,12 +644,13 @@ internal static class PluginRegistry
         Logger.Log(LogLevel.Info, string.Join('\n', lines), LogLayout.NewLine);
     }
 
-    /// <summary>插件对外 api 版本，形如 api1；未过门禁的显示 -。</summary>
+    /// <summary>插件自身版本号，形如 0.2.1；未过门禁的显示 -。</summary>
+    /// <remarks>F 版没有 api 世代号，插件的 version 就是唯一版本概念。</remarks>
     private static string VersionOf(string id)
     {
         lock (_gate)
         {
-            return _manifests.TryGetValue(id, out PluginManifest? manifest) ? $"api{manifest.ProvidesApi}" : "-";
+            return _manifests.TryGetValue(id, out PluginManifest? manifest) ? manifest.Version : "-";
         }
     }
 

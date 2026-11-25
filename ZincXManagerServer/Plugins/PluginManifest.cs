@@ -1,6 +1,7 @@
 using System; // 提供 StringComparison、Array.Empty
-using System.Collections.Generic; // 提供 List、IReadOnlyList
+using System.Collections.Generic; // 提供 List、IReadOnlyList、HashSet
 using System.Text.Json; // 提供 JsonDocument、JsonElement、JsonException
+using System.Text.RegularExpressions; // 提供 Regex、RegexOptions
 
 namespace ZincXManagerServer.Plugins;
 
@@ -10,14 +11,14 @@ internal sealed class PluginRequirement
     /// <summary>被依赖插件 id。</summary>
     internal string Id { get; }
 
-    /// <summary>对前置契约版本的要求，缺省 <c>&gt;=0.0.0</c>。</summary>
-    internal string Api { get; }
+    /// <summary>对前置插件自身版本的要求，必填；语法见 <see cref="VersionRange"/>。</summary>
+    internal string Version { get; }
 
     /// <summary>构造依赖声明。</summary>
-    internal PluginRequirement(string id, string api)
+    internal PluginRequirement(string id, string version)
     {
         Id = id;
-        Api = api;
+        Version = version;
     }
 }
 
@@ -39,14 +40,19 @@ internal sealed class PluginFileEntry
 }
 
 /// <summary>
-/// 插件清单：字段集冻结，未知字段一律拒收（见 CONTRACT 第六节）。
+/// 插件清单：9 个字段冻结，未知字段一律拒收（见 CONTRACT 第六节）。
 /// </summary>
 internal sealed class PluginManifest
 {
     private static readonly HashSet<string> TopFields = new(StringComparer.Ordinal)
     {
-        "name", "id", "description", "zxm", "loader", "provides", "requires", "files"
+        "name", "id", "version", "description", "zxm", "loader", "hotReload", "requires", "files"
     };
+
+    private static readonly HashSet<string> RequiresFields = new(StringComparer.Ordinal) { "id", "version" };
+    private static readonly HashSet<string> FileFields = new(StringComparer.Ordinal) { "path", "desc" };
+
+    private static readonly Regex VersionPattern = new(@"^\d+\.\d+\.\d+$", RegexOptions.CultureInvariant); // 三段整数，不含前后缀
 
     /// <summary>显示名最大长度。</summary>
     private const int MaxNameLength = 40;
@@ -54,15 +60,14 @@ internal sealed class PluginManifest
     /// <summary>说明最大长度。</summary>
     private const int MaxDescriptionLength = 500;
 
-    private static readonly HashSet<string> ProvidesFields = new(StringComparer.Ordinal) { "api", "decl" };
-    private static readonly HashSet<string> RequiresFields = new(StringComparer.Ordinal) { "id", "api" };
-    private static readonly HashSet<string> FileFields = new(StringComparer.Ordinal) { "path", "desc" };
-
     /// <summary>显示名，1–40 字。</summary>
     internal string Name { get; private init; } = string.Empty;
 
     /// <summary>插件 id，<c>^[a-z][a-z0-9_]{1,31}$</c>。</summary>
     internal string Id { get; private init; } = string.Empty;
+
+    /// <summary>插件自身版本号，三段整数；这是唯一版本概念，没有 api 世代号。</summary>
+    internal string Version { get; private init; } = string.Empty;
 
     /// <summary>说明，≤500 字。</summary>
     internal string Description { get; private init; } = string.Empty;
@@ -73,11 +78,8 @@ internal sealed class PluginManifest
     /// <summary>支持的加载器版本，至少一个。</summary>
     internal IReadOnlyList<int> Loaders { get; private init; } = Array.Empty<int>();
 
-    /// <summary>对外暴露的契约版本；0 表示不对外暴露。</summary>
-    internal int ProvidesApi { get; private init; }
-
-    /// <summary>声明契约文件，≤3 个。</summary>
-    internal IReadOnlyList<string> ProvidesDecl { get; private init; } = Array.Empty<string>();
+    /// <summary>是否允许热重载；缺省 false，false 时禁止 reload 与 enable（禁止加法）。</summary>
+    internal bool HotReload { get; private init; }
 
     /// <summary>依赖声明。</summary>
     internal IReadOnlyList<PluginRequirement> Requires { get; private init; } = Array.Empty<PluginRequirement>();
@@ -158,6 +160,7 @@ internal sealed class PluginManifest
 
             if (!TryReadString(root, "name", out string name, out detail)
                 || !TryReadString(root, "id", out string id, out detail)
+                || !TryReadString(root, "version", out string version, out detail)
                 || !TryReadString(root, "description", out string description, out detail)
                 || !TryReadString(root, "zxm", out string zxm, out detail))
             {
@@ -173,6 +176,12 @@ internal sealed class PluginManifest
             if (description.Length > MaxDescriptionLength)
             {
                 detail = $"description 长度不能超过 {MaxDescriptionLength} 字（当前 {description.Length} 字）";
+                return null;
+            }
+
+            if (!VersionPattern.IsMatch(version))
+            {
+                detail = $"version 必须是三段整数：0.3.1（当前 {version}）";
                 return null;
             }
 
@@ -193,6 +202,18 @@ internal sealed class PluginManifest
                 }
 
                 loaders.Add(loader);
+            }
+
+            bool hotReload = false; // 缺省不许热重载：多一个能改的开关就多一个能改坏的现场
+            if (root.TryGetProperty("hotReload", out JsonElement hotReloadElement))
+            {
+                if (hotReloadElement.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                {
+                    detail = "hotReload 必须是 true 或 false";
+                    return null;
+                }
+
+                hotReload = hotReloadElement.GetBoolean();
             }
 
             if (!root.TryGetProperty("files", out JsonElement filesElement)
@@ -240,53 +261,11 @@ internal sealed class PluginManifest
                 files.Add(new PluginFileEntry(path, description2));
             }
 
-            int providesApi = 0;
-            List<string> decl = new();
-            if (root.TryGetProperty("provides", out JsonElement providesElement))
+            // 空 files 能过门禁却编译出空程序集，最后 E141 报「0 个」把服主引到错方向，在清单这一层就拦
+            if (files.Count == 0)
             {
-                if (providesElement.ValueKind != JsonValueKind.Object)
-                {
-                    detail = "provides 必须是对象";
-                    return null;
-                }
-
-                foreach (JsonProperty property in providesElement.EnumerateObject())
-                {
-                    if (!ProvidesFields.Contains(property.Name))
-                    {
-                        detail = $"provides 里不认识的字段：{property.Name}";
-                        return null;
-                    }
-                }
-
-                if (providesElement.TryGetProperty("api", out JsonElement apiElement))
-                {
-                    if (apiElement.ValueKind != JsonValueKind.Number || !apiElement.TryGetInt32(out providesApi))
-                    {
-                        detail = "provides.api 必须是整数";
-                        return null;
-                    }
-                }
-
-                if (providesElement.TryGetProperty("decl", out JsonElement declElement))
-                {
-                    if (declElement.ValueKind != JsonValueKind.Array)
-                    {
-                        detail = "provides.decl 必须是数组";
-                        return null;
-                    }
-
-                    foreach (JsonElement item in declElement.EnumerateArray())
-                    {
-                        if (item.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(item.GetString()))
-                        {
-                            detail = "provides.decl 的元素必须是非空字符串";
-                            return null;
-                        }
-
-                        decl.Add(item.GetString()!);
-                    }
-                }
+                detail = "files 至少要 1 项";
+                return null;
             }
 
             List<PluginRequirement> requires = new();
@@ -320,31 +299,27 @@ internal sealed class PluginManifest
                         return null;
                     }
 
-                    string apiRange = ">=0.0.0";
-                    if (item.TryGetProperty("api", out JsonElement rangeElement))
+                    // 不填范围就不给默认值：默认值会让「没写」看起来像「写了」，依赖判定失去依据
+                    if (!TryReadString(item, "version", out string requirementVersion, out detail))
                     {
-                        if (rangeElement.ValueKind != JsonValueKind.String)
-                        {
-                            detail = "requires[].api 必须是字符串";
-                            return null;
-                        }
-
-                        apiRange = rangeElement.GetString() ?? ">=0.0.0";
+                        detail = "requires 缺少必填字段：version";
+                        return null;
                     }
 
-                    requires.Add(new PluginRequirement(dependencyId, apiRange));
+                    requires.Add(new PluginRequirement(dependencyId, requirementVersion));
                 }
             }
 
+            errorCode = string.Empty; // 成功路径必须清空，否则调用方拿到的仍是入口处的 E102
             return new PluginManifest
             {
                 Name = name,
                 Id = id,
+                Version = version,
                 Description = description,
                 Zxm = zxm,
                 Loaders = loaders,
-                ProvidesApi = providesApi,
-                ProvidesDecl = decl,
+                HotReload = hotReload,
                 Requires = requires,
                 Files = files
             };

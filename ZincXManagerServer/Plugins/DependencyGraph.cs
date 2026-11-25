@@ -5,6 +5,9 @@ using System.Text; // 提供 StringBuilder
 
 namespace ZincXManagerServer.Plugins;
 
+// 本文件只回答「谁排前面、谁不能加载」，判定结果只存内存，不得落盘。
+// 依赖缺失的临时禁用靠每次启动重算恢复：缺就还是禁，补齐就是开的，所以这里一条记录都不许写文件。
+
 /// <summary>图阶段的一条拒收记录：被拒的插件、错误码、给服主看的原因。</summary>
 internal sealed class GraphReject
 {
@@ -130,30 +133,30 @@ internal static class DependencyGraph
         return false;
     }
 
-    /// <summary>第 3、4 步：前置缺失（E111）或版本范围不含（E112），只报第一个坏掉的前置。</summary>
+    /// <summary>
+    /// 第 3、4 步：前置缺失（E111）或版本范围不含（E112），只报第一个坏掉的前置。
+    /// 比较的是前置清单里的 version 字段 —— 插件自身版本是唯一版本概念，没有 api 世代号。
+    /// </summary>
     private static bool RejectBrokenRequirement(PluginManifest manifest, Dictionary<string, PluginManifest> byId, List<GraphReject> rejects)
     {
         foreach (PluginRequirement requirement in manifest.Requires)
         {
             if (!byId.TryGetValue(requirement.Id, out PluginManifest? provider))
             {
-                rejects.Add(new GraphReject(manifest.Id, PluginErrors.DependencyMissing, $"缺失 {requirement.Id}：requires 里点名的前置不在本次发现结果里"));
+                // 文案只留判定载荷，状态层拼上「临时禁用：」前缀即可
+                rejects.Add(new GraphReject(manifest.Id, PluginErrors.DependencyMissing, $"缺前置 {requirement.Id}"));
                 return true;
             }
 
-            if (!VersionRange.InRange(ApiVersion(provider), requirement.Api))
+            if (!VersionRange.InRange(provider.Version, requirement.Version))
             {
-                // 比较用归一的 1.0.0,文案按作者写的整数 api 显示,免得他以为自己填错字段
-                rejects.Add(new GraphReject(manifest.Id, PluginErrors.DependencyRange, $"需要 {requirement.Api}，实际 {provider.ProvidesApi}"));
+                rejects.Add(new GraphReject(manifest.Id, PluginErrors.DependencyRange, $"前置 {provider.Id} 版本 {provider.Version}，要求 {requirement.Version}"));
                 return true;
             }
         }
 
         return false;
     }
-
-    /// <summary>provides.api 折算成三段版本串，供范围比较。</summary>
-    private static string ApiVersion(PluginManifest manifest) => string.Format(CultureInfo.InvariantCulture, "{0}.0.0", manifest.ProvidesApi);
 
     /// <summary>Kahn 分层：同层按 id 字典序（Ordinal）追加，层与层串行推进。</summary>
     private static void Topological(List<string> order, List<string> pending, Dictionary<string, PluginManifest> byId)

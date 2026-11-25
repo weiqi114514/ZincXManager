@@ -28,6 +28,28 @@ internal enum PluginStateKind
     Residue
 }
 
+/// <summary>等待依赖的成因；决定 <see cref="PluginState.Describe"/> 用哪一条冻结文案。</summary>
+internal enum WaitingReason
+{
+    /// <summary>未指明成因：按「上游已关闭」输出，兼容只填 UpstreamId 的老产出点。</summary>
+    Unspecified,
+
+    /// <summary>前置根本没装。</summary>
+    MissingUpstream,
+
+    /// <summary>前置被物理关闭。</summary>
+    UpstreamClosed,
+
+    /// <summary>前置版本落在 requires 范围之外。</summary>
+    VersionMismatch,
+
+    /// <summary>前置自己编译失败。</summary>
+    UpstreamCompileFailed,
+
+    /// <summary>前置因缺依赖被临时禁用，本包跟着等。</summary>
+    UpstreamTemporarilyDisabled
+}
+
 /// <summary>单个插件的状态与对外文案。</summary>
 internal sealed class PluginState
 {
@@ -46,6 +68,15 @@ internal sealed class PluginState
     /// <summary>等待依赖时指向的上游 id。</summary>
     internal string? UpstreamId { get; set; }
 
+    /// <summary>等待依赖的成因；决定文案走哪一条。</summary>
+    internal WaitingReason Reason { get; set; }
+
+    /// <summary>版本不符时前置的实际版本号。</summary>
+    internal string? UpstreamVersion { get; set; }
+
+    /// <summary>版本不符时 requires 里写的版本范围。</summary>
+    internal string? RequiredVersion { get; set; }
+
     /// <summary>构造状态。</summary>
     internal PluginState(string id, PluginStateKind kind)
     {
@@ -63,9 +94,28 @@ internal sealed class PluginState
             PluginStateKind.Compiling => "待编译",
             PluginStateKind.Stopped => "已关闭（物理）",
             PluginStateKind.Rejected => $"未通过检查：{ErrorCode ?? PluginErrors.ManifestInvalid}",
-            PluginStateKind.WaitingDeps => $"等待依赖：上游已关闭 {UpstreamId}",
+            PluginStateKind.WaitingDeps => DescribeWaitingDeps(),
             PluginStateKind.Residue => "卸载残留（内存未释放，重启后彻底卸载）",
             _ => "待编译"
+        };
+    }
+
+    /// <summary>
+    /// 等待依赖的五条文案：逐字照 01-方案 §13，运维文档与用例按这些字面值断言。
+    /// </summary>
+    /// <returns>一行中文。</returns>
+    private string DescribeWaitingDeps()
+    {
+        return Reason switch
+        {
+            WaitingReason.MissingUpstream => $"临时禁用：缺前置 {UpstreamId}",
+            WaitingReason.UpstreamClosed => $"临时禁用：上游已关闭 {UpstreamId}",
+            WaitingReason.VersionMismatch => $"临时禁用：前置 {UpstreamId} 版本 {UpstreamVersion}，要求 {RequiredVersion}",
+            WaitingReason.UpstreamCompileFailed => $"临时禁用：上游编译失败 {UpstreamId}（E130）",
+            WaitingReason.UpstreamTemporarilyDisabled => $"临时禁用：上游临时禁用 {UpstreamId}",
+
+            // 只管了 UpstreamId 的产出点（含 DeclContract.Blocked）走这条：它判的就是前置物理关闭
+            _ => $"临时禁用：上游已关闭 {UpstreamId}"
         };
     }
 }
