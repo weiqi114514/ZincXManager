@@ -43,6 +43,7 @@ public static class PluginCompilerSuite
         Guard(r, "清单声明的文件不在包内", () => RunMissingDeclaredFileCase(r, root));
         Guard(r, "清单必须在包的根目录", () => RunRootManifestCase(r, root));
         Guard(r, "注入面收敛 FilterForExport", () => RunFilterForExportCase(r));
+        Guard(r, "消费者 using 校验", () => RunConsumerUsingCase(r, root));
         Guard(r, "失败日志文案 LogFailure", () => RunLogFailureCase(r));
         Guard(r, "生成器错误折成 E130", () => RunGeneratorErrorCase(r, root));
         Guard(r, "程序形态判为入口不可用", () => RunProgramShapeCase(r, root));
@@ -425,6 +426,50 @@ public static class PluginCompilerSuite
         r.Add("标记点名的命名空间不存在时返回 null（整棵树跳过）", noMatch is null, noMatch ?? "（非 null）");
     }
 
+    /// <summary>消费者 using 校验走真实编译链路：using 前置声明过但没导出的命名空间给 E160，using 导出面但 requires 没声明给 E161。</summary>
+    private static void RunConsumerUsingCase(SuiteResult r, string root)
+    {
+        // 前置只导出 qqbot；qqbot.impl 在 decl 里声明过，但不在导出面里
+        var provider = new DeclProvider("qqbot", new[] { QqbotDecl }, new[] { "qqbot" }, true)
+        {
+            Declared = new[] { "qqbot", "qqbot.impl" },
+        };
+
+        PluginCompileResult hidden = CompileWithProviders(root, "usehidden", "main.cs", UseHiddenNamespaceSource,
+            Upstream("qqbot"), provider);
+        // 生产文案是「没导出」（DeclContract.CheckConsumerUsings），断言对准它
+        r.Add("消费者 using 前置没导出的命名空间 → E160",
+            !hidden.Success && hidden.ErrorCode == PluginErrors.ContractShape
+            && (hidden.Detail ?? string.Empty).Contains("qqbot.impl", StringComparison.Ordinal)
+            && (hidden.Detail ?? string.Empty).Contains("没导出", StringComparison.Ordinal),
+            Describe(hidden, null));
+
+        PluginCompileResult undeclared = CompileWithProviders(root, "useundeclared", "main.cs", UseExportNamespaceSource,
+            null, provider);
+        r.Add("消费者 using 导出面但 requires 没声明 → E161",
+            !undeclared.Success && undeclared.ErrorCode == PluginErrors.UsingUndeclared
+            && (undeclared.Detail ?? string.Empty).Contains("requires 里没有 qqbot", StringComparison.Ordinal),
+            Describe(undeclared, null));
+    }
+
+    /// <summary>走真实管线编译，并把前置契约同时当作注入面传进去（与真机 injection.DeclTexts 一致）。</summary>
+    private static PluginCompileResult CompileWithProviders(
+        string root, string id, string fileName, string text, string? requires, DeclProvider? provider)
+    {
+        string zip = CreateZip(root, id, fileName, text);
+        PluginSource? source = PluginSource.OpenZip(zip, out string openCode, out string openDetail);
+        if (source is null) throw new InvalidOperationException($"{openCode} {openDetail}");
+
+        PluginManifest manifest = Manifest(id, requires, fileName);
+        IReadOnlyList<string> injectedDecls = provider?.Texts ?? Array.Empty<string>(); // 真机上这份文本由 injection.DeclTexts 提供
+        IReadOnlyList<DeclProvider>? providers = provider is null ? null : new[] { provider };
+        var compiler = new PluginCompiler(root);
+        PluginCompileResult compiled = null!;
+        _ = CaptureConsole(() =>
+            compiled = compiler.Compile(manifest, source, "plugin.json", injectedDecls, providers, CancellationToken.None));
+        return compiled;
+    }
+
     /// <summary>失败统一出口的日志文案：带 id 用 [plugin:id]，空 id 退化成 [plugin]。</summary>
     private static void RunLogFailureCase(SuiteResult r)
     {
@@ -574,12 +619,15 @@ public static class PluginCompilerSuite
         return $"{compile.ErrorCode} {compile.Detail}";
     }
 
-    private static PluginManifest BuildManifest(string id, params string[] files)
+    private static PluginManifest BuildManifest(string id, params string[] files) => Manifest(id, null, files);
+
+    /// <summary>造一份清单，requires 由调用方给片段；null 表示 requires 为空表。</summary>
+    private static PluginManifest Manifest(string id, string? requires, params string[] files)
     {
         var builder = new StringBuilder();
         builder.Append("{\"name\":\"").Append(id).Append("\",\"id\":\"").Append(id)
             .Append("\",\"version\":\"1.0.0\",\"description\":\"编译测试\",\"zxm\":\">=0.5.0\",\"loader\":[1],")
-            .Append("\"requires\":[],\"files\":[");
+            .Append("\"requires\":[").Append(requires ?? string.Empty).Append("],\"files\":[");
         for (int i = 0; i < files.Length; i++)
         {
             if (i > 0) builder.Append(',');
@@ -593,6 +641,9 @@ public static class PluginCompilerSuite
         manifest.PackagePath = "plugin.json";
         return manifest;
     }
+
+    /// <summary>造一条 requires 片段。</summary>
+    private static string Upstream(string id) => "{\"id\":\"" + id + "\",\"version\":\">=1.0.0\"}";
 
     private static string CreateZip(string root, string id, string fileName, string text) =>
         CreateZip2(root, id, (fileName, text));
@@ -858,6 +909,41 @@ public static class PluginCompilerSuite
         public IPluginService? Enter(IPluginContext ctx) => null;
         public void Exit() { }
     }
+    """;
+
+    /// <summary>消费者 using 用例：前置只在 qqbot 下导出，qqbot.impl 是没导出的实现命名空间。</summary>
+    private const string QqbotDecl = """
+    [assembly: ZincXManager.PluginApi.Export("qqbot")]
+
+    namespace qqbot
+    {
+        public interface IBot
+        {
+            string Name();
+        }
+    }
+
+    namespace qqbot.impl
+    {
+        public sealed class BotImpl
+        {
+            public string Name() => "ed";
+        }
+    }
+    """;
+
+    /// <summary>消费者 using 用例：写的是前置声明过但没导出的命名空间。</summary>
+    private const string UseHiddenNamespaceSource = """
+    using qqbot.impl;
+
+    namespace usehidden { }
+    """;
+
+    /// <summary>消费者 using 用例：写的是前置导出面里的命名空间。</summary>
+    private const string UseExportNamespaceSource = """
+    using qqbot;
+
+    namespace useundeclared { }
     """;
 
     /// <summary>没有前置的查询口。</summary>

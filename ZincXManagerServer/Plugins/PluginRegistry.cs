@@ -45,6 +45,7 @@ internal static class PluginRegistry
     private static readonly Dictionary<string, PluginSource> _sources = new(StringComparer.Ordinal); // id → 包内容
     private static readonly Dictionary<string, PluginGateResult> _gates = new(StringComparer.Ordinal); // id → 门禁结果
     private static readonly Dictionary<string, List<string>> _declTexts = new(StringComparer.Ordinal); // id → decl 源文本
+    private static readonly Dictionary<string, List<string>> _declared = new(StringComparer.Ordinal); // id → 包里出现过的全部命名空间（含未导出），供 E160 文案
     private static readonly Dictionary<string, List<string>> _declNamespaces = new(StringComparer.Ordinal); // id → decl 命名空间
     private static readonly DependencySource _dependencies = new(); // 给宿主用的前置查询口
     private static readonly HashSet<string> _closedInMemory = new(StringComparer.Ordinal); // 目录形态关闭的 id：不能改名，只记内存态
@@ -163,6 +164,18 @@ internal static class PluginRegistry
             PluginGateResult gate = PluginGate.Check(package, reserved);
             if (!gate.Passed)
             {
+                // 同 id 的 zip 与目录共存：目录优先，zip 让位并留一条 Warn。
+                // 目录与目录、zip 与 zip 撞车不适用这条规则——那是真的 id 占用，照常按 E103 拒收。
+                if (gate.Manifest is not null
+                    && string.Equals(gate.ErrorCode, PluginErrors.IdInvalid, StringComparison.Ordinal)
+                    && !Directory.Exists(package)
+                    && passed.TryGetValue(gate.Manifest.Id, out PluginGateResult? winner)
+                    && Directory.Exists(winner.Source?.Location))
+                {
+                    Logger.Log(LogLevel.Warning, $"[plugin] {gate.Manifest.Id}：已忽略同名 zip 包（改用目录）：{Path.GetFileName(package)}");
+                    continue;
+                }
+
                 string rejectedId = gate.Manifest?.Id ?? Path.GetFileNameWithoutExtension(package); // 报错用名字兜底
                 MarkRejected(rejectedId, gate.ErrorCode, gate.Detail);
                 continue;
@@ -184,6 +197,12 @@ internal static class PluginRegistry
         DependencyGraphResult graph = DependencyGraph.Build(manifests);
         foreach (GraphReject reject in graph.Rejects)
         {
+            if (reject.TemporarilyDisabled)
+            {
+                MarkWaitingDeps(reject);
+                continue;
+            }
+
             MarkRejected(reject.Id, reject.ErrorCode, reject.Reason);
         }
 
@@ -242,7 +261,7 @@ internal static class PluginRegistry
             _states.Clear();
             _manifests.Clear();
             _sources.Clear();
-            _gates.Clear();
+            _declared.Clear();
             _declTexts.Clear();
             _declNamespaces.Clear();
             _closedInMemory.Clear();
@@ -261,8 +280,8 @@ internal static class PluginRegistry
     {
         ArgumentNullException.ThrowIfNull(cmd);
 
-        cmd.Register(CommandName, DispatchPluginCommand, "列出插件与状态（disable / enable / mem）",
-            "plugins [disable <id> [-f] | enable <id> | mem]");
+        cmd.Register(CommandName, DispatchPluginCommand, "列出插件与状态（info / errors / mem / disable / enable）",
+            "plugins [info <id> | errors | mem | disable <id> [-f] | enable <id>]");
         cmd.Register(ReloadCommandName, DispatchReloadCommand, "重扫插件目录并全量重算；带 id 只重编重载一个",
             "reload [<id>]");
     }
@@ -286,6 +305,25 @@ internal static class PluginRegistry
             if (Matches(args[0], "mem"))
             {
                 PrintMemory();
+                return;
+            }
+
+            if (Matches(args[0], "info"))
+            {
+                string? infoId = FirstPositional(args, out _);
+                if (infoId is null)
+                {
+                    PrintUsage();
+                    return;
+                }
+
+                PrintInfo(infoId);
+                return;
+            }
+
+            if (Matches(args[0], "errors"))
+            {
+                PrintErrors();
                 return;
             }
 
@@ -455,7 +493,7 @@ internal static class PluginRegistry
         }
 
         PluginCompiler compiler = new(_root);
-        PluginCompileResult compiled = compiler.Compile(fresh, freshSource, gate.ManifestPath, injection.DeclTexts, default);
+        PluginCompileResult compiled = compiler.Compile(fresh, freshSource, gate.ManifestPath, injection.DeclTexts, BuildProviders(), default);
         if (!compiled.Success || compiled.AssemblyBytes is null)
         {
             string code = compiled.ErrorCode ?? PluginErrors.CompileError;
@@ -539,6 +577,149 @@ internal static class PluginRegistry
 
             lines.Add($"[plugin] {state.Id} 状态={state.Describe()} 宿主={(hosted ? "有" : "无")}"
                 + $" 装配上下文={(alive ? "存活" : "已回收")}");
+        }
+
+        Logger.Log(LogLevel.Info, string.Join('\n', lines), LogLayout.NewLine);
+    }
+
+    /// <summary><c>plugins info &lt;id&gt;</c>：只八项，不显示状态、包路径、入口类与 files 清单。</summary>
+    /// <param name="id">插件 id。</param>
+    /// <remarks>八项口径见 01-方案 §11.1；没有的项一律打「无」，空段落也保留，服主能确认「真的没有」。</remarks>
+    private static void PrintInfo(string id)
+    {
+        if (PluginSystemOff())
+        {
+            Logger.Log(LogLevel.Info, DisabledNotice);
+            return;
+        }
+
+        PluginManifest? manifest;
+        IReadOnlyList<string> libraries;
+        List<PluginManifest> everyone = new(); // 清单是唯一来源，不读运行期状态
+        lock (_gate)
+        {
+            manifest = _manifests.TryGetValue(id, out PluginManifest? known) ? known : null;
+            libraries = _sources.TryGetValue(id, out PluginSource? source) ? source.Libraries : Array.Empty<string>();
+            everyone.AddRange(_manifests.Values);
+        }
+
+        if (manifest is null)
+        {
+            Logger.Log(LogLevel.Warning, $"[plugin] 没有这个插件：{id}");
+            return;
+        }
+
+        List<string> lines = new()
+        {
+            $"{manifest.Name}（{manifest.Id}）",
+            string.Empty,
+            "简介       " + (string.IsNullOrEmpty(manifest.Description) ? "无" : manifest.Description),
+            "版本       " + manifest.Version,
+            "要求加载器 [" + string.Join(", ", manifest.Loaders) + "]",
+            "热重载     " + (manifest.HotReload ? "允许" : "不允许"),
+            string.Empty,
+            "依赖"
+        };
+
+        if (manifest.Requires.Count == 0)
+        {
+            lines.Add("  无");
+        }
+        else
+        {
+            foreach (PluginRequirement requirement in manifest.Requires)
+            {
+                lines.Add("  " + requirement.Id + "      " + requirement.Version);
+            }
+        }
+
+        lines.Add(string.Empty);
+        lines.Add("被依赖");
+        List<string> dependents = new();
+        foreach (PluginManifest other in everyone)
+        {
+            if (string.Equals(other.Id, manifest.Id, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            foreach (PluginRequirement requirement in other.Requires)
+            {
+                if (!string.Equals(requirement.Id, manifest.Id, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                dependents.Add("  " + other.Id + "      " + requirement.Version);
+                break;
+            }
+        }
+
+        if (dependents.Count == 0)
+        {
+            lines.Add("  无");
+        }
+        else
+        {
+            lines.AddRange(dependents);
+        }
+
+        lines.Add(string.Empty);
+        lines.Add("包含库");
+        if (libraries.Count == 0)
+        {
+            lines.Add("  无");
+        }
+        else
+        {
+            foreach (string library in libraries)
+            {
+                lines.Add("  " + library);
+            }
+        }
+
+        Logger.Log(LogLevel.Info, string.Join('\n', lines), LogLayout.NewLine);
+    }
+
+    /// <summary><c>plugins errors</c>：最近失败的四件套，码 + 中文名 + 位置 + 源码行 + 脱字符。</summary>
+    /// <remarks>位置与源码行由编译期诊断直接带在 Detail 里，这里只做缩进，不重新拼。</remarks>
+    private static void PrintErrors()
+    {
+        if (PluginSystemOff())
+        {
+            Logger.Log(LogLevel.Info, DisabledNotice);
+            return;
+        }
+
+        List<string> lines = new(); // 只收有错误码且有位置的三类终态
+        foreach (PluginState state in States)
+        {
+            if (state.ErrorCode is null)
+            {
+                continue;
+            }
+
+            if (state.Kind is not (PluginStateKind.Rejected or PluginStateKind.CompileFailed or PluginStateKind.Residue))
+            {
+                continue;
+            }
+
+            lines.Add($"[{state.Id}] {state.ErrorCode} {PluginErrors.Describe(state.ErrorCode)}");
+            if (string.IsNullOrEmpty(state.Detail))
+            {
+                continue;
+            }
+
+            foreach (string detailLine in state.Detail.Split('\n'))
+            {
+                lines.Add("  " + detailLine.TrimEnd('\r'));
+            }
+        }
+
+        if (lines.Count == 0)
+        {
+            Logger.Log(LogLevel.Info, "[plugin] 没有失败记录");
+            return;
         }
 
         Logger.Log(LogLevel.Info, string.Join('\n', lines), LogLayout.NewLine);
@@ -965,7 +1146,7 @@ internal static class PluginRegistry
             _gates[id] = gate;
 
             // 先清旧的注入面：新版删掉的导出命名空间不许留在表里继续提供契约
-            _declTexts.Remove(id);
+            _declared.Remove(id);
             _declNamespaces.Remove(id);
         }
 
@@ -1125,13 +1306,18 @@ internal static class PluginRegistry
     /// <summary>用法一行。</summary>
     private static void PrintUsage()
     {
-        Logger.Log(LogLevel.Warning, "[plugin] 用法：plugins [disable <id> [-f] | enable <id> | mem]");
+        Logger.Log(LogLevel.Warning, "[plugin] 用法：plugins [info <id> | errors | mem | disable <id> [-f] | enable <id>]");
     }
 
     /// <summary>枚举 plugins 根目录下的 zip 与解包目录；点开头的（.cache / .tools）跳过。</summary>
+    /// <remarks>
+    /// 目录形态排在 zip 之前：同 id 共存时先登记的那份胜出，所以排序本身决定了「目录赢」。
+    /// 这条顺序在发现阶段就定死，门禁与启动顺序都只是照排。
+    /// </remarks>
     private static List<string> CollectPackages(string pluginRoot)
     {
-        List<string> packages = new();
+        List<string> directories = new();
+        List<string> zips = new();
         foreach (FileSystemInfo info in new DirectoryInfo(pluginRoot).EnumerateFileSystemInfos())
         {
             if (info.Name.StartsWith('.'))
@@ -1141,17 +1327,22 @@ internal static class PluginRegistry
 
             if (info is DirectoryInfo)
             {
-                packages.Add(info.FullName);
+                directories.Add(info.FullName);
                 continue;
             }
 
             if (string.Equals(info.Extension, ".zip", StringComparison.OrdinalIgnoreCase))
             {
-                packages.Add(info.FullName);
+                zips.Add(info.FullName);
             }
         }
 
-        packages.Sort(StringComparer.Ordinal);
+        directories.Sort(StringComparer.Ordinal);
+        zips.Sort(StringComparer.Ordinal);
+
+        List<string> packages = new(directories.Count + zips.Count); // 目录在前、zip 在后
+        packages.AddRange(directories);
+        packages.AddRange(zips);
         return packages;
     }
 
@@ -1172,6 +1363,7 @@ internal static class PluginRegistry
         {
             _declTexts[manifest.Id] = new List<string>(gate.ContractTexts);
             _declNamespaces[manifest.Id] = new List<string>(gate.ExportNamespaces);
+            _declared[manifest.Id] = new List<string>(gate.DeclaredNamespaces);
         }
     }
 
@@ -1201,7 +1393,7 @@ internal static class PluginRegistry
             return;
         }
 
-        PluginCompileResult compiled = compiler.Compile(manifest, source, manifestPath, injection.DeclTexts, default);
+        PluginCompileResult compiled = compiler.Compile(manifest, source, manifestPath, injection.DeclTexts, BuildProviders(), default);
         if (!compiled.Success)
         {
             AddState(new PluginState(id, PluginStateKind.CompileFailed)
@@ -1512,7 +1704,10 @@ internal static class PluginRegistry
             foreach ((string id, List<string> texts) in _declTexts)
             {
                 bool open = _hosts.Exists(host => string.Equals(host.Id, id, StringComparison.Ordinal));
-                providers.Add(new DeclProvider(id, texts, _declNamespaces[id], open));
+                IReadOnlyList<string> declared = _declared.TryGetValue(id, out List<string>? names)
+                    ? names
+                    : Array.Empty<string>(); // 没记过的老条目退回空集：只影响 E160 的友好文案，不影响加载
+                providers.Add(new DeclProvider(id, texts, _declNamespaces[id], open) { Declared = declared });
             }
         }
 
@@ -1524,6 +1719,25 @@ internal static class PluginRegistry
     {
         AddState(new PluginState(id, PluginStateKind.Rejected) { ErrorCode = errorCode, Detail = detail });
         Logger.Log(LogLevel.Warning, $"[plugin] {id} 未通过检查：{errorCode} {detail}");
+    }
+
+    /// <summary>把「缺前置 / 版本不符」落成等待依赖：这类不改包、不落盘，补齐前置下次启动就自动恢复。</summary>
+    /// <param name="reject">图阶段给的临时禁用记录。</param>
+    private static void MarkWaitingDeps(GraphReject reject)
+    {
+        WaitingReason reason = string.Equals(reject.ErrorCode, PluginErrors.DependencyRange, StringComparison.Ordinal)
+            ? WaitingReason.VersionMismatch
+            : WaitingReason.MissingUpstream;
+        AddState(new PluginState(reject.Id, PluginStateKind.WaitingDeps)
+        {
+            ErrorCode = reject.ErrorCode,
+            Detail = "临时禁用：" + reject.Reason,
+            UpstreamId = reject.UpstreamId,
+            UpstreamVersion = reject.UpstreamVersion,
+            RequiredVersion = reject.RequiredVersion,
+            Reason = reason,
+        });
+        Logger.Log(LogLevel.Warning, $"[plugin] {reject.Id}：临时禁用：{reject.Reason}");
     }
 
     /// <summary>追加一条状态；同一 id 只留最后一次。</summary>

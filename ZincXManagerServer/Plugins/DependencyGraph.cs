@@ -19,6 +19,24 @@ internal sealed class GraphReject
         Reason = reason;
     }
 
+    /// <summary>
+    /// 记一条「临时禁用」：前置缺失或版本不符都属这一类，它们不改包、不落盘，补齐前置后下次启动自动恢复。
+    /// </summary>
+    /// <param name="id">被禁用的插件 id。</param>
+    /// <param name="errorCode">E111 或 E112。</param>
+    /// <param name="reason">给服主看的原因，不带「临时禁用：」前缀。</param>
+    /// <param name="upstreamId">前置 id。</param>
+    /// <param name="upstreamVersion">前置的实际版本号，只有版本不符时给。</param>
+    /// <param name="requiredVersion">requires 里写的范围，只有版本不符时给。</param>
+    internal GraphReject(string id, string errorCode, string reason, string upstreamId, string? upstreamVersion, string? requiredVersion)
+        : this(id, errorCode, reason)
+    {
+        UpstreamId = upstreamId;
+        UpstreamVersion = upstreamVersion;
+        RequiredVersion = requiredVersion;
+        TemporarilyDisabled = true;
+    }
+
     /// <summary>被拒的插件 id。</summary>
     internal string Id { get; }
 
@@ -27,6 +45,18 @@ internal sealed class GraphReject
 
     /// <summary>给服主看的原因（环与缺失含逐字文案）。</summary>
     internal string Reason { get; }
+
+    /// <summary>前置 id；只有「临时禁用」类有值。</summary>
+    internal string? UpstreamId { get; }
+
+    /// <summary>前置的实际版本号；只有版本不符有值。</summary>
+    internal string? UpstreamVersion { get; }
+
+    /// <summary>requires 里写的版本范围；只有版本不符有值。</summary>
+    internal string? RequiredVersion { get; }
+
+    /// <summary>true 表示临时禁用（缺前置 / 版本不符），false 表示整组拒（环、自依赖、重复声明等）。</summary>
+    internal bool TemporarilyDisabled { get; }
 
     /// <summary>一行摘要，便于日志与测试断言。</summary>
     public override string ToString() => $"{Id} {ErrorCode} {Reason}";
@@ -144,13 +174,16 @@ internal static class DependencyGraph
             if (!byId.TryGetValue(requirement.Id, out PluginManifest? provider))
             {
                 // 文案只留判定载荷，状态层拼上「临时禁用：」前缀即可
-                rejects.Add(new GraphReject(manifest.Id, PluginErrors.DependencyMissing, $"缺前置 {requirement.Id}"));
+                rejects.Add(new GraphReject(manifest.Id, PluginErrors.DependencyMissing,
+                    $"缺前置 {requirement.Id}", requirement.Id, null, null));
                 return true;
             }
 
             if (!VersionRange.InRange(provider.Version, requirement.Version))
             {
-                rejects.Add(new GraphReject(manifest.Id, PluginErrors.DependencyRange, $"前置 {provider.Id} 版本 {provider.Version}，要求 {requirement.Version}"));
+                rejects.Add(new GraphReject(manifest.Id, PluginErrors.DependencyRange,
+                    $"前置 {provider.Id} 版本 {provider.Version}，要求 {requirement.Version}",
+                    provider.Id, provider.Version, requirement.Version));
                 return true;
             }
         }

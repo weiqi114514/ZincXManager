@@ -532,7 +532,7 @@ internal static class DeclContract
                     $"消费者 using 了前置没导出的命名空间 {space}：契约请放进导出命名空间里");
             }
 
-            if (owners.TryGetValue(space, out string owner) && !required.Contains(owner))
+            if (owners.TryGetValue(space, out string? owner) && owner is not null && !required.Contains(owner))
             {
                 return new DeclViolation(PluginErrors.UsingUndeclared,
                     $"using {space} 但 requires 里没有 {owner}");

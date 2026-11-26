@@ -85,4 +85,36 @@ internal static class PluginErrors
 
     /// <summary>requires 内重复声明文案模板，占位 0 = 前置 id。</summary>
     internal const string DuplicateRequiresText = "requires 里重复声明同一个前置：{0}";
+
+    /// <summary>码 → 中文名；<c>plugins errors</c> 的第一行靠它，服主不看码表也能读。</summary>
+    /// <param name="code">错误码，如 <c>E130</c>。</param>
+    /// <returns>中文名；不认识时回「未知错误」。</returns>
+    internal static string Describe(string? code)
+    {
+        return code switch
+        {
+            PackageBroken => "包结构或编码有问题",
+            ManifestInvalid => "清单非法",
+            IdInvalid => "插件 id 非法",
+            VersionMismatch => "版本或加载器不匹配",
+            DependencyCycle => "依赖成环",
+            DependencyMissing => "缺前置插件",
+            DependencyRange => "前置版本不符",
+            DependencySelf => "依赖了自己",
+            DependencyDuplicate => "重复声明前置",
+            DeclApiMismatch => "导出标记不对",
+            CompileError => "编译失败",
+            EntryMissing => "找不到入口类",
+            EntryMultiple => "入口类不唯一",
+            EntryNotConstructible => "入口类不能实例化",
+            ChannelMixed => "源码与 lib 同名冲突",
+            ProxyMismatch => "服务标记与实现不一致",
+            ContractShape => "契约形态违规",
+            UsingUndeclared => "用了未声明的命名空间",
+            InvokeFailed => "调用抛异常",
+            EnterFailed => "进入抛异常",
+            UnloadResidue => "卸载残留",
+            _ => "未知错误"
+        };
+    }
 }

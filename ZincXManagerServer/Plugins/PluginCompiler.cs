@@ -95,11 +95,34 @@ internal sealed class PluginCompiler
     /// </param>
     /// <param name="injectedDecls">要注入的前置 decl 源码，按依赖顺序。</param>
     /// <param name="cancellationToken">外部取消信号。</param>
+    /// <remarks>不校验消费者 using 的入口；装配期一律走带 providers 的重载。</remarks>
     internal PluginCompileResult Compile(
         PluginManifest manifest,
         PluginSource source,
         string manifestPath,
         IReadOnlyList<string> injectedDecls,
+        CancellationToken cancellationToken) =>
+        Compile(manifest, source, manifestPath, injectedDecls, null, cancellationToken);
+
+    /// <summary>编译一个插件包，并对作者源码逐文件做消费者 using 校验。</summary>
+    /// <param name="manifest">已通过门禁的清单。</param>
+    /// <param name="source">已读进内存的包内容。</param>
+    /// <param name="manifestPath">
+    /// 清单在包内的相对路径（如 <c>plugin.json</c> 或 <c>wrapper/plugin.json</c>）。包内相对路径一律以它的目录为基准，
+    /// 不要把 <see cref="PluginManifest.PackagePath"/> 当结构字段——那是包（zip 文件或目录）的位置，不是清单目录。
+    /// 将来接线的人必须把门禁结果里的 <c>ManifestPath</c> 原样传进来。
+    /// </param>
+    /// <param name="injectedDecls">要注入的前置 decl 源码，按依赖顺序。</param>
+    /// <param name="providers">
+    /// 全部已知前置的导出与声明情况；null 表示不校验消费者 using（单测与无前置场景用）。
+    /// </param>
+    /// <param name="cancellationToken">外部取消信号。</param>
+    internal PluginCompileResult Compile(
+        PluginManifest manifest,
+        PluginSource source,
+        string manifestPath,
+        IReadOnlyList<string> injectedDecls,
+        IReadOnlyList<DeclProvider>? providers,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(manifest);
@@ -157,6 +180,25 @@ internal sealed class PluginCompiler
             {
                 token.ThrowIfCancellationRequested();
                 trees.Add(CSharpSyntaxTree.ParseText(text, ParseOptions, SyntheticPath(manifest.Id, source.Kind, path), Encoding.UTF8, token));
+            }
+
+            // 第 5.1 步：消费者 using 校验。只查作者源码，注入的 decl 树是前置的契约，不查
+            // 插件自己不算自己的前置：using 自己导出的命名空间是正常写法，不该自报 E161
+            List<DeclProvider> otherProviders = providers is null
+                ? new List<DeclProvider>()
+                : providers.Where(provider => !string.Equals(provider.PluginId, manifest.Id, StringComparison.Ordinal)).ToList();
+            if (otherProviders.Count > 0)
+            {
+                for (int index = 0; index < files.Count; index++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    CompilationUnitSyntax authorRoot = trees[index].GetCompilationUnitRoot(token);
+                    DeclViolation? violation = DeclContract.CheckConsumerUsings(authorRoot, manifest, otherProviders);
+                    if (violation is not null)
+                    {
+                        return Fail(manifest.Id, violation.ErrorCode, violation.Detail, stopwatch);
+                    }
+                }
             }
 
             // 注入面收敛：只把前置真正导出的命名空间塞进来，作者源码里写的 using 才能解析到
