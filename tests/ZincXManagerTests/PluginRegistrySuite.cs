@@ -39,6 +39,7 @@ public static class PluginRegistrySuite
             CycleEndToEnd(r, root);
             ReservedIdCollision(r, root, marker);
             WaitingDeps(r, root, marker);
+            ProductionProxyWiring(r, root, marker);
         }
         catch (Exception ex)
         {
@@ -329,6 +330,62 @@ public static class PluginRegistrySuite
         PluginRegistry.Stop();
     }
 
+    /// <summary>
+    /// ⑩ 生产链路走代理：注册表自己读生成器产出的工厂表并交给宿主，消费者的 Enter 才能拿到强类型代理。
+    /// </summary>
+    /// <param name="results">总表（未用，保持签名一致）。</param>
+    /// <param name="root">本轮临时根目录。</param>
+    /// <param name="marker">标记文件路径。</param>
+    private static void ProductionProxyWiring(SuiteResult r, string root, string marker)
+    {
+        string pluginRoot = Path.Combine(root, "proxy-root");
+        WriteFilePackage(pluginRoot, "qbotsvc", ProducerManifestJson, new Dictionary<string, string>
+        {
+            ["contracts/IQqBot.decl.cs"] = ProducerContract,
+            ["src/QqBotService.cs"] = ProducerImpl,
+        });
+        WriteFilePackage(pluginRoot, "welcomer", ConsumerManifestJson, new Dictionary<string, string>
+        {
+            ["src/welcome.cs"] = ConsumerSource,
+        });
+        if (File.Exists(marker)) File.Delete(marker);
+
+        bool started = PluginRegistry.StartAt(pluginRoot);
+        r.Add("生产链路：StartAt 返回 true", started, "返回 " + started);
+        r.Add("生产链路：两个插件都运行（代理表没接上时消费者 Enter 会抛 NoProxy）",
+            PluginRegistry.Hosts.Count == 2 && AllRunning(), DescribeAll());
+
+        PluginState? consumer = FindState("welcomer");
+        r.Add("生产链路：消费者状态是 Running", consumer is not null && consumer.Kind == PluginStateKind.Running,
+            consumer?.Describe() ?? "没找到");
+
+        List<string> lines = ReadLines(marker);
+        r.Add("生产链路：代理读到前置的只读属性并调到真方法",
+            IndexOf(lines, "proxy qqbot:g:hi") >= 0, string.Join(" | ", lines));
+        r.Note("[实测] 标记行 " + string.Join(" | ", lines));
+
+        PluginRegistry.Stop();
+        r.Add("生产链路：停止后 Host 数为 0", PluginRegistry.Hosts.Count == 0, "实际 " + PluginRegistry.Hosts.Count);
+    }
+
+    /// <summary>写一个清单加若干文件（相对路径 → 内容）的插件包。</summary>
+    /// <param name="pluginRoot">包根目录。</param>
+    /// <param name="directoryName">包目录名。</param>
+    /// <param name="manifestJson">清单 JSON 文本。</param>
+    /// <param name="files">包内文件，键是相对路径。</param>
+    private static void WriteFilePackage(string pluginRoot, string directoryName, string manifestJson, Dictionary<string, string> files)
+    {
+        string directory = Path.Combine(pluginRoot, directoryName);
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, "plugin.json"), manifestJson, new UTF8Encoding(false));
+        foreach (KeyValuePair<string, string> file in files)
+        {
+            string path = Path.Combine(directory, file.Key.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, file.Value, new UTF8Encoding(false));
+        }
+    }
+
     /// <summary>写一个可编译的插件包（清单 + 源码），清单九字段齐全。</summary>
     /// <param name="pluginRoot">包根目录。</param>
     /// <param name="directoryName">包目录名，同 id 两份时用它区分目录。</param>
@@ -437,6 +494,113 @@ public static class PluginRegistrySuite
         }
     }
     """;
+
+    /// <summary>生产侧清单：导出 qqbot 契约，files 里两个源文件都要列。</summary>
+    private const string ProducerManifestJson = """
+        {
+          "name": "机器人服务",
+          "id": "qbotsvc",
+          "version": "1.0.0",
+          "description": "套件 38 的提供方",
+          "zxm": ">=0.0.0",
+          "loader": [ 1 ],
+          "files": [
+            { "path": "contracts/IQqBot.decl.cs", "desc": "契约" },
+            { "path": "src/QqBotService.cs", "desc": "实现" }
+          ]
+        }
+        """;
+
+    /// <summary>消费侧清单：requires 指向 qbotsvc，版本区间必须能解析。</summary>
+    private const string ConsumerManifestJson = """
+        {
+          "name": "欢迎语",
+          "id": "welcomer",
+          "version": "1.0.0",
+          "description": "套件 38 的消费方",
+          "zxm": ">=0.0.0",
+          "loader": [ 1 ],
+          "requires": [ { "id": "qbotsvc", "version": ">=1.0.0" } ],
+          "files": [ { "path": "src/welcome.cs", "desc": "入口" } ]
+        }
+        """;
+
+    /// <summary>导出契约：命名空间首段等于 id，成员是 get-only 属性与两个方法。</summary>
+    private const string ProducerContract = """
+        [assembly: ZincXManager.PluginApi.Export("qbotsvc")]
+
+        namespace qbotsvc; // 首段必须等于插件 id
+
+        public interface IQqBot
+        {
+            string Name { get; }
+
+            string Send(string channel, string text);
+
+            string Ping();
+        }
+        """;
+
+    /// <summary>提供方实现：服务类打 [ZxmService]，入口返回生成器产出的包装。</summary>
+    private const string ProducerImpl = """
+        using ZincXManager.PluginApi;   // IZxmPlugin、IPluginContext、IPluginService、ZxmService
+        using qbotsvc;                  // IQqBot：契约在导出命名空间里
+
+        namespace qbotsvc.impl;
+
+        [ZxmService("qbotsvc")]
+        public sealed class QqBotService : IQqBot
+        {
+            public string Name => "qqbot";
+
+            public string Send(string channel, string text) => channel + ":" + text;
+
+            public string Ping() => "pong";
+        }
+
+        public sealed class QqBotPlugin : IZxmPlugin
+        {
+            public IPluginService? Enter(IPluginContext ctx) => new __QqBotServiceService(new QqBotService());
+
+            public void Exit()
+            {
+            }
+        }
+        """;
+
+    /// <summary>消费方：打 [ZxmProxy] 并调 ctx.Service，只有注册表把工厂表交给宿主才拿得到代理。</summary>
+    private const string ConsumerSource = """
+        using System;                  // Environment
+        using System.IO;               // File
+        using ZincXManager.PluginApi;  // IZxmPlugin、IPluginContext、IPluginService、ZxmProxy
+        using qbotsvc;                 // IQqBot
+
+        namespace welcomer;
+
+        [ZxmProxy("qbotsvc")]
+        public sealed class WelcomePlugin : IZxmPlugin
+        {
+            public IPluginService? Enter(IPluginContext ctx)
+            {
+                IQqBot bot = ctx.Service<IQqBot>("qbotsvc");
+                Append("proxy " + bot.Name + ":" + bot.Send("g", "hi"));
+                return null;
+            }
+
+            public void Exit()
+            {
+            }
+
+            private static void Append(string line)
+            {
+                string path = Environment.GetEnvironmentVariable("ZXM_TEST_MARKER") ?? string.Empty;
+                if (path.Length > 0)
+                {
+                    File.AppendAllText(path, line + "\n");
+                }
+            }
+        }
+        """;
 
     private static PluginState? FindState(string id)
     {

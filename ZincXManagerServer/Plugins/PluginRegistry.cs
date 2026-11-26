@@ -403,7 +403,7 @@ internal static class PluginRegistry
 
             errorCode = string.Empty;
             detail = string.Empty;
-            return new PluginHost(manifest, loadContext, instance, _dependencies);
+            return new PluginHost(manifest, loadContext, instance, _dependencies, ReadProxyFactories(assembly));
         }
         catch (Exception ex)
         {
@@ -413,6 +413,32 @@ internal static class PluginRegistry
             loadContext.Unload();
             return null;
         }
+    }
+
+    /// <summary>
+    /// 读插件程序集里生成的代理工厂表；没有生成物（包内没写 [ZxmProxy]）时返回空表。
+    /// </summary>
+    /// <param name="assembly">插件编译产物。</param>
+    /// <returns>键为 pluginId|接口全名 的工厂表，永不为 null。</returns>
+    /// <remarks>
+    /// 必须 NoInlining：调用方帧里不能留装配上下文或程序集引用，否则卸载判定会误判残留。
+    /// 生成器把表放在 <c>ZincXManager.PluginApi.Generated.PluginBootstrap.ProxyFactories</c>，直接强引用不到（生成器仅在插件编译单元里出现），只能反射读取。
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static IReadOnlyDictionary<string, Func<IPluginService, object>> ReadProxyFactories(Assembly assembly)
+    {
+        var table = new Dictionary<string, Func<IPluginService, object>>(StringComparer.Ordinal); // 复制成宿主自己的表，卸载后不留插件侧引用
+        Type? bootstrap = assembly.GetType("ZincXManager.PluginApi.Generated.PluginBootstrap", throwOnError: false);
+        if (bootstrap?.GetField("ProxyFactories", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)?.GetValue(null)
+            is IDictionary<string, Func<IPluginService, object>> generated)
+        {
+            foreach (KeyValuePair<string, Func<IPluginService, object>> pair in generated)
+            {
+                table[pair.Key] = pair.Value;
+            }
+        }
+
+        return table;
     }
 
     /// <summary>
