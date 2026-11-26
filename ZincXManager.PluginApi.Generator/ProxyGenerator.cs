@@ -31,6 +31,12 @@ public sealed class ProxyGenerator : IIncrementalGenerator
     /// <summary>首版支持的返回类型。</summary>
     private static readonly string[] SupportedReturns = { "void", "bool", "string", "int" };
 
+    /// <summary>属性可取的类型；void 不是值，不能出现在这里。</summary>
+    private static readonly string[] PropertyReturns = { "bool", "string", "int" };
+
+    /// <summary>属性 getter 走的通道键前缀，与同名方法不可能撞车。</summary>
+    private const string GetterPrefix = "get:";
+
     /// <summary>注册到编译管线。</summary>
     /// <param name="context">增量生成器初始化上下文。</param>
     public void Initialize(IncrementalGeneratorInitializationContext context)
@@ -180,38 +186,97 @@ public sealed class ProxyGenerator : IIncrementalGenerator
     private static string? TryBuildProxy(INamedTypeSymbol contract, SourceProductionContext production)
     {
         var methods = new StringBuilder(1024);
-        foreach (IMethodSymbol method in contract.GetMembers().OfType<IMethodSymbol>()
-                     .OrderBy(m => m.Name, StringComparer.Ordinal))
+        var channelNames = new HashSet<string>(StringComparer.Ordinal); // 本代理已占用的通道键
+        foreach (ISymbol member in contract.GetMembers().OrderBy(m => m.Name, StringComparer.Ordinal))
         {
-            if (method.MethodKind != MethodKind.Ordinary)
+            switch (member)
             {
-                continue;
-            }
+                case IMethodSymbol method:
+                    if (method.MethodKind != MethodKind.Ordinary)
+                    {
+                        continue; // get_/set_ 访问器、构造函数等由属性与字段分支处理
+                    }
 
-            if (method.IsStatic || method.IsGenericMethod)
-            {
-                Report(production, method, "ZXMGEN021",
-                    "方法 " + contract.Name + "." + method.Name + " 是静态或泛型方法，首版不支持");
-                return null;
-            }
+                    if (method.IsStatic || method.IsGenericMethod)
+                    {
+                        Report(production, method, "ZXMGEN021",
+                            "方法 " + contract.Name + "." + method.Name + " 是静态或泛型方法，首版不支持");
+                        return null;
+                    }
 
-            if (method.Parameters.Length > 2 ||
-                method.Parameters.Any(p => p.Type.SpecialType != SpecialType.System_String))
-            {
-                Report(production, method, "ZXMGEN022",
-                    "方法 " + contract.Name + "." + method.Name + " 参数超过 2 个或不是 string");
-                return null;
-            }
+                    if (method.Parameters.Length > 2 ||
+                        method.Parameters.Any(p => p.Type.SpecialType != SpecialType.System_String))
+                    {
+                        Report(production, method, "ZXMGEN022",
+                            "方法 " + contract.Name + "." + method.Name + " 参数超过 2 个或不是 string");
+                        return null;
+                    }
 
-            string returnType = method.ReturnType.ToDisplayString();
-            if (!SupportedReturns.Contains(returnType))
-            {
-                Report(production, method, "ZXMGEN023",
-                    "方法 " + contract.Name + "." + method.Name + " 返回类型 " + returnType + " 不支持");
-                return null;
-            }
+                    string returnType = method.ReturnType.ToDisplayString();
+                    if (!SupportedReturns.Contains(returnType))
+                    {
+                        Report(production, method, "ZXMGEN023",
+                            "方法 " + contract.Name + "." + method.Name + " 返回类型 " + returnType + " 不支持");
+                        return null;
+                    }
 
-            AppendMethod(methods, method, returnType);
+                    if (!channelNames.Add(method.Name))
+                    {
+                        Report(production, method, "ZXMGEN025",
+                            "契约 " + contract.Name + " 里 " + method.Name + " 与同名成员抢同一个通道键");
+                        return null;
+                    }
+
+                    AppendMethod(methods, method, returnType);
+                    continue;
+
+                case IPropertySymbol property:
+                    if (property.IsStatic || property.IsIndexer)
+                    {
+                        Report(production, property, "ZXMGEN027",
+                            "契约 " + contract.Name + " 里的 " + property.Name + " 是静态成员或索引器，生成器不支持");
+                        return null;
+                    }
+
+                    string propertyType = property.Type.ToDisplayString();
+                    if (!PropertyReturns.Contains(propertyType))
+                    {
+                        Report(production, property, "ZXMGEN024",
+                            "属性 " + contract.Name + "." + property.Name + " 返回类型 " + propertyType + " 不支持");
+                        return null;
+                    }
+
+                    if (property.SetMethod is not null)
+                    {
+                        Report(production, property, "ZXMGEN024",
+                            "属性 " + contract.Name + "." + property.Name + " 是可写属性，跨插件只能读");
+                        return null;
+                    }
+
+                    string key = GetterPrefix + property.Name;
+                    if (!channelNames.Add(key))
+                    {
+                        Report(production, property, "ZXMGEN025",
+                            "契约 " + contract.Name + " 里 " + property.Name + " 与同名成员抢同一个通道键 " + key);
+                        return null;
+                    }
+
+                    AppendProperty(methods, property, propertyType, key);
+                    continue;
+
+                case IEventSymbol eventSymbol:
+                    Report(production, eventSymbol, "ZXMGEN026",
+                        "契约 " + contract.Name + " 里 " + eventSymbol.Name + " 是事件；" +
+                        "跨插件只有单向调用通道，没有反向回调，请改成 Subscribe/Unsubscribe 方法");
+                    return null;
+
+                default:
+                    // 门 4 放行的成员种类必须与生成器一一对应；对不上就当场报，不让作者去看 CS0535
+                    Report(production, member, "ZXMGEN027",
+                        "契约 " + contract.Name + " 里的成员 " + member.Name + " 是 " + member.Kind +
+                        "，生成器不支持这种成员");
+                    return null;
+            }
         }
 
         string space = contract.ContainingNamespace is { IsGlobalNamespace: false } ns
@@ -272,6 +337,27 @@ public sealed class ProxyGenerator : IIncrementalGenerator
 
         methods.AppendLine("    }");
         methods.AppendLine();
+    }
+
+    /// <summary>拼一个只读属性的代理实现；getter 走 "get:名" 通道。</summary>
+    /// <param name="members">成员累积区。</param>
+    /// <param name="property">接口属性。</param>
+    /// <param name="returnType">返回类型显示名。</param>
+    /// <param name="key">通道键。</param>
+    private static void AppendProperty(StringBuilder members, IPropertySymbol property, string returnType,
+        string key)
+    {
+        members.Append("    public ").Append(returnType).Append(' ').Append(property.Name).AppendLine();
+        members.AppendLine("    {");
+        members.AppendLine("        get");
+        members.AppendLine("        {");
+        members.Append("            string __result = _service.Invoke(\"").Append(Escape(key))
+            .AppendLine("\", string.Empty);");
+        members.Append("            return System.Text.Json.JsonSerializer.Deserialize<").Append(returnType)
+            .AppendLine(">(__result)!;");
+        members.AppendLine("        }");
+        members.AppendLine("    }");
+        members.AppendLine();
     }
 
     /// <summary>拼登记类；模块初始化器在程序集加载时往工厂表填键。</summary>

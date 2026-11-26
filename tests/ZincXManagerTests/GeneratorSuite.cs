@@ -48,6 +48,10 @@ public static class GeneratorSuite
         {
             RunServiceCase(r, root);
             RunProxyCase(r, root);
+            RunPropertyCase(r, root);
+            RunEventRejectCase(r, root);
+            RunPropertyUnsupportedCase(r, root);
+            RunStaticMemberCase(r, root);
             RunNoProxyCase(r, root);
             RunDeterministicCase(r, root);
             RunUnsupportedCase(r, root);
@@ -269,7 +273,7 @@ public static class GeneratorSuite
             r.Add("工厂键是 插件id|接口全名", factoryKeys.Length == 1 && factoryKeys[0] == "qbotsvc|qbotsvc.IQqBot",
                 string.Join(",", factoryKeys));
             r.Add("B 侧 Enter 成功", entered, enterDetail);
-            r.Add("B 侧经代理调回 A（日志 proxy:g:hi）", log.Contains("[plugin:welcomer] proxy:g:hi", StringComparison.Ordinal), Tail(log, 300));
+            r.Add("B 侧经代理调回 A（日志 proxy:qqbot:g:hi）", log.Contains("[plugin:welcomer] proxy:qqbot:g:hi", StringComparison.Ordinal), Tail(log, 300));
         }
         catch (Exception ex)
         {
@@ -324,6 +328,150 @@ public static class GeneratorSuite
             host = null;
             if (serviceHost is not null) { StopHost(serviceHost); }
             serviceHost = null;
+        }
+    }
+
+    /// <summary>契约写事件：门 4 必须拒并点名成员，不许放到生成器那一步变成 CS0535。</summary>
+    private static void RunEventRejectCase(SuiteResult r, string root)
+    {
+        try
+        {
+            string package = Path.Combine(root, "evtpkg");
+            WritePackage(package, "qqbot", "事件契约",
+                new[] { ("src/contract.cs", EventContractSource) });
+
+            PluginGateResult gate = PluginGate.Check(package, null);
+            r.AddTrue("契约写事件 → 门 4 拒(E160)", gate.ErrorCode == PluginErrors.ContractShape, gate.ErrorCode);
+            r.AddTrue("事件被点名到成员上",
+                gate.Detail.Contains("IQqBot.Received", StringComparison.Ordinal), gate.Detail);
+            r.AddTrue("事件文案给出改法",
+                gate.Detail.Contains("请改成方法", StringComparison.Ordinal), gate.Detail);
+        }
+        catch (Exception ex)
+        {
+            r.Add("事件拒绝用例异常", false, $"{ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>契约写属性：消费者经 get:名 通道拿到真实值，且代理源码里就是这个键。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void RunPropertyCase(SuiteResult r, string root)
+    {
+        PluginHost? serviceHost = null;
+        PluginHost? host = null;
+        try
+        {
+            serviceHost = StartServiceHost(root, out string serviceDetail);
+            r.Add("属性用例前置：A 插件已运行", serviceHost is not null, serviceDetail);
+            if (serviceHost is null) return;
+
+            List<(string Name, string Text)> generated = ReadGeneratedTexts(ContractSource, PropertyConsumerSource, out string generatedList);
+            string proxyText = generated.FirstOrDefault(e => e.Name.StartsWith("IQqBot.Proxy", StringComparison.Ordinal)).Text ?? string.Empty;
+            r.Add("代理源码走 get:Name 通道", proxyText.Contains("Invoke(\"get:Name\"", StringComparison.Ordinal),
+                generatedList.Length == 0 ? "(没有生成物)" : Tail(proxyText, 200));
+            r.Add("代理把 get:Name 的返回值反序列化成属性类型",
+                proxyText.Contains("System.Text.Json.JsonSerializer.Deserialize<string>", StringComparison.Ordinal),
+                Tail(proxyText, 200));
+
+            // 走真实门禁 + 编译：门 4 放行属性，生成器产代理，消费者编得过才有意义
+            string package = Path.Combine(root, "propuser");
+            Write(package, "plugin.json", PropertyManifestJson);
+            Write(package, "src/prop.cs", PropertyConsumerSource);
+            PluginGateResult gate = PluginGate.Check(package, null);
+            r.Add("属性契约过门 4（门与生成器口径一致）", gate.Passed, gate.ErrorCode + " " + gate.Detail);
+
+            PluginCompileResult? compiled;
+            PluginManifest? manifest;
+            string output;
+            if (gate.Passed)
+            {
+                compiled = CompilePackage(root, package, new[] { ContractSource }, out manifest, out output);
+            }
+            else
+            {
+                compiled = null;
+                manifest = null;
+                output = string.Empty;
+            }
+            r.Add("属性消费者编译成功", compiled is { Success: true }, Describe(compiled) + " " + Tail(output, 120));
+            if (compiled?.AssemblyBytes is null || manifest is null) return;
+
+            host = StartHost(compiled.AssemblyBytes, manifest, serviceHost, withProxies: true,
+                out string[] factoryKeys, out bool entered, out string enterDetail, out _, out string log);
+            r.Add("属性用例入口就绪", host is not null, enterDetail);
+            r.Add("属性用例工厂键仍是 插件id|接口全名",
+                factoryKeys.Length == 1 && factoryKeys[0] == "qbotsvc|qbotsvc.IQqBot", string.Join(",", factoryKeys));
+            r.Add("属性用例 Enter 成功", entered, enterDetail);
+            r.Add("经属性拿回真实值（日志 prop:qqbot）",
+                log.Contains("[plugin:propuser] prop:qqbot", StringComparison.Ordinal), Tail(log, 300));
+        }
+        catch (Exception ex)
+        {
+            r.Add("属性用例异常", false, $"{ex.GetType().Name}: {ex.Message}");
+        }
+        finally
+        {
+            if (host is not null) { StopHost(host); }
+            host = null;
+            if (serviceHost is not null) { StopHost(serviceHost); }
+            serviceHost = null;
+        }
+    }
+
+    /// <summary>属性的返回类型不在白名单：代理生成器自己报 ZXMGEN024，不许留给消费者 CS0535。</summary>
+    private static void RunPropertyUnsupportedCase(SuiteResult r, string root)
+    {
+        try
+        {
+            string package = Path.Combine(root, "badprop");
+            WritePackage(package, "badprop", "非法属性",
+                new[] { ("src/prop.cs", BadPropertyConsumerSource) });
+
+            PluginCompileResult? compiled = CompilePackage(root, package, new[] { BadPropertyContractSource }, out _, out _);
+            r.Add("属性返回类型不支持 → 编译失败",
+                compiled is { Success: false } && compiled.ErrorCode == PluginErrors.CompileError, Describe(compiled));
+            r.Add("诊断给 ZXMGEN024 并点名属性",
+                compiled?.Detail is not null
+                && compiled.Detail.Contains("ZXMGEN024", StringComparison.Ordinal)
+                && compiled.Detail.Contains("Time", StringComparison.Ordinal),
+                Tail(compiled?.Detail ?? string.Empty, 300));
+            r.Add("属性诊断逐字含中文文案",
+                compiled?.Detail is not null && compiled.Detail.Contains("返回类型 System.DateTime 不支持", StringComparison.Ordinal),
+                Tail(compiled?.Detail ?? string.Empty, 300));
+            r.Add("诊断不是 CS0535（生成器先拦住了）",
+                compiled?.Detail is not null && !compiled.Detail.Contains("CS0535", StringComparison.Ordinal),
+                Tail(compiled?.Detail ?? string.Empty, 300));
+        }
+        catch (Exception ex)
+        {
+            r.Add("非法属性用例异常", false, $"{ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>泛型方法不在首版能力面：代理生成器报 ZXMGEN021，同样不许留给消费者。</summary>
+    private static void RunStaticMemberCase(SuiteResult r, string root)
+    {
+        try
+        {
+            string package = Path.Combine(root, "badgen");
+            WritePackage(package, "badgen", "泛型方法",
+                new[] { ("src/gen.cs", GenericConsumerSource) });
+
+            PluginCompileResult? compiled = CompilePackage(root, package, new[] { GenericContractSource }, out _, out _);
+            r.Add("泛型方法 → 编译失败",
+                compiled is { Success: false } && compiled.ErrorCode == PluginErrors.CompileError, Describe(compiled));
+            r.Add("诊断给 ZXMGEN021 并点名方法",
+                compiled?.Detail is not null
+                && compiled.Detail.Contains("ZXMGEN021", StringComparison.Ordinal)
+                && compiled.Detail.Contains("Echo", StringComparison.Ordinal),
+                Tail(compiled?.Detail ?? string.Empty, 300));
+            r.Add("诊断不是 CS0535",
+                compiled?.Detail is not null && !compiled.Detail.Contains("CS0535", StringComparison.Ordinal),
+                Tail(compiled?.Detail ?? string.Empty, 300));
+        }
+        catch (Exception ex)
+        {
+            r.Add("泛型方法用例异常", false, $"{ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -1271,9 +1419,134 @@ public static class GeneratorSuite
 
         public interface IQqBot
         {
+            string Name { get; }
+
             string Send(string channel, string text);
 
             string Ping();
+        }
+        """;
+
+    /// <summary>属性消费者的清单：必须声明 requires，否则 Enter 时按 NotDeclared 拒。</summary>
+    private const string PropertyManifestJson = """
+        {
+          "name": "属性消费者",
+          "id": "propuser",
+          "version": "1.0.0",
+          "description": "读前置插件的只读属性",
+          "zxm": ">=0.0.0",
+          "loader": [1],
+          "requires": [ { "id": "qbotsvc", "version": ">=2.0.0" } ],
+          "files": [ { "path": "src/prop.cs", "desc": "入口" } ]
+        }
+        """;
+
+    /// <summary>契约写事件的负例：门 4 必须在导出命名空间里当场拒（命名空间与成员照任务书原文）。</summary>
+    private const string EventContractSource = """
+        using System;                   // Action
+
+        [assembly: ZincXManager.PluginApi.Export("qqbot")]
+
+        namespace qqbot; // 首段必须等于插件 id，大小写敏感
+
+        public interface IQqBot
+        {
+            event Action<string> Received;
+        }
+        """;
+
+    /// <summary>带 get-only 属性的消费者：Enter 里读属性，用日志证明拿到的是真实值。</summary>
+    private const string PropertyConsumerSource = """
+        using ZincXManager.PluginApi;   // IZxmPlugin、IPluginContext、IPluginService、ZxmProxy
+        using qbotsvc;                  // IQqBot
+
+        namespace propuser;
+
+        [ZxmProxy("qbotsvc")]
+        public sealed class PropertyPlugin : IZxmPlugin
+        {
+            public IPluginService? Enter(IPluginContext ctx)
+            {
+                IQqBot bot = ctx.Service<IQqBot>("qbotsvc");
+                ctx.Log("prop:" + bot.Name);
+                return null;
+            }
+
+            public void Exit()
+            {
+            }
+        }
+        """;
+
+    /// <summary>属性返回 DateTime：不在白名单，模型侧代理会报 ZXMGEN024；这里只造契约，消费者在包内。</summary>
+    private const string BadPropertyContractSource = """
+        using System;                   // DateTime
+
+        [assembly: ZincXManager.PluginApi.Export("badprop")]
+
+        namespace badprop;
+
+        public interface ITimeContract
+        {
+            DateTime Time { get; }
+        }
+        """;
+
+    /// <summary>消费者：调 DateTime 属性，生成器必须在源码层报 ZXMGEN024。</summary>
+    private const string BadPropertyConsumerSource = """
+        using ZincXManager.PluginApi;   // IZxmPlugin、IPluginContext、IPluginService、ZxmProxy
+        using badprop;                  // ITimeContract
+
+        namespace badpropuse;
+
+        [ZxmProxy("badprop")]
+        public sealed class TimePlugin : IZxmPlugin
+        {
+            public IPluginService? Enter(IPluginContext ctx)
+            {
+                ITimeContract api = ctx.Service<ITimeContract>("badprop");
+                ctx.Log("time:" + api.Time.Year);
+                return null;
+            }
+
+            public void Exit()
+            {
+            }
+        }
+        """;
+
+    /// <summary>泛型方法不在首版能力面：代理生成器必须报 ZXMGEN021。</summary>
+    private const string GenericContractSource = """
+        [assembly: ZincXManager.PluginApi.Export("generic")]
+
+        namespace generic;
+
+        public interface IGeneric
+        {
+            T Echo<T>(string text);
+        }
+        """;
+
+    /// <summary>消费者把泛型方法当普通方法用，编译期只能靠生成器拦住。</summary>
+    private const string GenericConsumerSource = """
+        using ZincXManager.PluginApi;   // IZxmPlugin、IPluginContext、IPluginService、ZxmProxy
+        using generic;                  // IGeneric
+
+        namespace genuser;
+
+        [ZxmProxy("generic")]
+        public sealed class GenericPlugin : IZxmPlugin
+        {
+            public IPluginService? Enter(IPluginContext ctx)
+            {
+                IGeneric api = ctx.Service<IGeneric>("generic");
+                ctx.Log("gen:" + api.Echo<string>("x"));
+                return null;
+            }
+
+            public void Exit()
+            {
+            }
         }
         """;
 
@@ -1287,6 +1560,8 @@ public static class GeneratorSuite
         [ZxmService("qbotsvc")]
         public sealed class QqBotService : IQqBot
         {
+            public string Name => "qqbot";
+
             public string Send(string channel, string text) => channel + ":" + text;
 
             public string Ping() => "pong";
@@ -1315,7 +1590,7 @@ public static class GeneratorSuite
             public IPluginService? Enter(IPluginContext ctx)
             {
                 IQqBot bot = ctx.Service<IQqBot>("qbotsvc");
-                ctx.Log("proxy:" + bot.Send("g", "hi"));
+                ctx.Log("proxy:" + bot.Name + ":" + bot.Send("g", "hi"));
                 return null;
             }
 

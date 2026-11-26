@@ -743,10 +743,15 @@ internal static class DeclContract
         return null;
     }
 
-    /// <summary>契约接口：无字段、get-only 属性、方法签名或 default 实现、事件。</summary>
+    /// <summary>契约接口：无字段、get-only 属性、方法签名或 default 实现；事件拒。</summary>
     /// <param name="contract">接口声明。</param>
     /// <param name="owner">导出命名空间。</param>
     /// <returns>null 表示通过。</returns>
+    /// <remarks>
+    /// 跨插件只有 IPluginService.Invoke 一条单向字符串通道，前置无法反向回调消费者，
+    /// 事件的 add/remove 语义无处落地 —— 门 4 必须当场拒，否则消费者会在生成器产出的文件上报 CS0535。
+    /// 规矩：门 4 放行的每种成员，生成器都必须能生成；生成器生成不了的，门 4 必须拒。
+    /// </remarks>
     private static DeclViolation? CheckContractInterface(InterfaceDeclarationSyntax contract, string owner)
     {
         foreach (MemberDeclarationSyntax member in contract.Members)
@@ -765,9 +770,15 @@ internal static class DeclContract
 
                     continue;
                 case MethodDeclarationSyntax:
-                case EventDeclarationSyntax:
-                case EventFieldDeclarationSyntax:
-                    continue; // 方法签名与 default 实现都可以，事件可以
+                    continue; // 方法签名与 default 实现都可以
+                case EventDeclarationSyntax evt:
+                    return new DeclViolation(PluginErrors.ContractShape,
+                        $"导出命名空间 {owner} 里的 {contract.Identifier.Text}.{evt.Identifier.Text} 是事件，跨插件不支持。" +
+                        "请改成方法：Subscribe(Action<T> cb) / Unsubscribe(Action<T> cb)");
+                case EventFieldDeclarationSyntax evtField:
+                    return new DeclViolation(PluginErrors.ContractShape,
+                        $"导出命名空间 {owner} 里的 {contract.Identifier.Text}.{evtField.Declaration.Variables.FirstOrDefault()?.Identifier.Text ?? "事件"} 是事件，跨插件不支持。" +
+                        "请改成方法：Subscribe(Action<T> cb) / Unsubscribe(Action<T> cb)");
                 default:
                     return new DeclViolation(PluginErrors.ContractShape,
                         $"导出命名空间 {owner} 里的 {contract.Identifier.Text} 里有 {member.Kind()}，接口只许字段以外的契约成员");

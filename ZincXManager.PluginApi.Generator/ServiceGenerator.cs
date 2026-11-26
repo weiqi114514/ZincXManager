@@ -28,6 +28,12 @@ public sealed class ServiceGenerator : IIncrementalGenerator
     /// <summary>首版支持的返回类型，其余一律报错而非静默降级。</summary>
     private static readonly string[] SupportedReturns = { "void", "bool", "string", "int" };
 
+    /// <summary>属性可取的类型；void 不是值，不能出现在这里。</summary>
+    private static readonly string[] PropertyReturns = { "bool", "string", "int" };
+
+    /// <summary>属性 getter 走的通道键前缀，与同名方法不可能撞车；与 ProxyGenerator 必须一致。</summary>
+    private const string GetterPrefix = "get:";
+
     /// <summary>注册到编译管线。</summary>
     /// <param name="context">增量生成器初始化上下文。</param>
     public void Initialize(IncrementalGeneratorInitializationContext context)
@@ -120,30 +126,90 @@ public sealed class ServiceGenerator : IIncrementalGenerator
         }
 
         var methods = new StringBuilder(1024);
-        foreach (IMethodSymbol method in contract.GetMembers().OfType<IMethodSymbol>())
+        var channelNames = new HashSet<string>(StringComparer.Ordinal); // 已占用的 Invoke 通道键
+        foreach (ISymbol member in contract.GetMembers().OrderBy(m => m.Name, StringComparer.Ordinal))
         {
-            if (method.MethodKind != MethodKind.Ordinary)
+            switch (member)
             {
-                continue;
-            }
+                case IMethodSymbol method:
+                    if (method.MethodKind != MethodKind.Ordinary)
+                    {
+                        continue; // 访问器由属性分支处理
+                    }
 
-            if (method.Parameters.Length > 2 ||
-                method.Parameters.Any(p => p.Type.SpecialType != SpecialType.System_String))
-            {
-                Report(production, method, "ZXMGEN012",
-                    "方法 " + contract.Name + "." + method.Name + " 参数超过 2 个或不是 string");
-                return null;
-            }
+                    if (method.Parameters.Length > 2 ||
+                        method.Parameters.Any(p => p.Type.SpecialType != SpecialType.System_String))
+                    {
+                        Report(production, method, "ZXMGEN012",
+                            "方法 " + contract.Name + "." + method.Name + " 参数超过 2 个或不是 string");
+                        return null;
+                    }
 
-            string returnType = method.ReturnType.ToDisplayString();
-            if (!SupportedReturns.Contains(returnType))
-            {
-                Report(production, method, "ZXMGEN013",
-                    "方法 " + contract.Name + "." + method.Name + " 返回类型 " + returnType + " 不支持");
-                return null;
-            }
+                    string returnType = method.ReturnType.ToDisplayString();
+                    if (!SupportedReturns.Contains(returnType))
+                    {
+                        Report(production, method, "ZXMGEN013",
+                            "方法 " + contract.Name + "." + method.Name + " 返回类型 " + returnType + " 不支持");
+                        return null;
+                    }
 
-            AppendMethod(methods, method, returnType);
+                    if (!channelNames.Add(method.Name))
+                    {
+                        Report(production, method, "ZXMGEN015",
+                            "契约 " + contract.Name + " 里 " + method.Name + " 与同名成员抢同一个通道键");
+                        return null;
+                    }
+
+                    AppendMethod(methods, method, returnType);
+                    continue;
+
+                case IPropertySymbol property:
+                    if (property.IsStatic || property.IsIndexer)
+                    {
+                        Report(production, property, "ZXMGEN017",
+                            "契约 " + contract.Name + " 里的 " + property.Name + " 是静态成员或索引器，生成器不支持");
+                        return null;
+                    }
+
+                    string propertyType = property.Type.ToDisplayString();
+                    if (!PropertyReturns.Contains(propertyType))
+                    {
+                        Report(production, property, "ZXMGEN014",
+                            "属性 " + contract.Name + "." + property.Name + " 返回类型 " + propertyType + " 不支持");
+                        return null;
+                    }
+
+                    if (property.SetMethod is not null)
+                    {
+                        Report(production, property, "ZXMGEN014",
+                            "属性 " + contract.Name + "." + property.Name + " 是可写属性，跨插件只能读");
+                        return null;
+                    }
+
+                    string key = GetterPrefix + property.Name;
+                    if (!channelNames.Add(key))
+                    {
+                        Report(production, property, "ZXMGEN015",
+                            "契约 " + contract.Name + " 里 " + property.Name + " 与同名成员抢同一个通道键 " + key);
+                        return null;
+                    }
+
+                    AppendProperty(methods, property, key);
+                    continue;
+
+                case IEventSymbol eventSymbol:
+                    Report(production, eventSymbol, "ZXMGEN016",
+                        "契约 " + contract.Name + " 里 " + eventSymbol.Name + " 是事件；" +
+                        "跨插件只有单向调用通道，没有反向回调，请改成 Subscribe/Unsubscribe 方法");
+                    return null;
+
+                default:
+                    // 门 4 放行的每一种成员，生成器都必须能生成；对不上就当场报错
+                    Report(production, member, "ZXMGEN017",
+                        "契约 " + contract.Name + " 里的成员 " + member.Name + " 是 " + member.Kind +
+                        "，生成器不支持这种成员");
+                    return null;
+            }
         }
 
         // 服务包装必须落在服务类自己的命名空间：作者的 Enter 里直接 new 它，跨命名空间就看不见
@@ -212,6 +278,19 @@ public sealed class ServiceGenerator : IIncrementalGenerator
                 .Append(method.Name).Append('(').Append(arguments).AppendLine("));");
         }
 
+        methods.AppendLine("            }");
+    }
+
+    /// <summary>拼一个只读属性的分发分支；键是 "get:名"，返回前景值序列化后的 JSON。</summary>
+    /// <param name="methods">分支累积区。</param>
+    /// <param name="property">接口属性。</param>
+    /// <param name="key">通道键。</param>
+    private static void AppendProperty(StringBuilder methods, IPropertySymbol property, string key)
+    {
+        methods.Append("            case \"").Append(key).AppendLine("\":");
+        methods.AppendLine("            {");
+        methods.Append("                return System.Text.Json.JsonSerializer.Serialize(_inner.")
+            .Append(property.Name).AppendLine(");");
         methods.AppendLine("            }");
     }
 

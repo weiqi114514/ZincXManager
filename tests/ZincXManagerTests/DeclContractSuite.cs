@@ -187,7 +187,10 @@ public static class DeclContractSuite
             PluginErrors.ContractShape, "导出命名空间 demo_plugin 里的 IContract.Name 不是 get-only 属性");
         ExpectShape(r, "接口带 init 属性 → 放行(init 不算可写,与数据契约同口径)",
             "public interface IContract { string Name { get; init; } }", null, null);
-        ExpectShape(r, "接口带事件 → 放行", "public interface IContract { event System.Action Done; }", null, null);
+        ExpectShape(r, "接口带 get-only 属性 → 放行(生成器会产出 get:名 通道)", "public interface IContract { string Name { get; } }", null, null);
+        ExpectShape(r, "接口带事件 → E160(跨插件没有反向回调)", "public interface IContract { event System.Action Done; }",
+            PluginErrors.ContractShape,
+            "导出命名空间 demo_plugin 里的 IContract.Done 是事件，跨插件不支持。请改成方法：Subscribe(Action<T> cb) / Unsubscribe(Action<T> cb)");
         ExpectShape(r, "接口带嵌套类 → E160 文案指名成员种类",
             "public interface IContract { sealed class Nested { } }", PluginErrors.ContractShape,
             "导出命名空间 demo_plugin 里的 IContract 里有 ClassDeclaration，接口只许字段以外的契约成员");
