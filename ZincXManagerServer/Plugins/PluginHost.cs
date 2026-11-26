@@ -39,6 +39,7 @@ internal sealed class PluginHost : IDisposable
     private PluginLoadContext? _loadContext; // 装配上下文，退出时由本类卸下并置空
     private IZxmPlugin? _instance; // 插件入口实例，退出时置空，否则装配上下文回收不掉
     private bool _exiting; // Exit 已开始：之后 Track 一律拒绝
+    private bool _forced; // 强制关闭已开始：与 Exit 的排他协议分开，因为 Exit 可能永远出不了结论
     private bool? _unloadedCleanly; // 卸载结果，用于幂等返回
     private IPluginService? _service; // Enter 返回的服务
 
@@ -65,8 +66,8 @@ internal sealed class PluginHost : IDisposable
         _instance = instance;
         _dependencies = dependencies;
         _proxyFactories = proxyFactories ?? new Dictionary<string, Func<IPluginService, object>>(StringComparer.Ordinal);
-        // F 版没有 api 世代号，契约面由 [assembly: Export] 的命名空间描述，这里只留兼容位
-        _identity = new PluginIdentity(manifest.Id, manifest.Name, 0);
+        // F 版没有 api 世代号：身份只有 id 与显示名两面，契约面由 [assembly: Export] 的命名空间描述
+        _identity = new PluginIdentity(manifest.Id, manifest.Name);
         State = new PluginState(manifest.Id, PluginStateKind.Compiling);
     }
 
@@ -105,7 +106,7 @@ internal sealed class PluginHost : IDisposable
         IZxmPlugin? instance;
         lock (_gate)
         {
-            if (_exiting || _instance is null)
+            if (_exiting || _forced || _instance is null)
             {
                 detail = "已退出，不能再进入";
                 return false;
@@ -194,21 +195,29 @@ internal sealed class PluginHost : IDisposable
 
         lock (_gate)
         {
-            // 结论只写一次，唤醒的等待者读到的就是这一份
-            _unloadedCleanly = freed;
-
-            if (freed)
+            if (_unloadedCleanly is null)
             {
-                State.Kind = PluginStateKind.Stopped;
-                State.ErrorCode = null;
-                State.Detail = null;
+                // 结论只写一次：强制关闭已先写过结论的，这里不许覆盖
+                _unloadedCleanly = freed;
+
+                if (freed)
+                {
+                    State.Kind = PluginStateKind.Stopped;
+                    State.ErrorCode = null;
+                    State.Detail = null;
+                }
+                else
+                {
+                    // 如实显示：卸载残留只有重启才能彻底解决
+                    State.Kind = PluginStateKind.Residue;
+                    State.ErrorCode = PluginErrors.UnloadResidue;
+                    State.Detail = "内存未释放，重启后彻底卸载";
+                }
             }
             else
             {
-                // 如实显示：卸载残留只有重启才能彻底解决
-                State.Kind = PluginStateKind.Residue;
-                State.ErrorCode = PluginErrors.UnloadResidue;
-                State.Detail = "内存未释放，重启后彻底卸载";
+                // 已有结论，以先到的为准：两个调用方的返回值必须一致
+                freed = _unloadedCleanly.Value;
             }
 
             Monitor.PulseAll(_gate);
@@ -217,6 +226,104 @@ internal sealed class PluginHost : IDisposable
         Logger.Log(freed ? LogLevel.Info : LogLevel.Warning,
             $"[plugin:{Id}] {(freed ? "已退出并卸载" : "退出但装配上下文未回收")}");
         return freed;
+    }
+
+    /// <summary>
+    /// 强制关闭：不调用插件的 Exit 与 IDisposable.Dispose，也不逆序撤销 Track，只丢引用再卸装配上下文。
+    /// </summary>
+    /// <remarks>
+    /// 存在的唯一理由是应对 Exit() 挂死（死循环）或 Exit()/Dispose() 抛异常把卸载挡住；一旦调用作者代码，
+    /// 这两种场景要么把命令自己挂死，要么作者副作用已经发生，等于没有这个入口。
+    /// 代价是插件自己登记的资源不会被清理，残留必然更多；此时状态如实标成残留，不假装回收干净。
+    /// </remarks>
+    /// <returns>装配上下文是否真被回收。</returns>
+    internal bool ForceExit()
+    {
+        // 与 Exit 的排他协议刻意分开：Exit 可能永远出不了结论（作者死循环），等它就等于一起挂死。
+        // 已有结论则直接返回，不动任何状态；否则只置 _forced 就走，不设 _exiting。
+        lock (_gate)
+        {
+            if (_unloadedCleanly.HasValue)
+            {
+                return _unloadedCleanly.Value;
+            }
+
+            _forced = true;
+        }
+
+        // 与 Exit 的唯一差别就在这里：跳过 ExitPlugin 与 DisposeTrackedResources，只做减法
+        DropReferences();
+
+        bool freed;
+        try
+        {
+            freed = ShutdownCore();
+        }
+        catch (Exception ex)
+        {
+            // 卸载阶段异常同样不能把进程留在半退出状态
+            Logger.Log(LogLevel.Error, $"[plugin:{Id}] 强制关闭时卸载装配上下文失败：{ex.GetType().Name}: {ex.Message}");
+            freed = false;
+        }
+
+        bool conclusion;
+        lock (_gate)
+        {
+            // 先到者定音：Exit 或另一条 ForceExit 已经写了结论，这里不覆盖
+            if (_unloadedCleanly is null)
+            {
+                _unloadedCleanly = freed;
+
+                if (freed)
+                {
+                    State.Kind = PluginStateKind.StoppedForced;
+                    State.ErrorCode = null;
+                    State.Detail = null;
+                }
+                else
+                {
+                    // 如实显示：没调作者代码，残留只会比正常退出更多，不假装回收干净
+                    State.Kind = PluginStateKind.Residue;
+                    State.ErrorCode = PluginErrors.UnloadResidue;
+                    State.Detail = "强制关闭后内存仍未释放，重启后彻底卸载";
+                }
+
+                Monitor.PulseAll(_gate);
+            }
+
+            // 返回已定案的那一份：本线程自己算的 freed 可能已被先到者推翻
+            conclusion = _unloadedCleanly.Value;
+        }
+
+        if (conclusion)
+        {
+            Logger.Log(LogLevel.Info, $"[plugin:{Id}] 已强制关闭并卸载");
+        }
+        else
+        {
+            // 残留那一句 Warn 由 PluginLoadContext.Unload() 内部已打，这里不再重复第二遍
+            Logger.Log(LogLevel.Warning, $"[plugin:{Id}] 强制关闭后装配上下文未回收");
+        }
+
+        return conclusion;
+    }
+
+    /// <summary>
+    /// 独立栈帧里丢掉宿主手里的实例与 Track 清单引用，不调用任何作者代码。
+    /// </summary>
+    /// <remarks>
+    /// 这里刻意不调 Exit 与 Dispose：本入口正是给「它们挂死或抛异常」准备的，再调一次等于没有入口。
+    /// 但引用必须丢干净，实例与 Track 条目都是插件类型，留着会把装配上下文钉住，回收判定必然失败。
+    /// 代价是插件登记的资源不会被撤销，残留由调用方按 State 如实呈现。
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void DropReferences()
+    {
+        lock (_gate)
+        {
+            _instance = null;
+            _resources.Clear();
+        }
     }
 
     /// <summary>
@@ -322,7 +429,7 @@ internal sealed class PluginHost : IDisposable
         ArgumentNullException.ThrowIfNull(resource);
         lock (_gate)
         {
-            if (_exiting)
+            if (_exiting || _forced)
             {
                 throw new InvalidOperationException($"插件 {Id} 已开始退出，不能再登记副作用");
             }
@@ -366,7 +473,7 @@ internal sealed class PluginHost : IDisposable
                 $"前置插件 {pluginId} 不存在");
         }
 
-        if (upstream.Kind == PluginStateKind.Stopped)
+        if (upstream.Kind is PluginStateKind.Stopped or PluginStateKind.StoppedForced)
         {
             throw new PluginDependencyException(pluginId, DependencyFailure.Disabled,
                 $"前置插件 {pluginId} 已被物理关闭");

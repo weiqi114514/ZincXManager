@@ -1,9 +1,12 @@
 using System; // Guid、Environment、StringComparison、Action
 using System.Collections.Generic; // List
 using System.IO; // Path、Directory、File、TextWriter、StringWriter
+using System.IO.Compression; // ZipArchive、ZipArchiveMode：命令层要真的改名 zip 包
+using System.Reflection; // MethodInfo：命令表分发入口是私有方法
 using System.Text; // UTF8Encoding、Encoding
 using System.Threading.Tasks; // Task
 using ZincXManagerServer.Plugins; // PluginRegistry、PluginManifest、DependencyGraph、GraphReject、DependencyGraphResult、PluginState、PluginStateKind、PluginErrors
+using ZincXManagerShared.Command; // CommandHandler：注册与最长前缀分发走真命令表
 using ZincXManagerShared.Logging; // Logger、LogLevel
 
 namespace ZincXManagerTests;
@@ -40,6 +43,11 @@ public static class PluginRegistrySuite
             ReservedIdCollision(r, root, marker);
             WaitingDeps(r, root, marker);
             ProductionProxyWiring(r, root, marker);
+            ReloadAllRescans(r, root, marker);
+            ReloadOneFailsKeepsOld(r, root, marker);
+            HotReloadGate(r, root, marker);
+            DisableCascadeAndEnable(r, root, marker);
+            DisableForceAndMemory(r, root, marker);
         }
         catch (Exception ex)
         {
@@ -368,6 +376,317 @@ public static class PluginRegistrySuite
         r.Add("生产链路：停止后 Host 数为 0", PluginRegistry.Hosts.Count == 0, "实际 " + PluginRegistry.Hosts.Count);
     }
 
+    /// <summary>⑪ reload 无参：重扫目录，重启后新丢进来的包被编译并进入。</summary>
+    /// <param name="r">总表。</param>
+    /// <param name="root">本轮临时根目录。</param>
+    /// <param name="marker">标记文件路径。</param>
+    private static void ReloadAllRescans(SuiteResult r, string root, string marker)
+    {
+        string pluginRoot = Path.Combine(root, "reload-all-root");
+        WritePlugin(pluginRoot, "alpha", "alpha", requires: null, version: "1.0.0");
+        if (File.Exists(marker)) File.Delete(marker);
+
+        bool started = PluginRegistry.StartAt(pluginRoot);
+        r.Add("reload 全量：StartAt 返回 true", started, "返回 " + started);
+        r.Add("reload 全量：启动时只有 1 个包", PluginRegistry.Hosts.Count == 1,
+            "实际 " + PluginRegistry.Hosts.Count);
+
+        // 新包在启动之后才落盘：只有重扫目录才会被发现
+        WriteZipPlugin(pluginRoot, "latecomer", requires: null, hotReload: true);
+
+        string output = RunCommand("reload");
+        r.Add("reload 全量：输出「重扫完成：发现 2 个包，运行 2 个」",
+            output.Contains("重扫完成：发现 2 个包，运行 2 个", StringComparison.Ordinal), Tail(output));
+        r.Add("reload 全量：新包运行中",
+            FindState("latecomer")?.Kind == PluginStateKind.Running, DescribeAll());
+        r.Add("reload 全量：两个宿主都在跑", PluginRegistry.Hosts.Count == 2,
+            "实际 " + PluginRegistry.Hosts.Count);
+        r.Add("reload 全量：老包真的重启了（Enter 写第 2 次、Exit 写 1 次）",
+            CountOf(ReadLines(marker), "enter alpha") == 2 && CountOf(ReadLines(marker), "exit alpha") == 1,
+            string.Join(" | ", ReadLines(marker)));
+        r.Note("[实测] reload 全量 " + Tail(output));
+
+        PluginRegistry.Stop();
+    }
+
+    /// <summary>⑫ reload 带 id：源码改坏后编译失败，旧实例继续服役（不卸载、不重进）。</summary>
+    /// <param name="r">总表。</param>
+    /// <param name="root">本轮临时根目录。</param>
+    /// <param name="marker">标记文件路径。</param>
+    private static void ReloadOneFailsKeepsOld(SuiteResult r, string root, string marker)
+    {
+        string pluginRoot = Path.Combine(root, "reload-one-root");
+        WriteZipPlugin(pluginRoot, "steady", requires: null, hotReload: true);
+        if (File.Exists(marker)) File.Delete(marker);
+
+        bool started = PluginRegistry.StartAt(pluginRoot);
+        r.Add("reload 单个：StartAt 返回 true", started, "返回 " + started);
+        r.Add("reload 单个：启动即运行中",
+            FindState("steady")?.Kind == PluginStateKind.Running, DescribeAll());
+        r.Add("reload 单个：Enter 写了 1 次", CountOf(ReadLines(marker), "enter steady") == 1,
+            string.Join(" | ", ReadLines(marker)));
+
+        // 改坏源码：没有导出契约，门 2/3/4 照样过，编译期折 E130
+        CreateZip(Path.Combine(pluginRoot, "steady.zip"), new Dictionary<string, byte[]>
+        {
+            ["plugin.json"] = new UTF8Encoding(false).GetBytes(ManifestJson("steady", requires: null, version: "1.0.0", hotReload: true)),
+            ["Plugin.cs"] = new UTF8Encoding(false).GetBytes(BrokenSource),
+        });
+
+        string output = RunCommand("reload", "steady");
+        r.Add("reload 单个：编译失败打 E130", output.Contains("编译失败：E130", StringComparison.Ordinal), Tail(output));
+        r.Add("reload 单个：文案带「旧实例继续服役」", output.Contains("旧实例继续服役", StringComparison.Ordinal), Tail(output));
+        r.Add("reload 单个：旧实例仍是运行中且宿主还在",
+            FindState("steady")?.Kind == PluginStateKind.Running && PluginRegistry.Hosts.Count == 1, DescribeAll());
+        r.Add("reload 单个：旧实例没被卸（Exit 0 次、Enter 仍 1 次）",
+            CountOf(ReadLines(marker), "exit steady") == 0 && CountOf(ReadLines(marker), "enter steady") == 1,
+            string.Join(" | ", ReadLines(marker)));
+        r.Note("[实测] reload 单个 " + Tail(output));
+
+        PluginRegistry.Stop();
+    }
+
+    /// <summary>⑬ hotReload 门：false 时 reload 与 enable 逐字被拒，disable 与 -f 永远放行。</summary>
+    /// <param name="r">总表。</param>
+    /// <param name="root">本轮临时根目录。</param>
+    /// <param name="marker">标记文件路径。</param>
+    private static void HotReloadGate(SuiteResult r, string root, string marker)
+    {
+        string pluginRoot = Path.Combine(root, "hot-gate-root");
+        WriteZipPlugin(pluginRoot, "strict", requires: null, hotReload: false);
+        if (File.Exists(marker)) File.Delete(marker);
+
+        string zipPath = Path.Combine(pluginRoot, "strict.zip");
+        string disabledPath = zipPath + PluginRegistry.DisabledSuffix;
+
+        bool started = PluginRegistry.StartAt(pluginRoot);
+        r.Add("热重载门：hotReload 为 false 也照常启动", started && FindState("strict")?.Kind == PluginStateKind.Running,
+            "返回 " + started + " / " + DescribeAll());
+
+        string reloadOutput = RunCommand("reload", "strict");
+        r.Add("热重载门：reload 被拒且文案逐字",
+            reloadOutput.Contains("该插件不允许热重载（strict 的 plugin.json 里 hotReload 为 false），请重启 ZXMS", StringComparison.Ordinal),
+            Tail(reloadOutput));
+        r.Add("热重载门：reload 被拒后仍是运行中、包名没动",
+            FindState("strict")?.Kind == PluginStateKind.Running && PluginRegistry.Hosts.Count == 1
+            && File.Exists(zipPath) && !File.Exists(disabledPath), DescribeAll());
+
+        string enableOutput = RunCommand("plugins", "enable", "strict");
+        r.Add("热重载门：enable 被拒且文案逐字",
+            enableOutput.Contains("strict 不允许运行期加载（plugin.json 里 hotReload 为 false），请重启 ZXMS", StringComparison.Ordinal),
+            Tail(enableOutput));
+        r.Add("热重载门：enable 被拒不改动任何文件",
+            File.Exists(zipPath) && !File.Exists(disabledPath),
+            "原件 " + File.Exists(zipPath) + " / .dis " + File.Exists(disabledPath));
+
+        string disableOutput = RunCommand("plugins", "disable", "strict");
+        r.Add("热重载门：disable 不受 hotReload 限制，照样改名",
+            File.Exists(disabledPath) && !File.Exists(zipPath),
+            "原件 " + File.Exists(zipPath) + " / .dis " + File.Exists(disabledPath));
+        r.Add("热重载门：disable 后状态是已关闭（物理）",
+            FindState("strict")?.Kind == PluginStateKind.Stopped, DescribeAll());
+        r.Add("热重载门：disable 输出带改名结果",
+            disableOutput.Contains("已改名为 strict.zip.dis", StringComparison.Ordinal), Tail(disableOutput));
+
+        string enableAgain = RunCommand("plugins", "enable", "strict");
+        r.Add("热重载门：关闭后 enable 仍被拒，文件保持 .dis",
+            enableAgain.Contains("不允许运行期加载（plugin.json 里 hotReload 为 false）", StringComparison.Ordinal)
+            && File.Exists(disabledPath) && !File.Exists(zipPath), Tail(enableAgain));
+
+        PluginRegistry.Stop();
+    }
+
+    /// <summary>⑭ disable 改名 + 下游级联进「临时禁用：上游已关闭」，enable 后下游自动回运行中。</summary>
+    /// <param name="r">总表。</param>
+    /// <param name="root">本轮临时根目录。</param>
+    /// <param name="marker">标记文件路径。</param>
+    private static void DisableCascadeAndEnable(SuiteResult r, string root, string marker)
+    {
+        string pluginRoot = Path.Combine(root, "cascade-root");
+        WriteZipPlugin(pluginRoot, "upstream", requires: null, hotReload: true);
+        WriteZipPlugin(pluginRoot, "downstream", """[ { "id": "upstream", "version": ">=1.0.0" } ]""", hotReload: true);
+        if (File.Exists(marker)) File.Delete(marker);
+
+        string upstreamZip = Path.Combine(pluginRoot, "upstream.zip");
+        string upstreamDis = upstreamZip + PluginRegistry.DisabledSuffix;
+
+        bool started = PluginRegistry.StartAt(pluginRoot);
+        r.Add("级联：StartAt 返回 true 且两个都运行中",
+            started && PluginRegistry.Hosts.Count == 2 && AllRunning(),
+            "返回 " + started + " / " + DescribeAll());
+
+        string disableOutput = RunCommand("plugins", "disable", "upstream");
+        r.Add("级联：上游包改名为 upstream.zip.dis",
+            File.Exists(upstreamDis) && !File.Exists(upstreamZip),
+            "原件 " + File.Exists(upstreamZip) + " / .dis " + File.Exists(upstreamDis));
+        r.Add("级联：输出带「已改名为 upstream.zip.dis」",
+            disableOutput.Contains("已改名为 upstream.zip.dis", StringComparison.Ordinal), Tail(disableOutput));
+        r.Add("级联：上游状态是已关闭（物理）",
+            FindState("upstream")?.Kind == PluginStateKind.Stopped, DescribeAll());
+
+        PluginState? downstream = FindState("downstream");
+        r.Add("级联：下游落成 WaitingDeps", downstream is not null && downstream.Kind == PluginStateKind.WaitingDeps,
+            downstream?.Kind.ToString() ?? "没找到");
+        r.Add("级联：下游文案逐字「临时禁用：上游已关闭 upstream」",
+            downstream is not null && string.Equals(downstream.Describe(), "临时禁用：上游已关闭 upstream", StringComparison.Ordinal),
+            downstream?.Describe() ?? "null");
+        r.Add("级联：下游宿主真的被卸掉（不是只改状态字符串）",
+            PluginRegistry.Hosts.Count == 0 && PluginRegistry.StartOrder.Count == 0,
+            "Host " + PluginRegistry.Hosts.Count + " / StartOrder " + PluginRegistry.StartOrder.Count);
+        r.Add("级联：下游的 Exit 被调用过",
+            CountOf(ReadLines(marker), "exit downstream") == 1, string.Join(" | ", ReadLines(marker)));
+        r.Note("[实测] 级联 " + (downstream?.Describe() ?? "null") + " / " + Tail(disableOutput));
+
+        string enableOutput = RunCommand("plugins", "enable", "upstream");
+        r.Add("级联：装回原名 upstream.zip",
+            File.Exists(upstreamZip) && !File.Exists(upstreamDis),
+            "原件 " + File.Exists(upstreamZip) + " / .dis " + File.Exists(upstreamDis));
+        r.Add("级联：上游回到运行中",
+            FindState("upstream")?.Kind == PluginStateKind.Running, DescribeAll());
+        r.Add("级联：下游自动回运行中（一次拓扑传播，没重启）",
+            FindState("downstream")?.Kind == PluginStateKind.Running && PluginRegistry.Hosts.Count == 2,
+            DescribeAll());
+        r.Add("级联：下游重新 Enter 写了第 2 次",
+            CountOf(ReadLines(marker), "enter downstream") == 2, string.Join(" | ", ReadLines(marker)));
+        r.Add("级联：enable 输出带装回结果",
+            enableOutput.Contains("已装回 upstream.zip", StringComparison.Ordinal), Tail(enableOutput));
+
+        PluginRegistry.Stop();
+    }
+
+    /// <summary>⑮ disable -f 跳过作者 Exit、状态由 ForceExit 收口；mem 逐行格式；目录形态关闭跨 reload 保留。</summary>
+    /// <param name="r">总表。</param>
+    /// <param name="root">本轮临时根目录。</param>
+    /// <param name="marker">标记文件路径。</param>
+    private static void DisableForceAndMemory(SuiteResult r, string root, string marker)
+    {
+        string pluginRoot = Path.Combine(root, "force-mem-root");
+        WriteZipPlugin(pluginRoot, "forcedone", requires: null, hotReload: true);
+        WriteZipPlugin(pluginRoot, "memtarget", requires: null, hotReload: true);
+        WritePlugin(pluginRoot, "dirclosed", "dirclosed", requires: null, version: "1.0.0", hotReload: true);
+        if (File.Exists(marker)) File.Delete(marker);
+
+        string forcedZip = Path.Combine(pluginRoot, "forcedone.zip");
+        string forcedDis = forcedZip + PluginRegistry.DisabledSuffix;
+        string dirPath = Path.Combine(pluginRoot, "dirclosed");
+
+        bool started = PluginRegistry.StartAt(pluginRoot);
+        r.Add("-f 与 mem：StartAt 返回 true 且三个都运行中",
+            started && PluginRegistry.Hosts.Count == 3 && AllRunning(),
+            "返回 " + started + " / " + DescribeAll());
+
+        string memOutput = RunCommand("plugins", "mem");
+        r.Add("mem：运行中那一行逐字「[plugin] forcedone 状态=运行中 宿主=有 装配上下文=存活」",
+            memOutput.Contains("[plugin] forcedone 状态=运行中 宿主=有 装配上下文=存活", StringComparison.Ordinal),
+            Tail(memOutput));
+        r.Add("mem：每个插件各一行（三条都在）",
+            memOutput.Contains("[plugin] memtarget 状态=", StringComparison.Ordinal)
+            && memOutput.Contains("[plugin] dirclosed 状态=", StringComparison.Ordinal), Tail(memOutput));
+        r.Add("mem：行尾只有存活/已回收两种写法",
+            LineStartingWith(memOutput, "[plugin] forcedone") is string line
+            && (line.EndsWith("装配上下文=存活", StringComparison.Ordinal) || line.EndsWith("装配上下文=已回收", StringComparison.Ordinal)),
+            LineStartingWith(memOutput, "[plugin] forcedone"));
+        r.Note("[实测] mem " + LineStartingWith(memOutput, "[plugin] forcedone"));
+
+        string forceOutput = RunCommand("plugins", "disable", "forcedone", "-f");
+        r.Add("-f：包改名为 forcedone.zip.dis",
+            File.Exists(forcedDis) && !File.Exists(forcedZip),
+            "原件 " + File.Exists(forcedZip) + " / .dis " + File.Exists(forcedDis));
+        r.Add("-f：输出带「已强制关闭」",
+            forceOutput.Contains("强制关闭", StringComparison.Ordinal), Tail(forceOutput));
+
+        PluginState? forced = FindState("forcedone");
+        r.Add("-f：状态由 ForceExit 收口（StoppedForced 或 Residue）",
+            forced is not null && (forced.Kind == PluginStateKind.StoppedForced || forced.Kind == PluginStateKind.Residue),
+            forced?.Kind.ToString() ?? "没找到");
+        r.Add("-f：Detail 没被命令层覆盖成「物理关闭：包已改名为 .dis」",
+            forced is not null && !string.Equals(forced.Detail, "物理关闭：包已改名为 " + PluginRegistry.DisabledSuffix, StringComparison.Ordinal),
+            forced?.Detail ?? "null");
+        r.Add("-f：跳过了作者的 Exit（标记文件里没有 exit forcedone）",
+            CountOf(ReadLines(marker), "exit forcedone") == 0, string.Join(" | ", ReadLines(marker)));
+        r.Add("-f：另一个插件不受影响，仍在跑",
+            FindState("memtarget")?.Kind == PluginStateKind.Running && PluginRegistry.Hosts.Count == 2, DescribeAll());
+
+        string memAfter = RunCommand("plugins", "mem");
+        r.Add("mem：关闭后那一行是 宿主=无",
+            LineStartingWith(memAfter, "[plugin] forcedone").Contains(" 宿主=无 ", StringComparison.Ordinal),
+            LineStartingWith(memAfter, "[plugin] forcedone"));
+        r.Note("[实测] mem 关闭后 " + LineStartingWith(memAfter, "[plugin] forcedone"));
+        r.Note("[实测] -f " + Tail(forceOutput));
+
+        // 目录形态改不了名：关闭只落内存态，而且要跨 reload 保留
+        string dirOutput = RunCommand("plugins", "disable", "dirclosed");
+        r.Add("目录形态：包没有改名（原件还在、没有 .dis）",
+            Directory.Exists(dirPath) && !Directory.Exists(dirPath + PluginRegistry.DisabledSuffix),
+            "原件 " + Directory.Exists(dirPath) + " / .dis " + Directory.Exists(dirPath + PluginRegistry.DisabledSuffix));
+        r.Add("目录形态：输出带「不能改名，已标记内存态关闭」",
+            dirOutput.Contains("不能改名，已标记内存态关闭", StringComparison.Ordinal), Tail(dirOutput));
+        r.Add("目录形态：状态是已关闭（物理）",
+            FindState("dirclosed")?.Kind == PluginStateKind.Stopped, DescribeAll());
+
+        string reloadOutput = RunCommand("reload");
+        r.Add("目录形态：reload 之后仍是关闭（内存态没被重扫洗掉）",
+            FindState("dirclosed")?.Kind == PluginStateKind.Stopped,
+            FindState("dirclosed")?.Describe() ?? "没找到");
+        r.Add("目录形态：reload 输出带「目录形态的关闭状态已保留：dirclosed」",
+            reloadOutput.Contains("目录形态的关闭状态已保留：dirclosed", StringComparison.Ordinal), Tail(reloadOutput));
+        r.Note("[实测] 目录形态 " + (FindState("dirclosed")?.Describe() ?? "null"));
+
+        string dirEnable = RunCommand("plugins", "enable", "dirclosed");
+        r.Add("目录形态：enable 取消标记并回到运行中",
+            FindState("dirclosed")?.Kind == PluginStateKind.Running, DescribeAll());
+        r.Add("目录形态：enable 输出带「取消内存态关闭标记」",
+            dirEnable.Contains("取消内存态关闭标记", StringComparison.Ordinal), Tail(dirEnable));
+
+        PluginRegistry.Stop();
+    }
+
+    /// <summary>通过命令表原文驱动一条命令，返回这一轮的控制台输出。</summary>
+    /// <param name="parts">命令与参数，例如 <c>plugins disable upstream -f</c>。</param>
+    /// <returns>日志文本。</returns>
+    /// <remarks>
+    /// 走 CommandHandler.Dispatch 而不是直调 PluginRegistry 的私有方法：命令名与最长前缀匹配
+    /// 也在这条链路上，绕过去就测不到注册是否接对。
+    /// </remarks>
+    private static string RunCommand(params string[] parts)
+    {
+        CommandHandler handler = new();
+        PluginRegistry.RegisterCommands(handler);
+        MethodInfo dispatch = typeof(CommandHandler).GetMethod("Dispatch", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("CommandHandler 里找不到私有方法 Dispatch");
+        return CaptureConsole(() => dispatch.Invoke(handler, new object[] { parts }));
+    }
+
+    /// <summary>取第一条以给定前缀开头的行；没有返回空串。</summary>
+    /// <param name="text">控制台全文。</param>
+    /// <param name="prefix">行首前缀。</param>
+    /// <returns>整行文本。</returns>
+    private static string LineStartingWith(string text, string prefix)
+    {
+        foreach (string raw in text.Split('\n'))
+        {
+            string line = raw.TrimEnd('\r');
+            int at = line.IndexOf(prefix, StringComparison.Ordinal);
+            if (at >= 0) return line[at..];
+        }
+
+        return string.Empty;
+    }
+
+    /// <summary>编译不过的源码：入口类完整，Enter 里引用了不存在的名字。</summary>
+    private const string BrokenSource = """
+    using ZincXManager.PluginApi;  // IZxmPlugin、IPluginContext、IPluginService
+
+    public sealed class BrokenPlugin : IZxmPlugin
+    {
+        public IPluginService? Enter(IPluginContext ctx) => 不存在的名字;
+
+        public void Exit()
+        {
+        }
+    }
+    """;
+
     /// <summary>写一个清单加若干文件（相对路径 → 内容）的插件包。</summary>
     /// <param name="pluginRoot">包根目录。</param>
     /// <param name="directoryName">包目录名。</param>
@@ -392,11 +711,14 @@ public static class PluginRegistrySuite
     /// <param name="id">清单 id。</param>
     /// <param name="requires">requires 数组文本，null 表示不写。</param>
     /// <param name="version">清单 version。</param>
-    private static void WritePlugin(string pluginRoot, string directoryName, string id, string? requires, string version)
+    /// <param name="hotReload">清单 hotReload；默认 false，需要跑 reload / enable 的用例显式打开。</param>
+    private static void WritePlugin(string pluginRoot, string directoryName, string id, string? requires, string version,
+        bool hotReload = false)
     {
         string directory = Path.Combine(pluginRoot, directoryName);
         Directory.CreateDirectory(directory);
-        File.WriteAllText(Path.Combine(directory, "plugin.json"), ManifestJson(id, requires, version), new UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(directory, "plugin.json"), ManifestJson(id, requires, version, hotReload: hotReload),
+            new UTF8Encoding(false));
         File.WriteAllText(Path.Combine(directory, "Plugin.cs"), PluginSource, new UTF8Encoding(false));
     }
 
@@ -410,8 +732,45 @@ public static class PluginRegistrySuite
         File.WriteAllText(Path.Combine(directory, "Plugin.cs"), ContractWithBadSource, new UTF8Encoding(false));
     }
 
+    /// <summary>写一个 zip 形态的插件包：清单 + 源码压进 <c>{id}.zip</c>。</summary>
+    /// <param name="pluginRoot">包根目录。</param>
+    /// <param name="id">插件 id，同时是 zip 文件名。</param>
+    /// <param name="requires">requires 数组文本，null 表示不写。</param>
+    /// <param name="hotReload">清单 hotReload 字段。</param>
+    private static void WriteZipPlugin(string pluginRoot, string id, string? requires, bool hotReload)
+    {
+        string manifest = ManifestJson(id, requires, "1.0.0", hotReload: hotReload);
+        CreateZip(Path.Combine(pluginRoot, id + ".zip"), new Dictionary<string, byte[]>
+        {
+            ["plugin.json"] = new UTF8Encoding(false).GetBytes(manifest),
+            ["Plugin.cs"] = new UTF8Encoding(false).GetBytes(PluginSource),
+        });
+    }
+
+    /// <summary>造一个 zip；测试侧写完即释放句柄，改名才不会被占用。</summary>
+    /// <param name="path">zip 路径。</param>
+    /// <param name="entries">包内条目，键是包内相对路径。</param>
+    private static void CreateZip(string path, IDictionary<string, byte[]> entries)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        using FileStream stream = File.Create(path);
+        using var archive = new ZipArchive(stream, ZipArchiveMode.Create);
+        foreach (KeyValuePair<string, byte[]> pair in entries)
+        {
+            ZipArchiveEntry entry = archive.CreateEntry(pair.Key);
+            using Stream entryStream = entry.Open();
+            entryStream.Write(pair.Value, 0, pair.Value.Length);
+        }
+    }
+
     /// <summary>拼一份九字段清单。</summary>
-    private static string ManifestJson(string id, string? requires, string version, string? files = null)
+    /// <param name="id">插件 id。</param>
+    /// <param name="requires">requires 数组文本，null 表示不写。</param>
+    /// <param name="version">清单 version。</param>
+    /// <param name="files">files 数组文本，null 用默认的单文件。</param>
+    /// <param name="hotReload">hotReload 字段；不写时缺省 false，这里只在要放行时显式写 true。</param>
+    private static string ManifestJson(string id, string? requires, string version, string? files = null,
+        bool hotReload = false)
     {
         return $$"""
         {
@@ -421,6 +780,7 @@ public static class PluginRegistrySuite
           "description": "套件 38 的测试插件",
           "zxm": ">=0.0.0",
           "loader": [ 1 ],
+          "hotReload": {{(hotReload ? "true" : "false")}},
           "files": {{files ?? """[ { "path": "Plugin.cs" } ]"""}}
           {{(requires is null ? string.Empty : ",\n  \"requires\": " + requires)}}
         }

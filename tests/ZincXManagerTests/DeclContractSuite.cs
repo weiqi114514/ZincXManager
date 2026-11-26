@@ -190,7 +190,7 @@ public static class DeclContractSuite
         ExpectShape(r, "接口带 get-only 属性 → 放行(生成器会产出 get:名 通道)", "public interface IContract { string Name { get; } }", null, null);
         ExpectShape(r, "接口带事件 → E160(跨插件没有反向回调)", "public interface IContract { event System.Action Done; }",
             PluginErrors.ContractShape,
-            "导出命名空间 demo_plugin 里的 IContract.Done 是事件，跨插件不支持。请改成方法：Subscribe(Action<T> cb) / Unsubscribe(Action<T> cb)");
+            "导出命名空间 demo_plugin 里的 IContract.Done 是事件，跨插件不支持。跨插件只有单向调用通道，没有反向回调；请改成方法（提供方收回调、消费者自己轮询），例如 Send 与 LastMessage");
         ExpectShape(r, "接口带嵌套类 → E160 文案指名成员种类",
             "public interface IContract { sealed class Nested { } }", PluginErrors.ContractShape,
             "导出命名空间 demo_plugin 里的 IContract 里有 ClassDeclaration，接口只许字段以外的契约成员");

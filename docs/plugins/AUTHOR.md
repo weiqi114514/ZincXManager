@@ -111,7 +111,7 @@ id 是 `qqbot`、命名空间是 `QqBot` 可以通过，第一段比较不区分
 导出命名空间里只许放五种东西：`interface`、`enum`、`sealed` 纯数据 `class`、`sealed` 纯数据 `record`、`delegate`；越界的都报 E160（实现类、未 `sealed` 的类、`record struct`、方法、有构造体的类）。
 `interface` 里能跨插件调用的成员只有方法（返回 `void` / `bool` / `string` / `int`，参数最多 2 个且都是 `string`）与只读属性（返回 `bool` / `string` / `int`）。
 接口成员能跨插件用的只有方法（返回 `void` / `bool` / `string` / `int`，参数最多 2 个且都是 `string`）与只读属性（返回 `bool` / `string` / `int`）。
-事件在**门 4 就被拒**，报 E160：「导出命名空间 QqBot 里的 IQqBot.Received 是事件，跨插件不支持。请改成方法：Subscribe(Action&lt;string&gt; cb) / Unsubscribe(Action&lt;string&gt; cb)」；跨插件只有 `Invoke` 一条单向字符串通道，前置无法反向回调消费者。带 `set` 的属性同样是 E160，轮不到生成器。
+事件在**门 4 就被拒**，报 E160：「导出命名空间 QqBot 里的 IQqBot.Received 是事件，跨插件不支持。跨插件只有单向调用通道，没有反向回调；请改成方法（提供方收回调、消费者自己轮询），例如 Send 与 LastMessage」；跨插件只有 `Invoke` 一条单向字符串通道，前置无法反向回调消费者，`Action<T>` 之类的委托也传不过去。带 `set` 的属性同样是 E160，轮不到生成器。
 其余越界成员由生成器兜底报错并落 E130：泛型或静态方法 → ZXMGEN021/ZXMGEN027，参数不是 2 个 string → ZXMGEN022，返回类型不在白名单 → ZXMGEN023/ZXMGEN024。规矩是门 4 放行的每种成员生成器都必须能生成，生成器生成不了的门 4 必须拒。
 
 生产者侧写实现类和入口类，实现类必须在**不导出**的命名空间里：
@@ -224,7 +224,7 @@ public sealed class WelcomePlugin : IZxmPlugin
 | E143 | `EntryNotConstructible` | 入口非 public、无公开无参构造、有 `Main` 或顶层语句、构造实例不是 `IZxmPlugin` | 改成 `public sealed class` + 公开无参构造，删掉 `Main` |
 | E144 | `ChannelMixed` | `files[]` 里声明了 `.dll` | 源码走 `files[]`，程序集放 `lib/` |
 | E145 | `ProxyMismatch` | `[ZxmService]` 与导出接口实现不双向对应 | 实现类打标记且实现导出接口 |
-| E160 | `ContractShape` | 导出命名空间放了实现类/未 `sealed` 类/方法/构造体；接口里写事件或可写属性；消费者 `using` 了前置没导出的命名空间 | 实现挪出导出命名空间；事件改成 Subscribe/Unsubscribe 方法 |
+| E160 | `ContractShape` | 导出命名空间放了实现类/未 `sealed` 类/方法/构造体；接口里写事件或可写属性；消费者 `using` 了前置没导出的命名空间 | 实现挪出导出命名空间；事件改成方法（提供方收回调、消费者自己轮询），例如 Send 与 LastMessage |
 | E161 | `UsingUndeclared` | `using` 了某前置的导出命名空间，`requires` 里没有它 | 补 `requires` |
 | E162 | `InvokeFailed` | 调用 `Invoke` 抛异常 | 让 `Invoke` 内部收住异常，返回值而不是抛 |
 | E163 | `EnterFailed` | `Enter` 抛非依赖类异常；载入期构造抛错 | 把 `Enter` 里的初始化包进 try，或 `Track` 资源 |
@@ -247,10 +247,10 @@ public sealed class WelcomePlugin : IZxmPlugin
 ## 九、未确认
 
 1. `IZxmPlugin.cs` 的 `Exit` 注释写「退出：宿主撤销完所有 Track 资源后调用一次」，实现里是先 `Exit()` 再 `Dispose()` 再清 `Track`；本文按实现写。
-2. `ctx.Service<T>` 的代理工厂表在生产路径上没有接线：`PluginRegistry.CreateHost` 调 `new PluginHost(manifest, loadContext, instance, _dependencies)` 只传四个参数，`proxyFactories` 落在默认空表；仓库里只有 `tests/ZincXManagerTests/GeneratorSuite.cs` 反射读 `PluginBootstrap.ProxyFactories`。所以第五节例子在真机可能抛 `NoProxy`，需先修接线。
+2. `ctx.Service<T>` 的代理工厂表已接线：`PluginRegistry.CreateHost` 用 `ReadProxyFactories` 反射读 `ZincXManager.PluginApi.Generated.PluginBootstrap.ProxyFactories`，`GeneratorSuite` 与真机各验一遍。
 3. E162 目前只有常量定义，没有任何产码点；表里那条是设计意图。
-4. `lib/*.dll` 的加载路由（`LoadFromAssemblyPath`）属未落地项，`PluginLoadContext.Load` 一律返回 null。
-5. `reload`、`plugins info <id>`、`plugins mem`、`plugins errors`、`plugins disable/enable`、`config <插件ID>` 尚未实现；`RegisterCommands` 当前只注册 `plugins` 一条。
+4. `lib/*.dll` 的加载路由已落地：`PluginLoadContext.BuildLibMap` 在建宿主时按包内路径建「程序集名 → 绝对路径」表，`Load` 命中就用 `LoadFromAssemblyPath`。zip 形态没有真实目录，lib 只对目录形态生效。
+5. `reload`、`plugins info <id>`、`plugins mem`、`plugins errors`、`plugins disable/enable`、`config <插件ID>`：`reload` 与 `plugins disable/enable` 已实现；`plugins info/mem/errors` 与 `config <插件ID>` 未实现。
 6. `IPluginContext` 没有 `Config` 与 `Data`；方案文档里的这两面还没写进接口。
-7. `PluginIdentity.ApiVersion` 恒为 0，其注释仍提「清单里的 provides.api」，该字段已在清单里删除。
-8. 契约 `interface` 里写事件会被门 4 拒（E160），`03-示例包` 的 `qqbot` 契约正好带事件，直接拿来当前置会过不了检查。
+7. `PluginIdentity` 的 `ApiVersion` 字段已删除（清单里没有 `provides.api` 这个概念）。
+8. 契约 `interface` 里写事件会被门 4 拒（E160）；`03-示例包` 的 `qqbot` 契约已改成 `Send` + `LastMessage`，可直接当前置。

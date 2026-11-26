@@ -466,9 +466,13 @@ internal sealed class PluginCompiler
         return true;
     }
 
-    /// <summary>把诊断列表拼成多行文案；超过上限折叠计数。</summary>
+    /// <summary>把诊断列表拼成多行文案：文件(行,列) + 错误码 + 源码行 + 脱字符；超过上限折叠计数。</summary>
     /// <param name="diagnostics">已排序的诊断。</param>
     /// <returns>中文文案。</returns>
+    /// <remarks>
+    /// 方案 §十五 第 4 条要求「E130 + 文件:行:列 + 源码行 + 脱字符」，所以每条诊断都要带出出错那一行原文，
+    /// 并在列位置下方补 <c>^</c>。Roslyn 自带的 <c>Diagnostic.ToString()</c> 只有路径与行列，不满足这条。
+    /// </remarks>
     private string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics)
     {
         var lines = new List<string>();
@@ -478,6 +482,7 @@ internal sealed class PluginCompiler
             total++;
             if (lines.Count >= MaxDiagnosticsShown) continue;
             lines.Add(Sanitize(diagnostic.ToString()));
+            AppendSourceLine(lines, diagnostic);
         }
 
         if (total > lines.Count)
@@ -486,6 +491,39 @@ internal sealed class PluginCompiler
         }
 
         return string.Join('\n', lines);
+    }
+
+    /// <summary>补出诊断所在源码行与列位置下的脱字符；取不到源码时静默跳过。</summary>
+    /// <param name="lines">已拼好的文案行。</param>
+    /// <param name="diagnostic">诊断。</param>
+    /// <remarks>
+    /// 脱字符对齐按字符数算，制表符按一个字符计：宿主日志是纯文本终端，不做等宽补白。
+    /// </remarks>
+    private static void AppendSourceLine(List<string> lines, Diagnostic diagnostic)
+    {
+        Location location = diagnostic.Location;
+        if (location.IsInSource == false || location.SourceTree is null)
+        {
+            return;
+        }
+
+        Microsoft.CodeAnalysis.Text.SourceText text = location.SourceTree.GetText();
+        Microsoft.CodeAnalysis.Text.LinePositionSpan span = location.GetLineSpan().Span;
+        int lineIndex = span.Start.Line;
+        if (lineIndex < 0 || lineIndex >= text.Lines.Count)
+        {
+            return;
+        }
+
+        string sourceLine = text.Lines[lineIndex].ToString();
+        if (sourceLine.Length == 0)
+        {
+            return;
+        }
+
+        lines.Add("  " + sourceLine.TrimEnd());
+        int column = Math.Max(0, Math.Min(span.Start.Character, sourceLine.Length));
+        lines.Add("  " + new string(' ', column) + "^");
     }
 
     /// <summary>防御性清洗：万一某个诊断带出本机目录，替换成占位符。</summary>

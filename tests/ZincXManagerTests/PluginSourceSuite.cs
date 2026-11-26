@@ -36,6 +36,7 @@ public static class PluginSourceSuite
             NoLimitsAnyMore(r, root);
             PathGuardsRemoved(r, root);
             LibraryRegistration(r, root);
+            LibraryPathsStayRelative(r, root);
             DirectoryForm(r, root);
             ManifestAtRootOnly(r, root);
             StaticPathHelpers(r);
@@ -277,6 +278,46 @@ public static class PluginSourceSuite
         r.AddTrue("目录形态 lib/ 不进 Entries",
             dirSource is not null && dirSource.Entries.Count == 1,
             dirSource is null ? "(null)" : string.Join(" | ", dirSource.Entries));
+    }
+
+    /// <summary>
+    /// 库路径一律是包内相对路径（供 BuildLibMap 拼包根）：目录包与 zip 包都不许出现绝对路径或反斜杠，
+    /// 且都只登记、不进 Entries。
+    /// </summary>
+    private static void LibraryPathsStayRelative(SuiteResult r, string root)
+    {
+        string dir = Path.Combine(root, "rels-dir");
+        Directory.CreateDirectory(Path.Combine(dir, "lib"));
+        File.WriteAllText(Path.Combine(dir, "plugin.json"), "{}", _utf8NoBom);
+        File.WriteAllBytes(Path.Combine(dir, "lib", "A.dll"), new byte[] { 0x4D, 0x5A });
+        PluginSource? dirSource = PluginSource.OpenDirectory(dir, out string code, out string detail);
+        r.AddTrue("目录包 Libraries 里的路径是相对路径",
+            dirSource is not null && dirSource.Libraries.Count == 1
+            && !Path.IsPathFullyQualified(dirSource.Libraries[0]) && dirSource.Libraries[0] == "lib/A.dll",
+            dirSource is null ? code + " " + detail : string.Join(" | ", dirSource.Libraries));
+        r.AddTrue("目录包 Libraries 里的路径用正斜杠",
+            dirSource is not null && dirSource.Libraries.Count == 1 && !dirSource.Libraries[0].Contains('\\'),
+            dirSource is null ? "(null)" : string.Join(" | ", dirSource.Libraries));
+        r.AddTrue("目录包 lib/A.dll 不在 Entries 里",
+            dirSource is not null && !dirSource.Entries.Contains("lib/A.dll"),
+            dirSource is null ? "(null)" : string.Join(" | ", dirSource.Entries));
+
+        string zip = Path.Combine(root, "rels.zip");
+        CreateZip(zip, new Dictionary<string, byte[]>(StringComparer.Ordinal)
+        {
+            ["plugin.json"] = Text("{}"),
+            ["lib/A.dll"] = new byte[] { 0x4D, 0x5A },
+        });
+        PluginSource? zipSource = PluginSource.OpenZip(zip, out code, out detail);
+        r.AddTrue("zip 包 Libraries 里的路径是相对路径",
+            zipSource is not null && zipSource.Libraries.Count == 1
+            && !Path.IsPathFullyQualified(zipSource.Libraries[0]) && zipSource.Libraries[0] == "lib/A.dll",
+            zipSource is null ? code + " " + detail : string.Join(" | ", zipSource.Libraries));
+        r.AddTrue("zip 包 lib/A.dll 不在 Entries 里",
+            zipSource is not null && !zipSource.Entries.Contains("lib/A.dll"),
+            zipSource is null ? "(null)" : string.Join(" | ", zipSource.Entries));
+        r.AddTrue("zip 包 lib/A.dll 内容没读（Present 为假）",
+            zipSource is not null && !zipSource.Present("lib/A.dll"));
     }
 
     /// <summary>目录形态:读进内存后不依赖目录继续存在;不存在的目录给 E101。</summary>

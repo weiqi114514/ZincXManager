@@ -9,17 +9,12 @@ public readonly struct PluginIdentity
     /// <summary>插件显示名，清单里的 name 字段。</summary>
     public string DisplayName { get; }
 
-    /// <summary>插件实现所依据的契约接口版本，清单里的 provides.api。</summary>
-    public int ApiVersion { get; }
-
     /// <summary>构造身份视图。</summary>
     /// <param name="id">插件 id。</param>
     /// <param name="displayName">显示名。</param>
-    /// <param name="apiVersion">契约接口版本。</param>
-    public PluginIdentity(string id, string displayName, int apiVersion)
+    public PluginIdentity(string id, string displayName)
     {
         Id = id ?? string.Empty;
         DisplayName = displayName ?? string.Empty;
-        ApiVersion = apiVersion;
     }
 }

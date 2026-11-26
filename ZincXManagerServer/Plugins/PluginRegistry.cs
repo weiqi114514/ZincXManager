@@ -25,6 +25,18 @@ internal static class PluginRegistry
     /// <summary>注册的命令名。</summary>
     internal const string CommandName = "plugins";
 
+    /// <summary>裸名重载命令；带 id 时只重编重载一个。</summary>
+    internal const string ReloadCommandName = "reload";
+
+    /// <summary>物理关闭后缀：zip 原名加上它即视为关闭；目录形态不改名。</summary>
+    internal const string DisabledSuffix = ".dis";
+
+    /// <summary>强制关闭参数：<c>plugins disable &lt;id&gt; -f</c>。</summary>
+    private const string ForceFlag = "-f";
+
+    /// <summary>模块关闭或半加载时的统一提示，与 <see cref="PrintStatus"/> 同一句。</summary>
+    private const string DisabledNotice = "[plugin] 插件系统未启用（模块 fn.plugin 关闭）";
+
     private static readonly object _gate = new(); // 保护下面四个集合与 _started
     private static readonly List<PluginHost> _hosts = new(); // 已进入的宿主，按启动顺序
     private static readonly List<string> _startOrder = new(); // 实际进入成功的 id，按启动顺序
@@ -35,8 +47,11 @@ internal static class PluginRegistry
     private static readonly Dictionary<string, List<string>> _declTexts = new(StringComparer.Ordinal); // id → decl 源文本
     private static readonly Dictionary<string, List<string>> _declNamespaces = new(StringComparer.Ordinal); // id → decl 命名空间
     private static readonly DependencySource _dependencies = new(); // 给宿主用的前置查询口
+    private static readonly HashSet<string> _closedInMemory = new(StringComparer.Ordinal); // 目录形态关闭的 id：不能改名，只记内存态
+    private static readonly Dictionary<string, PluginLoadContext> _loadContexts = new(StringComparer.Ordinal); // id → 装配上下文，供 plugins mem 报告存活
     private static string _root = string.Empty; // plugins 根目录绝对路径
     private static bool _started; // 已启动过：重复 Start 直接忽略
+    private static int _lastPackageCount; // 最近一次扫描到多少个包，供 reload 汇报
 
     /// <summary>已启动的宿主，按启动顺序。</summary>
     internal static IReadOnlyList<PluginHost> Hosts
@@ -122,6 +137,11 @@ internal static class PluginRegistry
 
         if (!Directory.Exists(pluginRoot))
         {
+            lock (_gate)
+            {
+                _lastPackageCount = 0;
+            }
+
             Logger.Log(LogLevel.Info, $"[plugin] 没有插件目录：{pluginRoot}，按空目录处理（不创建目录）");
             return true;
         }
@@ -130,6 +150,10 @@ internal static class PluginRegistry
 
         // 只在这一次枚举目录；Start 之后全程不再碰文件系统
         List<string> packages = CollectPackages(pluginRoot);
+        lock (_gate)
+        {
+            _lastPackageCount = packages.Count;
+        }
         Dictionary<string, PluginGateResult> passed = new(StringComparer.Ordinal);
         List<PluginManifest> manifests = new();
         List<string> reserved = new();
@@ -221,16 +245,887 @@ internal static class PluginRegistry
             _gates.Clear();
             _declTexts.Clear();
             _declNamespaces.Clear();
+            _closedInMemory.Clear();
+            _loadContexts.Clear();
+            _lastPackageCount = 0;
             _started = false;
         }
     }
 
     /// <summary>注册 plugins 命令，由接线方在装配命令表时调用。</summary>
     /// <param name="cmd">命令表。</param>
+    /// <remarks>
+    /// 命令名最长前缀匹配：<c>plugins</c> 收全部子命令，<c>reload</c> 是裸名命令，与 <c>plugins</c> 同级。
+    /// </remarks>
     internal static void RegisterCommands(CommandHandler cmd)
     {
         ArgumentNullException.ThrowIfNull(cmd);
-        cmd.Register(CommandName, _ => PrintStatus(), "列出插件与状态", CommandName);
+
+        cmd.Register(CommandName, DispatchPluginCommand, "列出插件与状态（disable / enable / mem）",
+            "plugins [disable <id> [-f] | enable <id> | mem]");
+        cmd.Register(ReloadCommandName, DispatchReloadCommand, "重扫插件目录并全量重算；带 id 只重编重载一个",
+            "reload [<id>]");
+    }
+
+    /// <summary>plugins 命令入口：无参列全表，其余按子命令分发。</summary>
+    /// <param name="args">命令名之后的参数段。</param>
+    /// <remarks>
+    /// 异常一律在这里收住并打成一条 Error：CommandHandler 的兜底只写「执行命令出错」，
+    /// 排查时看不到是哪一步炸的，插件系统的状态也不在日志里。
+    /// </remarks>
+    private static void DispatchPluginCommand(string[] args)
+    {
+        try
+        {
+            if (args.Length == 0)
+            {
+                PrintStatus();
+                return;
+            }
+
+            if (Matches(args[0], "mem"))
+            {
+                PrintMemory();
+                return;
+            }
+
+            if (Matches(args[0], "disable"))
+            {
+                string? id = FirstPositional(args, out bool force);
+                if (id is null)
+                {
+                    PrintUsage();
+                    return;
+                }
+
+                DisablePlugin(id, force);
+                return;
+            }
+
+            if (Matches(args[0], "enable"))
+            {
+                string? id = FirstPositional(args, out _);
+                if (id is null)
+                {
+                    PrintUsage();
+                    return;
+                }
+
+                EnablePlugin(id);
+                return;
+            }
+
+            PrintUsage();
+        }
+        catch (Exception ex)
+        {
+            Logger.Log(LogLevel.Error, $"[plugin] 命令失败：{ex}");
+        }
+    }
+
+    /// <summary>reload 命令入口：无参重扫全量，带 id 只重编重载一个。</summary>
+    /// <param name="args">命令名之后的参数段。</param>
+    private static void DispatchReloadCommand(string[] args)
+    {
+        try
+        {
+            if (args.Length > 0 && !string.IsNullOrWhiteSpace(args[0]))
+            {
+                ReloadOne(args[0]);
+                return;
+            }
+
+            ReloadAll();
+        }
+        catch (Exception ex)
+        {
+            Logger.Log(LogLevel.Error, $"[plugin] 命令失败：{ex}");
+        }
+    }
+
+    /// <summary>全量重扫：先 Stop 再按登记的根目录重新 StartAt，依赖级联由启动顺序自然完成。</summary>
+    /// <remarks>
+    /// <c>_started</c> 会把重复启动挡回去，所以必须先 Stop；根目录在 Stop 之前取出，Stop 之后就地重算。
+    /// </remarks>
+    private static void ReloadAll()
+    {
+        if (PluginSystemOff())
+        {
+            Logger.Log(LogLevel.Info, DisabledNotice);
+            return;
+        }
+
+        string root;
+        HashSet<string> memoryClosed;
+        lock (_gate)
+        {
+            root = _root;
+            memoryClosed = new HashSet<string>(_closedInMemory, StringComparer.Ordinal);
+        }
+
+        if (string.IsNullOrEmpty(root))
+        {
+            Logger.Log(LogLevel.Warning, "[plugin] 插件根目录未登记，重扫被忽略");
+            return;
+        }
+
+        Stop();
+        if (!StartAt(root))
+        {
+            Logger.Log(LogLevel.Warning, "[plugin] 重扫未执行：插件系统已经在运行");
+            return;
+        }
+
+        int packages;
+        int running;
+        lock (_gate)
+        {
+            packages = _lastPackageCount;
+            running = _hosts.Count;
+        }
+
+        Logger.Log(LogLevel.Info, $"[plugin] 重扫完成：发现 {packages} 个包，运行 {running} 个");
+
+        // 目录形态的包改不了名：关闭状态只活在内存里，而 Stop 已经清空，这里按快照补回去
+        ReapplyClosedInMemory(memoryClosed);
+        PrintStatus();
+    }
+
+    /// <summary>单个重载：从磁盘重开包 → 重新编译 → 卸旧装新；任一步失败都让旧实例继续服役。</summary>
+    /// <param name="id">插件 id。</param>
+    /// <remarks>
+    /// 必须重开包：包内容在 StartAt 时就读进了内存，不回读磁盘等于拿旧源码重编，缓存会直接命中，
+    /// 作者改过的文件永远不生效。
+    /// </remarks>
+    private static void ReloadOne(string id)
+    {
+        if (PluginSystemOff())
+        {
+            Logger.Log(LogLevel.Info, DisabledNotice);
+            return;
+        }
+
+        PluginManifest? manifest;
+        PluginSource? source;
+        lock (_gate)
+        {
+            manifest = _manifests.TryGetValue(id, out PluginManifest? known) ? known : null;
+            source = _sources.TryGetValue(id, out PluginSource? knownSource) ? knownSource : null;
+        }
+
+        if (manifest is null || source is null)
+        {
+            Logger.Log(LogLevel.Warning, $"[plugin] 没有这个插件：{id}");
+            PrintStatus();
+            return;
+        }
+
+        // 加法受 hotReload 限制：false 的包只许重启加载
+        if (!manifest.HotReload)
+        {
+            Logger.Log(LogLevel.Warning,
+                $"[plugin] 该插件不允许热重载（{id} 的 plugin.json 里 hotReload 为 false），请重启 ZXMS");
+            return;
+        }
+
+        if (IsPhysicallyClosed(id, source))
+        {
+            Logger.Log(LogLevel.Warning, $"[plugin] {id} 已关闭，先执行 plugins enable {id}");
+            PrintStatus();
+            return;
+        }
+
+        PluginGateResult gate = PluginGate.Check(source.Location, ReservedIdsExcept(id));
+        if (!gate.Passed)
+        {
+            Logger.Log(LogLevel.Warning, $"[plugin] {id} 重扫失败：{gate.ErrorCode} {gate.Detail}，旧实例继续服役");
+            PrintStatus();
+            return;
+        }
+
+        PluginManifest fresh = gate.Manifest!;
+        PluginSource freshSource = gate.Source!;
+        DeclInjection injection = DeclContract.Resolve(fresh, BuildProviders());
+        if (!injection.Ready)
+        {
+            // 上游关着的时候卸掉旧实例只会让服主失去一个还能跑的插件，什么也换不来
+            Logger.Log(LogLevel.Warning, $"[plugin] {id} 重载被挡：{injection.StatusText}，旧实例继续服役");
+            PrintStatus();
+            return;
+        }
+
+        PluginCompiler compiler = new(_root);
+        PluginCompileResult compiled = compiler.Compile(fresh, freshSource, gate.ManifestPath, injection.DeclTexts, default);
+        if (!compiled.Success || compiled.AssemblyBytes is null)
+        {
+            string code = compiled.ErrorCode ?? PluginErrors.CompileError;
+            string compileDetail = compiled.Detail ?? "编译成功但没有程序集字节";
+            Logger.Log(LogLevel.Warning,
+                $"[plugin] {id} 编译失败：{code} {compileDetail}（{compiled.ElapsedMilliseconds} ms），旧实例继续服役");
+            PrintStatus();
+            return;
+        }
+
+        // 新实例先造出来再动旧的：构造失败或契约不符时，旧实例还能继续服役
+        PluginHost? host = CreateHost(fresh, compiled.AssemblyBytes, out string rejectCode, out string rejectDetail);
+        if (host is null)
+        {
+            MarkRejected(id, rejectCode, rejectDetail);
+            Logger.Log(LogLevel.Error, $"[plugin] {id} 重载失败：{rejectCode} {rejectDetail}，旧实例继续服役");
+            PrintStatus();
+            return;
+        }
+
+        ApplyGate(id, gate);
+
+        List<(string Id, bool Freed)> stopped = StopHosts(new[] { id }, force: false);
+        bool oldFreed = stopped.Count == 0 || stopped[0].Freed;
+
+        if (!host.TryEnter(out string errorCode, out string detail))
+        {
+            host.State.ErrorCode = errorCode;
+            host.State.Detail = detail;
+            host.State.Kind = PluginStateKind.CompileFailed;
+            AddState(host.State);
+            _ = host.Exit();
+            Logger.Log(LogLevel.Error, $"[plugin] {id} 重载进入失败：{errorCode} {detail}");
+            PrintStatus();
+            return;
+        }
+
+        lock (_gate)
+        {
+            _hosts.Add(host);
+            _startOrder.Add(id);
+            _states.RemoveAll(state => string.Equals(state.Id, id, StringComparison.Ordinal));
+            _states.Add(host.State);
+        }
+
+        Logger.Log(oldFreed ? LogLevel.Info : LogLevel.Warning,
+            $"[plugin] {id} 已重新加载（编译 {compiled.ElapsedMilliseconds} ms"
+            + $"，旧实例{(oldFreed ? "已卸载" : "卸载残留")}）");
+        PrintStatus();
+    }
+
+    /// <summary>plugins mem：每个插件一行，如实回答宿主还在不在、装配上下文回收了没。</summary>
+    /// <remarks>
+    /// 装配上下文的存活只能看弱引用：宿主自己要卸载时才会 Unload，已经被移出注册表的宿主也还得回答这个。
+    /// </remarks>
+    private static void PrintMemory()
+    {
+        if (PluginSystemOff())
+        {
+            Logger.Log(LogLevel.Info, DisabledNotice);
+            return;
+        }
+
+        IReadOnlyList<PluginState> states = States;
+        if (states.Count == 0)
+        {
+            Logger.Log(LogLevel.Info, "[plugin] 没有发现插件");
+            return;
+        }
+
+        List<string> lines = new(states.Count);
+        foreach (PluginState state in states)
+        {
+            bool hosted;
+            bool alive;
+            lock (_gate)
+            {
+                hosted = TryFindHostLocked(state.Id) is not null;
+                alive = _loadContexts.TryGetValue(state.Id, out PluginLoadContext? context) && context.IsAlive;
+            }
+
+            lines.Add($"[plugin] {state.Id} 状态={state.Describe()} 宿主={(hosted ? "有" : "无")}"
+                + $" 装配上下文={(alive ? "存活" : "已回收")}");
+        }
+
+        Logger.Log(LogLevel.Info, string.Join('\n', lines), LogLayout.NewLine);
+    }
+
+    /// <summary>关闭一个插件：物理改名（目录形态只记内存态）→ 当场卸载 → 下游沿 requires 级联。</summary>
+    /// <param name="id">插件 id。</param>
+    /// <param name="force">true 走 <see cref="PluginHost.ForceExit"/>，跳过作者的退出代码。</param>
+    /// <remarks>减法不受 hotReload 限制：hotReload 为 false 的包照样关得掉，这正是它的用途。</remarks>
+    private static void DisablePlugin(string id, bool force)
+    {
+        if (PluginSystemOff())
+        {
+            Logger.Log(LogLevel.Info, DisabledNotice);
+            return;
+        }
+
+        PluginSource? source;
+        lock (_gate)
+        {
+            source = _sources.TryGetValue(id, out PluginSource? known) ? known : null;
+        }
+
+        if (source is null)
+        {
+            Logger.Log(LogLevel.Warning, $"[plugin] 没有这个插件：{id}");
+            PrintStatus();
+            return;
+        }
+
+        if (!ClosePackage(id, source))
+        {
+            PrintStatus();
+            return;
+        }
+
+        // 当场卸载；-f 不碰作者代码，状态由 ForceExit 自己收口，这里不许覆盖 Kind 与 Detail
+        List<(string Id, bool Freed)> stopped = StopHosts(new[] { id }, force);
+        if (stopped.Count == 0)
+        {
+            // 没有宿主（编译失败 / 等待依赖）：物理状态改了，内存状态也要跟着说清楚
+            lock (_gate)
+            {
+                PluginState? state = TryFindStateLocked(id);
+                if (state is not null)
+                {
+                    state.Kind = force ? PluginStateKind.StoppedForced : PluginStateKind.Stopped;
+                    state.ErrorCode = null;
+                    state.Detail = "物理关闭：包已改名为 " + DisabledSuffix;
+                }
+            }
+        }
+        else
+        {
+            bool freed = stopped[0].Freed;
+            Logger.Log(freed ? LogLevel.Info : LogLevel.Warning,
+                $"[plugin] {id} 已{(force ? "强制" : "")}关闭" + (freed ? "" : "，但装配上下文未回收"));
+        }
+
+        CascadeClosed(new[] { id });
+        PrintStatus();
+    }
+
+    /// <summary>启用一个插件：装回原名 → 重新过门禁 → 载入 → 一次拓扑传播把等待中的下游拉起来。</summary>
+    /// <param name="id">插件 id。</param>
+    /// <remarks>加法受 hotReload 限制：false 的包在改名之前就被拒，不留半改半载的中间态。</remarks>
+    private static void EnablePlugin(string id)
+    {
+        if (PluginSystemOff())
+        {
+            Logger.Log(LogLevel.Info, DisabledNotice);
+            return;
+        }
+
+        PluginManifest? manifest;
+        PluginSource? source;
+        bool hosted;
+        lock (_gate)
+        {
+            manifest = _manifests.TryGetValue(id, out PluginManifest? known) ? known : null;
+            source = _sources.TryGetValue(id, out PluginSource? knownSource) ? knownSource : null;
+            hosted = TryFindHostLocked(id) is not null;
+        }
+
+        if (manifest is null || source is null)
+        {
+            Logger.Log(LogLevel.Warning, $"[plugin] 没有这个插件：{id}");
+            PrintStatus();
+            return;
+        }
+
+        // 加法受 hotReload 限制：false 的包只许重启加载；改名之前就拒，不改动任何文件
+        if (!manifest.HotReload)
+        {
+            Logger.Log(LogLevel.Warning,
+                $"[plugin] {id} 不允许运行期加载（plugin.json 里 hotReload 为 false），请重启 ZXMS");
+            return;
+        }
+
+        if (hosted)
+        {
+            Logger.Log(LogLevel.Info, $"[plugin] {id} 已经在运行，不需要启用");
+            return;
+        }
+
+        if (!OpenPackage(id, source))
+        {
+            PrintStatus();
+            return;
+        }
+
+        PluginGateResult gate = PluginGate.Check(source.Location, ReservedIdsExcept(id));
+        if (!gate.Passed)
+        {
+            MarkRejected(id, gate.ErrorCode, gate.Detail);
+            Logger.Log(LogLevel.Warning, $"[plugin] {id} 启用失败：{gate.ErrorCode} {gate.Detail}");
+            PrintStatus();
+            return;
+        }
+
+        ApplyGate(id, gate);
+
+        PluginCompiler compiler = new(_root);
+        Launch(compiler, id);
+
+        // 一次拓扑传播：等待中的下游全体重试，成功即回运行中，不重启进程
+        LaunchWaiting(compiler);
+        PrintStatus();
+    }
+
+    /// <summary>把包物理置为关闭：zip 改名为 <c>xxx.zip.dis</c>；目录形态改不了名，只记内存态。</summary>
+    /// <param name="id">插件 id。</param>
+    /// <param name="source">已登记的包来源。</param>
+    /// <returns>true 表示可以继续卸载；false 表示已打印原因，调用方就此收手。</returns>
+    private static bool ClosePackage(string id, PluginSource source)
+    {
+        if (source.Kind != PluginSourceKind.Zip)
+        {
+            lock (_gate)
+            {
+                _closedInMemory.Add(id);
+            }
+
+            Logger.Log(LogLevel.Info, $"[plugin] {id} 是目录形态的包，不能改名，已标记内存态关闭");
+            return true;
+        }
+
+        string path = source.Location;
+        string disabledPath = path + DisabledSuffix;
+        if (File.Exists(disabledPath))
+        {
+            Logger.Log(LogLevel.Info, $"[plugin] {id} 的包已经是关闭状态：{Path.GetFileName(disabledPath)}");
+            return false;
+        }
+
+        if (!File.Exists(path))
+        {
+            Logger.Log(LogLevel.Warning, $"[plugin] {id} 的包不见了：{path}");
+            return false;
+        }
+
+        if (!TryMovePackage(path, disabledPath, out string detail))
+        {
+            Logger.Log(LogLevel.Error, $"[plugin] {id} 改名失败：{detail}");
+            return false;
+        }
+
+        Logger.Log(LogLevel.Info, $"[plugin] {id} 已改名为 {Path.GetFileName(disabledPath)}");
+        return true;
+    }
+
+    /// <summary>把包装回原名；已经开着就当没事。</summary>
+    /// <param name="id">插件 id。</param>
+    /// <param name="source">已登记的包来源。</param>
+    /// <returns>true 表示可以继续加载；false 表示已打印原因。</returns>
+    private static bool OpenPackage(string id, PluginSource source)
+    {
+        bool memoryClosed;
+        lock (_gate)
+        {
+            memoryClosed = _closedInMemory.Remove(id);
+        }
+
+        if (memoryClosed)
+        {
+            Logger.Log(LogLevel.Info, $"[plugin] {id} 取消内存态关闭标记");
+            return true;
+        }
+
+        if (source.Kind != PluginSourceKind.Zip)
+        {
+            return true; // 目录形态本来就没改过名
+        }
+
+        string path = source.Location;
+        string disabledPath = path + DisabledSuffix;
+        if (!File.Exists(disabledPath))
+        {
+            if (File.Exists(path))
+            {
+                return true; // 包在原位，只是没在跑（例如上一次编译失败）
+            }
+
+            Logger.Log(LogLevel.Warning, $"[plugin] {id} 的包不在原位，找不回来：{path}");
+            return false;
+        }
+
+        if (File.Exists(path))
+        {
+            Logger.Log(LogLevel.Warning, $"[plugin] {id} 装回失败：原名已存在 {Path.GetFileName(path)}");
+            return false;
+        }
+
+        if (!TryMovePackage(disabledPath, path, out string detail))
+        {
+            Logger.Log(LogLevel.Error, $"[plugin] {id} 装回失败：{detail}");
+            return false;
+        }
+
+        Logger.Log(LogLevel.Info, $"[plugin] {id} 已装回 {Path.GetFileName(path)}");
+        return true;
+    }
+
+    /// <summary>沿 requires 级联：上游一关，仍在运行的下游全部卸掉并落成「临时禁用：上游已关闭」。</summary>
+    /// <param name="closedIds">已经关闭的上游 id。</param>
+    /// <remarks>
+    /// 必须真的卸掉宿主，不能只改状态字符串：宿主留着的话，重新启用时会再起一个同名实例，
+    /// 而 <see cref="BuildProviders"/> 按宿主存在判前置开放，状态与事实会打架。
+    /// </remarks>
+    private static void CascadeClosed(IReadOnlyCollection<string> closedIds)
+    {
+        HashSet<string> closed = new(StringComparer.Ordinal);
+        foreach (string id in closedIds)
+        {
+            closed.Add(id);
+        }
+
+        while (true)
+        {
+            List<(string Id, string Upstream)> found = new(); // 本轮新判出的从属插件
+            lock (_gate)
+            {
+                foreach ((string candidateId, PluginManifest manifest) in _manifests)
+                {
+                    if (closed.Contains(candidateId)) continue;
+                    if (TryFindStateLocked(candidateId)?.Kind != PluginStateKind.Running) continue;
+
+                    string? upstream = FirstClosedRequirement(manifest, closed);
+                    if (upstream is null) continue;
+
+                    found.Add((candidateId, upstream));
+                    closed.Add(candidateId); // 先记闭，后续轮次不再重复挑到它
+                }
+            }
+
+            if (found.Count == 0)
+            {
+                return;
+            }
+
+            List<string> ids = new(found.Count);
+            foreach ((string id, _) in found)
+            {
+                ids.Add(id);
+            }
+
+            StopHosts(ids, force: false);
+
+            lock (_gate)
+            {
+                foreach ((string id, string upstream) in found)
+                {
+                    PluginState? state = TryFindStateLocked(id);
+                    if (state is null) continue;
+                    state.Kind = PluginStateKind.WaitingDeps;
+                    state.ErrorCode = null;
+                    state.UpstreamId = upstream;
+                    state.Reason = WaitingReason.UpstreamClosed;
+                    state.Detail = $"临时禁用：上游已关闭 {upstream}";
+                }
+            }
+
+            foreach ((string id, string upstream) in found)
+            {
+                Logger.Log(LogLevel.Warning, $"[plugin] {id}：临时禁用：上游已关闭 {upstream}");
+            }
+        }
+    }
+
+    /// <summary>把当前全部等待依赖的插件按拓扑序重试一遍；就一次传播，不重启。</summary>
+    /// <param name="compiler">本次重算用的编译器。</param>
+    private static void LaunchWaiting(PluginCompiler compiler)
+    {
+        List<string> waiting = new();
+        List<PluginManifest> manifests = new();
+        lock (_gate)
+        {
+            foreach ((string id, PluginManifest manifest) in _manifests)
+            {
+                manifests.Add(manifest);
+                if (TryFindStateLocked(id)?.Kind == PluginStateKind.WaitingDeps)
+                {
+                    waiting.Add(id);
+                }
+            }
+        }
+
+        if (waiting.Count == 0)
+        {
+            return;
+        }
+
+        DependencyGraphResult graph = DependencyGraph.Build(manifests);
+        List<string> ordered = new(waiting.Count);
+        foreach (string id in graph.Order)
+        {
+            if (waiting.Contains(id)) ordered.Add(id);
+        }
+
+        // 图里被拒的（成环、缺前置）也要试一次：Launch 自己会把失败落成状态
+        foreach (string id in waiting)
+        {
+            if (!ordered.Contains(id)) ordered.Add(id);
+        }
+
+        foreach (string id in ordered)
+        {
+            Launch(compiler, id);
+        }
+    }
+
+    /// <summary>重扫之后按快照把目录形态的关闭状态补回去：改不了名就得靠内存态，否则 reload 等于偷偷启用。</summary>
+    /// <param name="snapshot">重扫前的内存关闭集合。</param>
+    private static void ReapplyClosedInMemory(HashSet<string> snapshot)
+    {
+        if (snapshot.Count == 0)
+        {
+            return;
+        }
+
+        List<string> affected = new(); // 重扫时又被拉起来、需要再关掉的那些
+        foreach (string id in snapshot)
+        {
+            lock (_gate)
+            {
+                if (!_manifests.ContainsKey(id)) continue;
+                _closedInMemory.Add(id);
+            }
+
+            affected.Add(id);
+        }
+
+        if (affected.Count == 0)
+        {
+            return;
+        }
+
+        StopHosts(affected, force: false);
+        lock (_gate)
+        {
+            foreach (string id in affected)
+            {
+                PluginState? state = TryFindStateLocked(id);
+                if (state is null) continue;
+                state.Kind = PluginStateKind.Stopped;
+                state.ErrorCode = null;
+                state.Detail = "目录形态的包不能改名，已按内存态关闭";
+            }
+        }
+
+        CascadeClosed(affected);
+        Logger.Log(LogLevel.Info, $"[plugin] 目录形态的关闭状态已保留：{string.Join(",", affected)}");
+    }
+
+    /// <summary>把若干宿主从注册表摘掉再退出；退出在锁外跑，作者代码可能在 Exit 里做慢活。</summary>
+    /// <param name="ids">要退出的插件 id。</param>
+    /// <param name="force">true 走强制关闭。</param>
+    /// <returns>每个真退出了的 id 与其装配上下文是否回收。</returns>
+    private static List<(string Id, bool Freed)> StopHosts(IEnumerable<string> ids, bool force)
+    {
+        List<PluginHost> victims = new(); // 先在锁内摘干净，再在锁外逐个退
+        lock (_gate)
+        {
+            foreach (string id in ids)
+            {
+                PluginHost? host = TryFindHostLocked(id);
+                if (host is null) continue;
+                victims.Add(host);
+                _hosts.Remove(host);
+                _startOrder.RemoveAll(entry => string.Equals(entry, id, StringComparison.Ordinal));
+            }
+        }
+
+        var results = new List<(string, bool)>(victims.Count);
+        foreach (PluginHost host in victims)
+        {
+            bool freed;
+            try
+            {
+                freed = force ? host.ForceExit() : host.Exit();
+            }
+            catch (Exception ex)
+            {
+                // 作者代码抛异常不许把命令带崩，也不许把状态留成运行中
+                Logger.Log(LogLevel.Error, $"[plugin] {host.Id} 退出时抛异常：{ex.Message}");
+                freed = false;
+            }
+
+            results.Add((host.Id, freed));
+        }
+
+        return results;
+    }
+
+    /// <summary>把一次过门禁的结果写进注册表，顺便换掉旧的契约面。</summary>
+    /// <param name="id">插件 id。</param>
+    /// <param name="gate">本次门禁结果。</param>
+    private static void ApplyGate(string id, PluginGateResult gate)
+    {
+        lock (_gate)
+        {
+            _manifests[id] = gate.Manifest!;
+            _sources[id] = gate.Source!;
+            _gates[id] = gate;
+
+            // 先清旧的注入面：新版删掉的导出命名空间不许留在表里继续提供契约
+            _declTexts.Remove(id);
+            _declNamespaces.Remove(id);
+        }
+
+        RecordContracts(gate.Manifest!, gate);
+    }
+
+    /// <summary>包是否已被物理或内存态关闭。</summary>
+    /// <param name="id">插件 id。</param>
+    /// <param name="source">已登记的包来源。</param>
+    /// <returns>已关闭返回 true。</returns>
+    private static bool IsPhysicallyClosed(string id, PluginSource source)
+    {
+        lock (_gate)
+        {
+            if (_closedInMemory.Contains(id)) return true;
+        }
+
+        if (source.Kind != PluginSourceKind.Zip) return false;
+        return !File.Exists(source.Location) && File.Exists(source.Location + DisabledSuffix);
+    }
+
+    /// <summary>除自己以外的已登记 id，用作门 3 的保留名集合。</summary>
+    /// <param name="id">本次要过门的插件 id。</param>
+    /// <returns>保留名列表。</returns>
+    private static List<string> ReservedIdsExcept(string id)
+    {
+        List<string> reserved = new();
+        lock (_gate)
+        {
+            foreach (string known in _manifests.Keys)
+            {
+                if (!string.Equals(known, id, StringComparison.Ordinal))
+                {
+                    reserved.Add(known);
+                }
+            }
+        }
+
+        return reserved;
+    }
+
+    /// <summary>取状态对象；调用方必须已持有 <c>_gate</c>。</summary>
+    /// <param name="id">插件 id。</param>
+    /// <returns>找不到返回 null。</returns>
+    private static PluginState? TryFindStateLocked(string id)
+    {
+        foreach (PluginState state in _states)
+        {
+            if (string.Equals(state.Id, id, StringComparison.Ordinal))
+            {
+                return state;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>取宿主；调用方必须已持有 <c>_gate</c>。</summary>
+    /// <param name="id">插件 id。</param>
+    /// <returns>没有在跑返回 null。</returns>
+    private static PluginHost? TryFindHostLocked(string id)
+    {
+        foreach (PluginHost host in _hosts)
+        {
+            if (string.Equals(host.Id, id, StringComparison.Ordinal))
+            {
+                return host;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>清单的 requires 里第一个落在关闭集合里的上游。</summary>
+    /// <param name="manifest">待判清单。</param>
+    /// <param name="closed">已关闭的 id 集合。</param>
+    /// <returns>命中的上游 id；没有返回 null。</returns>
+    private static string? FirstClosedRequirement(PluginManifest manifest, HashSet<string> closed)
+    {
+        foreach (PluginRequirement requirement in manifest.Requires)
+        {
+            if (closed.Contains(requirement.Id))
+            {
+                return requirement.Id;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>同一卷内改名；失败给中文原因，不抛出。</summary>
+    /// <param name="from">原路径。</param>
+    /// <param name="to">目标路径。</param>
+    /// <param name="detail">失败原因。</param>
+    /// <returns>成功返回 true。</returns>
+    private static bool TryMovePackage(string from, string to, out string detail)
+    {
+        try
+        {
+            File.Move(from, to);
+            detail = string.Empty;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            detail = ex.Message;
+            return false;
+        }
+    }
+
+    /// <summary>第一个非开关参数，<c>-f</c> 出现在任意位置都识别。</summary>
+    /// <param name="args">命令名之后的参数段。</param>
+    /// <param name="force">是否出现 <c>-f</c>。</param>
+    /// <returns>位置参数；没给返回 null。</returns>
+    private static string? FirstPositional(string[] args, out bool force)
+    {
+        force = false;
+        string? positional = null; // 取第一个位置参数，不抢占后面的
+        for (int i = 1; i < args.Length; i++)
+        {
+            if (Matches(args[i], ForceFlag))
+            {
+                force = true;
+                continue;
+            }
+
+            positional ??= args[i];
+        }
+
+        return positional;
+    }
+
+    /// <summary>插件系统是否没启用：模块关闭、半加载，或从未启动。</summary>
+    /// <returns>没启用返回 true。</summary>
+    private static bool PluginSystemOff()
+    {
+        if (ModuleRegistry.IsDisabled(ModuleIds.FuncPlugin) || ModuleRegistry.IsHalf(ModuleIds.FuncPlugin))
+        {
+            return true;
+        }
+
+        lock (_gate)
+        {
+            return !_started;
+        }
+    }
+
+    /// <summary>子命令比较：与命令表一致忽略大小写。</summary>
+    /// <param name="value">实际参数。</param>
+    /// <param name="expected">期望写法。</param>
+    /// <returns>相同返回 true。</returns>
+    private static bool Matches(string value, string expected)
+    {
+        return string.Equals(value, expected, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>用法一行。</summary>
+    private static void PrintUsage()
+    {
+        Logger.Log(LogLevel.Warning, "[plugin] 用法：plugins [disable <id> [-f] | enable <id> | mem]");
     }
 
     /// <summary>枚举 plugins 根目录下的 zip 与解包目录；点开头的（.cache / .tools）跳过。</summary>
@@ -371,7 +1266,15 @@ internal static class PluginRegistry
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static PluginHost? CreateHost(PluginManifest manifest, byte[] assemblyBytes, out string errorCode, out string detail)
     {
-        var loadContext = new PluginLoadContext(manifest.Id);
+        PluginSource? source;
+        lock (_gate)
+        {
+            _sources.TryGetValue(manifest.Id, out source); // 门禁已过的 id 一定登记过；失败时为 null，按无 lib 处理
+        }
+
+        // 包根用包路径（目录形态即目录绝对路径），不是插件 id；zip 形态没有真实目录，BuildLibMap 会回空表
+        IReadOnlyDictionary<string, string> libMap = PluginLoadContext.BuildLibMap(source, manifest.PackagePath);
+        var loadContext = new PluginLoadContext(manifest.Id, libMap);
         try
         {
             Assembly assembly = loadContext.LoadFromBytes(assemblyBytes);
@@ -403,6 +1306,13 @@ internal static class PluginRegistry
 
             errorCode = string.Empty;
             detail = string.Empty;
+
+            // 记一份装配上下文：宿主自己不暴露 ALC，而 plugins mem 要如实回答「装了没回收」，只有这里拿得到
+            lock (_gate)
+            {
+                _loadContexts[manifest.Id] = loadContext;
+            }
+
             return new PluginHost(manifest, loadContext, instance, _dependencies, ReadProxyFactories(assembly));
         }
         catch (Exception ex)

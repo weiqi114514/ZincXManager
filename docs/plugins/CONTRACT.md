@@ -382,7 +382,7 @@ E122 的六种情形（`DeclContract.CollectExports`）：
 
 | 形态 | 允许内容 |
 |---|---|
-| `interface` | get-only 属性（探 `get:名` 通道）、方法签名、`default` 实现；字段、带 `set` 的属性、事件都不行（事件跨插件无法反向回调，报 E160 并给出 Subscribe/Unsubscribe 改法） |
+| `interface` | get-only 属性（探 `get:名` 通道）、方法签名、`default` 实现；字段、带 `set` 的属性、事件都不行（跨插件只有单向通道，无法反向回调，报 E160 并给出改成方法的改法） |
 | `enum` | 任意成员 |
 | `sealed class` 或 `sealed record` | 只许只读（`readonly` / `const`）字段与 get/init 自动属性；方法、构造体、静态可变成员都拒 |
 | `delegate` | 任意签名 |
@@ -393,7 +393,7 @@ E160 的文案：
 |---|---|
 | 接口里有字段 | `导出命名空间 {ns} 里的 {类型}.{字段} 是字段` |
 | 接口属性带 set | `导出命名空间 {ns} 里的 {类型}.{属性} 不是 get-only 属性` |
-| 接口里有事件 | `导出命名空间 {ns} 里的 {类型}.{事件} 是事件，跨插件不支持。请改成方法：Subscribe(Action&lt;T&gt; cb) / Unsubscribe(Action&lt;T&gt; cb)` |
+| 接口里有事件 | `导出命名空间 {ns} 里的 {类型}.{事件} 是事件，跨插件不支持。跨插件只有单向调用通道，没有反向回调；请改成方法（提供方收回调、消费者自己轮询），例如 Send 与 LastMessage` |
 | 类未 sealed | `导出命名空间 {ns} 里的 {类型} 不是契约类型（未 sealed）。实现请放到不导出的命名空间。` |
 | record struct | 同上，原因是 `record struct` |
 | 数据类里有方法 | `导出命名空间 {ns} 里的 {类型}.{方法}() 是方法，实现请放到不导出的命名空间。` |

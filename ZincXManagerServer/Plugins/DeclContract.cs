@@ -774,11 +774,11 @@ internal static class DeclContract
                 case EventDeclarationSyntax evt:
                     return new DeclViolation(PluginErrors.ContractShape,
                         $"导出命名空间 {owner} 里的 {contract.Identifier.Text}.{evt.Identifier.Text} 是事件，跨插件不支持。" +
-                        "请改成方法：Subscribe(Action<T> cb) / Unsubscribe(Action<T> cb)");
+                        "跨插件只有单向调用通道，没有反向回调；请改成方法（提供方收回调、消费者自己轮询），例如 Send 与 LastMessage");
                 case EventFieldDeclarationSyntax evtField:
                     return new DeclViolation(PluginErrors.ContractShape,
                         $"导出命名空间 {owner} 里的 {contract.Identifier.Text}.{evtField.Declaration.Variables.FirstOrDefault()?.Identifier.Text ?? "事件"} 是事件，跨插件不支持。" +
-                        "请改成方法：Subscribe(Action<T> cb) / Unsubscribe(Action<T> cb)");
+                        "跨插件只有单向调用通道，没有反向回调；请改成方法（提供方收回调、消费者自己轮询），例如 Send 与 LastMessage");
                 default:
                     return new DeclViolation(PluginErrors.ContractShape,
                         $"导出命名空间 {owner} 里的 {contract.Identifier.Text} 里有 {member.Kind()}，接口只许字段以外的契约成员");
