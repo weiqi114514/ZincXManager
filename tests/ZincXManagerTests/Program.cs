@@ -785,9 +785,10 @@ if (SuiteFilter.Want()) {
         r.Add("AOT 包四个目录都在",
             Directory.Exists(aotOs) && Directory.Exists(aotMs) && Directory.Exists(aotCli) && Directory.Exists(aotLic));
         // 客户端带 2~3 个原生渲染库(SkiaSharp 之类)是正常的,其余端必须是干净单文件
+        // 子服务端例外:契约程序集是 ExcludeFromSingleFile,必须落在 exe 旁边供插件编译期引用
         foreach (var (name, p, allowDll) in new[]
         {
-            ("官方服务端", aotOs, 0), ("子服务端", aotMs, 0), ("客户端", aotCli, 3), ("许可证工具", aotLic, 0),
+            ("官方服务端", aotOs, 0), ("子服务端", aotMs, 1), ("客户端", aotCli, 3), ("许可证工具", aotLic, 0),
         })
         {
             var exe = Directory.GetFiles(p, "*.exe").FirstOrDefault();

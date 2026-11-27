@@ -272,7 +272,8 @@ $winProjects | ForEach-Object -Parallel {
 
     # B 方案:ZXMS 必须走 R2R(插件靠 ALC 加载,只能在 JIT/R2R 下工作),其余端仍 AOT。
     # csproj 里 ZXMS 写的是 PublishAot=false,但命令行会压过 csproj,所以必须按项目显式传。
-    $aotFlag = if ($_.Name -eq 'ZXMS') { 'false' } else { 'true' }
+    # Tests 同 ZXMS:它要跑同一条插件编译管线与 ALC,且引用了 netstandard2.0 生成器(AOT 报 NETSDK1207)。
+    $aotFlag = if ($_.Name -in @('ZXMS', 'Tests')) { 'false' } else { 'true' }
     dotnet publish $_.Project -c Release -f net10.0 -r win-x64 -p:PublishAot=$aotFlag --artifacts-path $arc -o $target --nologo *> $log
     if ($LASTEXITCODE -ne 0) {
         Get-Content $log -Tail 12 | ForEach-Object { Write-Host $_ -ForegroundColor Red }
