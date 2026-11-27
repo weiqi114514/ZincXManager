@@ -1,7 +1,7 @@
 # ZXM 插件运维手册
 
 > 面向服主：看完能独立装、关、换、查。机制契约见 `CONTRACT.md`，写插件见 `AUTHOR.md`。
-> 本文的命令、文案、目录名、错误码全部取自当前代码；代码里没有的能力逐条写明「当前未实现」。
+> 本文的命令、文案、目录名、错误码全部取自当前代码；代码里没有的能力在对应条目里写明。
 
 ## 一、插件放在哪
 
@@ -11,7 +11,7 @@
    - zip：扩展名 `.zip`（大小写不敏感），`plugin.json` 必须在 zip 根，多套一层目录直接 E101。
    - 目录：`plugins` 下任意子目录都算一个包，`plugin.json` 放该目录根。
 4. 只扫一层：`CollectPackages` 用 `EnumerateFileSystemInfos` 枚举，不递归；名字以 `.` 开头的条目直接跳过。
-5. 包内只收 `.cs` 与 `.json`；`lib/` 下的 `.dll` 只登记路径，不读内容、不参与编译。
+5. 包内只收 `.cs` 与 `.json`；`lib/` 下的 `.dll` 不进编译，目录形态由装配上下文按包内路径载入。
 6. `files[]` 里的相对路径以 `plugin.json` 所在目录为基准；清单只认包根，所以基准恒等于包根：写 `src/Hello.cs` 就对应包内 `src/Hello.cs`，写错路径报 E101 `清单里声明的 {路径} 不在包内`。
 7. 两个以点开头的目录由宿主自用，别往里放插件：
    - `.cache/`：编译缓存，文件名 `<id>-<源码哈希前8位>.dll`，随时可整个删掉。
@@ -20,53 +20,103 @@
 
 ## 二、开关
 
-1. **文件名不是开关**。代码里没有任何关闭后缀：`.dis`、`.disabled`、`.off` 全部不认，`PluginSource`、`PluginGate`、`PluginRegistry` 无一处按后缀判断。
-   `plugins/qqbot.zip.dis` 的真实后果是被当成不认识的条目静默忽略——在服主眼里就是「包没了」。
-2. 想让某个包不加载，只能重启后动手，三种做法：
+1. **手动改名不是开关**。发现阶段只认 `.zip` 与目录，任何别的后缀都让包从发现结果里消失，不产生状态行、不记日志。
+   `plugins/qqbot.zip.dis` 只在 `plugins disable` 之后出现，是关闭的结果，不是手写的开关。
+2. 运行期开关是命令，改的是包名与内存态：
+   - 关：`plugins disable <id>`；zip 改名为 `<原名>.dis`，目录形态只记内存态（改不了名）。重启后 zip 形态仍是关闭的。
+   - 开：`plugins enable <id>`；装回原名、清内存标记、重新过门禁并载入。
+   - 强制关：`plugins disable <id> -f`，跳过作者 `Exit`/`Dispose`/`Track`，直接卸装配上下文。
+3. 手动让某个包彻底不出现，三种做法（都不产生关闭状态）：
    - 移出 `plugins/`（推荐，日志也不留噪音）。
    - 名字前加点：`plugins/.qqbot.zip`、`plugins/.off_qqbot/`，被 `StartsWith('.')` 跳过。
-   - 改掉 `.zip` 扩展名（如 `.zip.dis`），同样被忽略。
-3. 真正的总开关是模块 `fn.plugin`（模块清单里叫「插件系统」，父模块是「功能」`nav.admin-function`）。
+   - 改掉 `.zip` 扩展名（如 `.off`、`.disabled`），同样不被发现。
+4. 真正的总开关是模块 `fn.plugin`（模块清单里叫「插件系统」，父模块是「功能」`nav.admin-function`）。
    `config.ini` 的 `modules=` 是**禁用名单**，写编号即表示禁用：
    - 关：`modules=fn.plugin`；半加载：`modules=fn.plugin:half`（对插件系统，半加载等同关闭）。
    - 开：不写它，或整行 `modules=none`（`none` 表示一个都没关）。
    - 旧写法 `plugins.xxx` 启动时被清洗，并记 `[模块] {原值} 已失效，请改用文件名 fn.plugin`。
-4. 关掉后的行为：`Program.cs` 判 `!IsDisabled("fn.plugin") && !IsHalf("fn.plugin")` 才启动，关着就**不扫目录、不编译、不装配**，零条 `[plugin]` 日志。
-   `plugins` 命令照样能敲（注册在判据之外），固定输出 `[plugin] 插件系统未启用（模块 fn.plugin 关闭）`。
+5. 关掉后的行为：`Program.cs` 判 `!IsDisabled("fn.plugin") && !IsHalf("fn.plugin")` 才启动，关着就**不扫目录、不编译、不装配**，零条 `[plugin]` 日志。
+   `plugins` 与 `reload` 照样能敲（注册在判据之外），子命令固定输出 `[plugin] 插件系统未启用（模块 fn.plugin 关闭）`。
    关「功能」（`nav.admin-function`）会连带关它，日志 `[模块] 父模块「功能」已关闭,连带关闭「插件系统」(fn.plugin)`。
-5. 改开关用命令，别手改文件：`module list`、`module off fn.plugin`、`module on fn.plugin`、`module half fn.plugin`。这些只写 `config.ini`，必须重启 ZXMS 才生效。
+6. 改模块开关用命令，别手改文件：`module list`、`module off fn.plugin`、`module on fn.plugin`、`module half fn.plugin`。这些只写 `config.ini`，必须重启 ZXMS 才生效。
 
 ## 三、安装与升级
 
-1. 装一个新包，四步：
-   1) 把 `xxx.zip` 或目录 `xxx/` 放进 `plugins/`。
-   2) 重启 ZXMS（当前没有安装命令，也不支持运行期加载）。
-   3) 看日志：`[plugin] 插件目录：…`、可能的 `[plugin] {id} 未通过检查：{码} {详情}`、收尾 `[plugin] 本次启动：发现 {n} 个包，运行 {m} 个，其余见 plugins 命令`。
-   4) 敲 `plugins`，逐个核对版本与状态文案（见第五章）。
-2. 升级 = 换包 + 重启。`OpenZip` 读完立刻关归档、不留句柄，覆盖文件本身没有锁；必须重启的原因是宿主只在启动时枚举一次目录、不监听文件变化。
-3. 目录形态给开发期用：改完 `.cs` 直接重启，不必重新打包。门禁、依赖图、编译、加载与 zip 形态完全一致。
-4. **同 id 时没有「目录优先」**。代码只有「按路径 `StringComparer.Ordinal` 排序，排在前面的先占 id」，后到的那份报 `E103` `id 已被占用：{id}`。
-   目录名没有扩展名，`String.CompareOrdinal("qqbot","qqbot.zip")` 为负，所以目录确实排在 zip 前面——这是排序巧合，不是规则。换形态请先删掉另一份。
-5. 卸载 = 移出 `plugins/` + 重启。当前没有 `plugins disable`，也没有运行时卸载命令。
+1. 装一个新包，三选一：
+   1) 重启装：把 `xxx.zip` 或目录 `xxx/` 放进 `plugins/`，重启 ZXMS。日志有 `[plugin] 插件目录：…`、可能的 `[plugin] {id} 未通过检查：{码} {详情}`、收尾 `[plugin] 本次启动：发现 {n} 个包，运行 {m} 个，其余见 plugins 命令`。
+   2) 不重启装：包放进 `plugins/` 后敲 `reload`，全量重扫会重新枚举目录，新包一并发现并加载。
+   3) 目录形态开发期：改完 `.cs` 敲 `reload <id>`，只重编重载这一个；包要 `hotReload: true` 才允许。
+2. 升级 = 换包 + `reload <id>`（或 `reload`）。`OpenZip` 读完立刻关归档、不留句柄，覆盖文件本身没有锁；`reload` 会重开包读盘，所以改过的源码能生效。
+3. 目录形态给开发期用：门禁、依赖图、编译、加载与 zip 形态完全一致。
+4. 同 id 时目录赢 zip：目录与 zip 排序后目录在前，先占 id；后到的 zip 记 `[plugin] {id}：已忽略同名 zip 包（改用目录）`。目录与目录、zip 与 zip 撞车仍是 E103 `id 已被占用：{id}`。换形态请先删掉另一份。
+5. 卸载 = `plugins disable <id>`（运行期）或移出 `plugins/` + 重启。前者留状态行，后者什么都不留。
 
 ## 四、看状态
 
 命令全部是裸名：在控制台提示符后直接敲 `plugins`。`CommandHandler.Dispatch` 只做「按空格切分 + 最长前缀匹配」，**没有 `/zxm` 前缀剥离**，敲 `/zxm plugins` 只会得到 `[Command] 未知命令: /zxm 输入 help 查看可用命令`。
-每行输入都会先回显 `[Command] > {原文}`。`PluginRegistry.RegisterCommands` 只注册了一条 `plugins`：
+每行输入都会先回显 `[Command] > {原文}`。`PluginRegistry.RegisterCommands` 注册两条：`plugins` 与 `reload`，同级，子命令按空白切分后取第一个词匹配（大小写不敏感）：
 
 | 敲什么 | 打出来看到什么 |
 |---|---|
 | `plugins` | 每个插件一行 `[plugin] {id} {版本} {状态文案}`，版本取自清单，未过门禁显示 `-`；没有包时 `[plugin] 没有发现插件`；模块关着时 `[plugin] 插件系统未启用（模块 fn.plugin 关闭）` |
-| `plugins info <id>` | **当前未实现**：`plugins info` 不是独立命令，最长前缀只命中 `plugins`，`info qqbot` 被 `_ => PrintStatus()` 当参数丢弃，实际输出整份插件列表，不报错也不提示 |
-| `plugins mem` | **当前未实现**，同上，实际输出整份插件列表 |
-| `plugins errors` | **当前未实现**，同上，实际输出整份插件列表 |
-| `reload` / `reload <id>` | **当前未实现**，命令表里没有它的子命令，走未命中分支，输出 `[Command] 未知命令: reload 输入 help 查看可用命令` |
-| `plugins disable <id>` / `plugins disable <id> -f` | **当前未实现**，命中 `plugins`，输出整份插件列表 |
-| `plugins enable <id>` | **当前未实现**，同上 |
-| `config` | **已实现**，进全局配置模式，打出配置项表格（中文名 / 键名 / 当前值 / 类型 / 作用），末尾 `已进入配置模式:输入 <键名|中文名> <键值> 修改,输入 exitc 退出` |
+| `plugins info <id>` | 八项正文，见下 |
+| `plugins mem` | 每个插件一行 `[plugin] {id} 状态={状态文案} 宿主={有\|无} 装配上下文={存活\|已回收}`；没有包时 `[plugin] 没有发现插件` |
+| `plugins errors` | 每个失败插件一行 `[{id}] {码} {中文名}`，Detail 按行拆开、每行缩进两格；没有失败记录时 `[plugin] 没有失败记录` |
+| `reload` | 全量重扫：卸掉全部再重新发现，收尾 `[plugin] 重扫完成：发现 {n} 个包，运行 {m} 个`，再打一遍 `plugins` 列表 |
+| `reload <id>` | 只重编重载一个，先编后卸；任一步失败都记「旧实例继续服役」，成功记 `[plugin] {id} 已重新加载（编译 {n} ms，旧实例{已卸载\|卸载残留}）` |
+| `plugins disable <id>` / `plugins disable <id> -f` | 当场关闭：zip 改名为 `{原名}.dis`，目录形态只记内存态；随后卸宿主、沿 `requires` 级联下游。`-f` 走 `ForceExit()`，跳过作者 `Exit`/`Dispose`/`Track` |
+| `plugins enable <id>` | 装回原名（目录形态清内存标记）→ 重新过门禁 → 编译载入 → 一次拓扑传播拉起等待中的下游 |
+| `config` | **已实现**，进全局配置模式，打出配置项表格（中文名 / 键名 / 当前值 / 类型 / 作用），末尾 `已进入配置模式:输入 <键名\|中文名> <键值> 修改,输入 exitc 退出` |
 | `config <插件ID>` | **当前未实现**，注册时是 `cmd.Register("config", _ => enterConfig(), …)`，参数被忽略，行为与 `config` 完全相同；配置项表里也没有任何插件键 |
 | `module list` | **已实现**，打印全部模块的编号 / 名称 / 状态 / 说明 |
-| `help plugins` | **已实现**，打印 `命令: plugins` / `用途: 列出插件与状态` / `用法: plugins` |
+| `help plugins` | **已实现**，打印 `命令: plugins` / `用途: 列出插件与状态（info / errors / mem / disable / enable）` / `用法: plugins [info <id> \| errors \| mem \| disable <id> [-f] \| enable <id>]` |
+| `help reload` | **已实现**，打印 `命令: reload` / `用途: 重扫插件目录并全量重算；带 id 只重编重载一个` / `用法: reload [<id>]` |
+
+子命令缺 id 时打用法一行 `[plugin] 用法：plugins [info <id> | errors | mem | disable <id> [-f] | enable <id>]`；id 打错打 `[plugin] 没有这个插件：{id}`，后面紧跟整份列表。
+
+### `plugins info <id>` 的八项
+
+```
+QQ 机器人（示例）（qqbot）
+
+简介       示例前置插件：对外导出 QqBot 契约。作者：ZXM 示例
+版本       0.3.1
+加载器版本 1.0
+热重载     允许
+
+前置
+  无
+
+后置
+  welcome      >=0.3.0
+
+包含库
+  无
+```
+
+1. 第一段 `{清单 name}（{插件 id}）`。段内每行是 `标签` + 定长空格 + 值：`简介` 7 个、`版本` 7 个、`加载器版本` 1 个、`热重载` 5 个。
+2. `加载器版本` 取清单 `loader` 数组，整数 N 映射成 `N.0`，多个用 ` / ` 连接。
+3. 三段固定标题 `前置`（本包 `requires` 点名的上游）、`后置`（`requires` 点名本包的下游）、`包含库`（包内 `lib/` 登记的 dll）。
+   前置与后置的条目行是两个空格 + `{id}` + 六个空格 + `{清单里写的版本要求}`；包含库的条目行是两个空格 + `{包内路径}`。空段打两个空格 + `无`，段间空行保留。
+4. `热重载` 打 `允许` / `不允许`，取自清单 `hotReload`。
+5. 后置段尾巴可能带 ` (已禁用)`：该下游自身状态是 `已关闭`、`已关闭（强制）`、`临时禁用：…`、`未通过检查：…`、`编译失败：…` 之一就加；`运行中`、`待编译`、`卸载残留` 不加。
+
+`plugins disable qqbot` 之后同一条命令，后置段变：
+
+```
+后置
+  welcome      >=0.3.0 (已禁用)
+```
+
+`plugins errors` 的形态是 `[{id}] {码} {中文名}` 一行，紧接着把 Detail 按 `\n` 拆开、每行前面补两个空格。位置、源码行与脱字符不在这里重新拼，由编译期诊断直接带在 Detail 里：
+
+```
+[{id}] {码} {中文名}
+  {Detail 第 1 行}
+  {Detail 第 2 行}
+```
+
+只收 `ErrorCode` 有值且状态是 `Rejected`、`CompileFailed`、`Residue` 三种的插件；`等待依赖` 与 `运行中` 不进这张表。
 
 一行完整日志的形如 `[Info] [2026-11-26 13:00:00] [PluginRegistry/Main] [plugin] qqbot 0.3.1 运行中`，格式由 `Logger.Log` 统一拼：`[等级] [时间] [类名/线程] 正文`。
 
@@ -79,7 +129,8 @@
 | `Running` | `运行中` |
 | `CompileFailed` | `编译失败：E1xx`（错误码缺省 `E130`） |
 | `Compiling` | `待编译` |
-| `Stopped` | `已关闭（物理）` |
+| `Stopped` | `已关闭` |
+| `StoppedForced` | `已关闭（强制）` |
 | `Rejected` | `未通过检查：E1xx`（错误码缺省 `E102`） |
 | `WaitingDeps` | 见下表 |
 | `Residue` | `卸载残留（内存未释放，重启后彻底卸载）` |
@@ -96,7 +147,8 @@
 | `UpstreamTemporarilyDisabled` | `临时禁用：上游临时禁用 {上游id}` |
 | `Unspecified` | `临时禁用：上游已关闭 {上游id}` |
 
-**运行期只会出现第二行**：全仓只有 `PluginRegistry.Launch` 一个产码点设置 `WaitingReason`，固定填 `UpstreamClosed`；`DeclContract.Resolve` 拦下时给的文案也恒为「临时禁用：上游已关闭 x」。其余四类只有测试覆盖。
+运行期在三处产码，可见三类文案：缺前置（E111）、前置版本不符（E112）、上游已关闭（`plugins disable` 级联或契约注入被挡）。
+另有两个原因没有产码点：`UpstreamCompileFailed` 与 `UpstreamTemporarilyDisabled`，只有测试覆盖。
 
 ## 六、错误码速查
 
@@ -127,17 +179,23 @@
 ## 七、热重载与级联
 
 1. `hotReload` 是清单第 7 个字段，缺省 `false`，非布尔值直接拒（`hotReload 必须是 true 或 false`）。
-2. 它**当前只被解析、不被任何运行期逻辑读取**：全仓除清单解析与测试外没有消费者。
-3. 所以「`true` 允许什么 / `false` 禁止什么」这一档现在不存在。`reload`、`reload <id>`、`plugins enable`、`plugins disable` 都**当前未实现**；
-   `disable -f` 的语义（跳过 `Exit`/`Dispose`/`Track`、只做 `Unload`）与状态文案「已关闭（物理，强制）」也都没有代码。
-4. 级联现在只有一种：前置没起来或不在，下游在启动阶段被拦下，落成 `WaitingDeps`，记 `[plugin] {id}：临时禁用：上游已关闭 {上游id}`，不进编译、不进加载。
-5. 依赖图阶段的三类拒绝照常生效：成环（E110，整组不加载）、前置不在发现结果里（E111）、前置版本不满足（E112）。被上游拖累的下游沿用上游码，说明写 `上游不可用：{上游id}（{上游码}）`。
-6. 声明顺序不决定加载顺序：拓扑分层，同层按 id 字典序。依赖判定只存内存，一个字都不落盘，下次启动重算。
+2. 它只管**加法**：`reload <id>` 与 `plugins enable <id>` 在 `false` 时直接拒，包不动、状态不变，提示 `请重启 ZXMS`。
+3. **减法不受限**：`plugins disable <id>` 不读 `hotReload`，`hotReload` 为 `false` 的包照样关得掉，这正是它的用途。
+4. 消费者共三处：`ReloadOne`（拒 reload）、`EnablePlugin`（拒 enable）、`PrintInfo`（`热重载` 打 `允许`/`不允许`）。
+5. 级联有两向：
+   - 向下：关掉前置 → 沿 `requires` 把下游逐个停下，落成 `临时禁用：上游已关闭 {上游id}`，记 `[plugin] {id}：临时禁用：上游已关闭 {上游id}`。
+   - 向上：启用前置 → 一次拓扑传播，把因此可用的下游重新拉起。
+6. 启动期被拦下的下游同样落 `WaitingDeps`，不进编译、不进加载；三类来源：缺前置（E111）、前置版本不符（E112）、上游已关闭。
+7. 依赖图阶段的拒绝照常生效：成环（E110，整组不加载）、前置不在发现结果里（E111）、前置版本不满足（E112）。被上游拖累的下游沿用上游码，说明写 `上游不可用：{上游id}（{上游码}）`。
+8. 声明顺序不决定加载顺序：拓扑分层，同层按 id 字典序。依赖判定只存内存，一个字都不落盘，下次启动重算。
 
 ## 八、常见问题
 
-1. **出现「卸载残留」**：只有 `PluginHost.Exit()` 走完仍未回收装配上下文才记 `Residue`（E164），同一次退出还打 `[plugin:qqbot] 退出但装配上下文未回收`。
-   但产品代码里 `PluginRegistry.Stop()` **没有调用方**（只有测试调它），正常跑不会进这条路径。真出现就重启 ZXMS，之后不会再出现。
+1. **出现「卸载残留」**：入口有两处，都走 `PluginHost`：
+   - `Exit()` 走完仍未回收装配上下文 → `Residue`（E164），同一次退出还打 `[plugin:qqbot] 退出但装配上下文未回收`。
+   - `ForceExit()`（`disable -f`）跳过作者代码，仍未回收 → 同样是 `Residue`（E164），Detail 是 `强制关闭后内存仍未释放，重启后彻底卸载`。
+   全量 `reload` 会走 `Stop()`，把全部宿主按 `Exit()` 收一遍，所以这条路径在正常运维里可达，不是只剩测试在调。
+   真出现就重启 ZXMS，之后不会再出现。
 2. **插件卡在「临时禁用」**：先看上游在 `plugins` 列表里是不是 `运行中`。上游是 `未通过检查：E1xx` 或 `编译失败：E1xx` 就先修上游；上游根本没装就补包（E111）。
 3. **缓存什么时候失效、能不能删**：缓存键是 `SHA256(files 内容 + 注入的契约文本 + 清单 + loader 版本 + 编译器版本)`，任一项变了哈希就变、自动未命中。
    没有过期与清理逻辑，`.cache/` 整个删掉是安全的，代价是下次启动重新编译。命中记 `[plugin:qqbot] 编译缓存命中，耗时 {ms} ms`，未命中记 `[plugin:qqbot] 编译完成，{n} 字节，耗时 {ms} ms`。
@@ -154,5 +212,8 @@
 1. 发布环节：`ZincXManagerServer.csproj:15` 是 `PublishAot=false`，而 `_publish-aot.ps1:275`（Windows）与 `:243`（Linux）已按项目名显式传 `-p:PublishAot=false`，看起来不再压过 csproj。
    AOT 发布后能否正常加载插件，本轮没有实际打包验证，所以「打包后插件列表变空」这一条无法确认或排除。
 2. 插件配置面（`config <插件ID>`、插件自己的配置文件、配置项中文）方案里定了用法，代码零实现，配置项表里连插件键都没有，无法描述真实输出。
-3. `lib/*.dll` 的加载路由未落地：`PluginLoadContextCore.Load(AssemblyName)` 对所有程序集名（含契约程序集）一律返回 `null`，`lib/` 里的 dll 只被登记路径，不会被加载。
+3. `lib/*.dll` 的加载路由已落地，只有目录形态有效：
+   `BuildLibMap` 建「程序集名→绝对路径」，`PluginLoadContextCore.Load` 三段路由——契约程序集名回 `null`（交回默认上下文）、lib 命中走 `LoadFromAssemblyPath`、其余回 `null`。
+   zip 形态拿不到包内真实路径，`BuildLibMap` 记 `lib/*.dll 仅目录形态插件支持运行期加载：{path}` 后回空表，包内 lib 不参与加载。
+   **未验证**：本轮没有实机跑过 lib 命中路径的加载与卸载。
 4. E162 无产码点：`IPluginService.Invoke` 抛异常时如何收住，代码里没有对应分支。

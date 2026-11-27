@@ -192,7 +192,7 @@ public sealed class WelcomePlugin : IZxmPlugin
 
 | 成员 | 用途 |
 |---|---|
-| `Self` | 读本插件身份 `PluginIdentity`，属性 `Id`、`DisplayName`、`ApiVersion`（当前恒为 0） |
+| `Self` | 读本插件身份 `PluginIdentity`，属性 `Id`、`DisplayName` |
 | `Require(id)` | 取前置 `IPluginService`，未声明或不可用时抛异常，永不返回 null |
 | `Service<T>(id)` | 取前置强类型代理，调用方类上必须有 `[ZxmProxy(id)]` |
 | `Track(resource)` | 登记可撤销副作用，退出时逆序 `Dispose` |
@@ -230,17 +230,18 @@ public sealed class WelcomePlugin : IZxmPlugin
 | E163 | `EnterFailed` | `Enter` 抛非依赖类异常；载入期构造抛错 | 把 `Enter` 里的初始化包进 try，或 `Track` 资源 |
 | E164 | `UnloadResidue` | 退出后装配上下文未回收 | 检查是否把宿主对象或静态字段留住；重启 ZXMS 彻底卸载 |
 
-状态怎么读：`plugins` 每行是 `[plugin] <id> <version> <状态>`，状态取「运行中」「待编译」「已关闭（物理）」「编译失败：EXXX」「未通过检查：EXXX」「卸载残留（内存未释放，重启后彻底卸载）」「临时禁用：缺前置 x / 上游已关闭 x / 前置版本不符 / 上游编译失败 x（E130）」。
+状态怎么读：`plugins` 每行是 `[plugin] <id> <version> <状态>`，状态取「运行中」「待编译」「已关闭」「已关闭（强制）」「编译失败：EXXX」「未通过检查：EXXX」「卸载残留（内存未释放，重启后彻底卸载）」「临时禁用：缺前置 x / 上游已关闭 x / 前置版本不符 / 上游编译失败 x（E130）」。
 模块开关 `fn.plugin` 关闭时，`plugins` 只输出「插件系统未启用（模块 fn.plugin 关闭）」。
+手写改包名不是开关：发现阶段只认 `.zip` 与目录，其它后缀的包直接不出现。
 
 ## 八、打包与分发
 
 1. zip 形态：`plugin.json` 必须在压缩包最外层，不许再套一层目录；扩展名必须是 `.zip`。
 2. 目录形态：目录名随意，`plugin.json` 在目录里。
-3. 同 id 多份：按路径排序，排在前面的先占 id，后面的报 E103「id 已被占用」；目录名比 `目录名.zip` 短，所以同 id 时目录优先。
-4. 关闭 zip 插件：把文件名改成 `hello.zip.dis`（或 `.off`、`.disabled`），宿主只收扩展名 `.zip`，重启后不再发现。
-5. 关闭目录插件：改后缀无效（目录不看扩展名），只能把目录名改成 `.` 开头，例如 `.hello`。
-6. `lib/*.dll` 当前只登记路径、不进编译文件集；把 `.dll` 写进 `files[]` 反而报 E144。
+3. 同 id 多份：按路径排序，排在前面的先占 id；后到的 zip 若输给目录，记 `[plugin] {id}：已忽略同名 zip 包（改用目录）`，其余情况报 E103「id 已被占用」。
+4. 关闭 zip 插件：`plugins disable <id>`，包改名为 `hello.zip.dis`，当场停宿主、沿 `requires` 级联下游；重启后仍是关闭态。`plugins enable <id>` 装回原名。
+5. 关闭目录插件：`plugins disable <id>`，改不了名，只记内存态；重启后恢复加载。手写改名不是开关，改后缀只会让包不被发现。
+6. `lib/*.dll` 不进编译文件集，由装配上下文按包内路径载入；只对目录形态生效。把 `.dll` 写进 `files[]` 反而报 E144。
 7. 其它扩展名（`.bak`、`~$`）当不存在；`plugin.json` 与 `.cs` 之外的文件不参与编译。
 8. 包体不设大小上限；编译缓存落在 `plugins/.cache/<id>-<哈希前 8 位>.dll`。
 
@@ -250,7 +251,7 @@ public sealed class WelcomePlugin : IZxmPlugin
 2. `ctx.Service<T>` 的代理工厂表已接线：`PluginRegistry.CreateHost` 用 `ReadProxyFactories` 反射读 `ZincXManager.PluginApi.Generated.PluginBootstrap.ProxyFactories`，`GeneratorSuite` 与真机各验一遍。
 3. E162 目前只有常量定义，没有任何产码点；表里那条是设计意图。
 4. `lib/*.dll` 的加载路由已落地：`PluginLoadContext.BuildLibMap` 在建宿主时按包内路径建「程序集名 → 绝对路径」表，`Load` 命中就用 `LoadFromAssemblyPath`。zip 形态没有真实目录，lib 只对目录形态生效。
-5. `reload`、`plugins info <id>`、`plugins mem`、`plugins errors`、`plugins disable/enable`、`config <插件ID>`：`reload` 与 `plugins disable/enable` 已实现；`plugins info/mem/errors` 与 `config <插件ID>` 未实现。
+5. `reload`、`plugins info <id>`、`plugins mem`、`plugins errors`、`plugins disable/enable`、`config <插件ID>`：除 `config <插件ID>` 外都已实现。`reload` 全量重扫、`reload <id>` 先编后卸、失败时旧实例继续服役；`hotReload` 为 `false` 的包不许 `reload <id>` 与 `plugins enable`，但 `plugins disable` 照样能关。
 6. `IPluginContext` 没有 `Config` 与 `Data`；方案文档里的这两面还没写进接口。
-7. `PluginIdentity` 的 `ApiVersion` 字段已删除（清单里没有 `provides.api` 这个概念）。
+7. `PluginIdentity` 只剩 `Id` 与 `DisplayName`（清单里没有 `provides.api` 这个概念）。
 8. 契约 `interface` 里写事件会被门 4 拒（E160）；`03-示例包` 的 `qqbot` 契约已改成 `Send` + `LastMessage`，可直接当前置。

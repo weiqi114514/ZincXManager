@@ -18,7 +18,7 @@
 适用范围：
 
 - 本契约只描述源码插件：包内 `.cs` 由宿主现场编译成内存程序集。
-- 包内 `lib/` 下的 `.dll` 只登记路径，不读内容、不进编译（`PluginSource.IsLibrary`）。
+- 包内 `lib/` 下的 `.dll` 不进编译文件集（`PluginSource.IsLibrary`）；目录形态由装配上下文按包内路径载入，zip 形态不加载。
 - 不在本版范围：权限、沙箱、签名、限速、禁用 API 扫描、包体积上限、编译超时、decl 数量与体积限额；能力面（玩家 / 卡片 / 命令 / 网络 / 事件）。
   这些不是「以后补」，是裁决明确不做（`PluginGate` 类注释、`PluginCompiler` 类注释、裁决 64）。
 
@@ -40,10 +40,10 @@
 
 C1  唯一配置开关是 `fn.plugin`，判据 `!ModuleRegistry.IsDisabled(ModuleIds.FuncPlugin) && !ModuleRegistry.IsHalf(ModuleIds.FuncPlugin)`；`fn.plugin:half` 按不启动处理。
     插件本身不吃任何配置开关。
-C2  包发现只在启动时枚举一次 `plugins/` 一级条目，跳过以 `.` 开头的名字（`.cache`、`.tools`）；此后全程不再碰文件系统枚举。
-    没有文件名后缀约定，没有 FileSystemWatcher。开关只由指令改内存状态。
+C2  包发现按需重扫：启动时与每次 `reload` 都枚举一次 `plugins/` 一级条目，跳过以 `.` 开头的名字（`.cache`、`.tools`）；没有监听或轮询文件变化的路径。
+    没有手写后缀约定，没有 FileSystemWatcher。发现阶段只认 `.zip` 与目录；开关由 `plugins disable` / `plugins enable` 执行，zip 形态改包名（`.dis` 是产物，不是作者要记的约定），目录形态只记内存态。
 C3  绝不持有文件句柄：zip 用 `ZipFile.OpenRead` 加 `using` 一次读完即关；目录在打开时整读进内存（`PluginSource.OpenZip` / `OpenDirectory`）。
-C4  全进程只有一份契约类型：`PluginLoadContextCore.Load` 对任何程序集名一律返回 `null`，委托默认上下文。
+C4  全进程只有一份契约类型：`PluginLoadContextCore.Load` 对契约程序集名回 `null`，委托默认上下文；包内 `lib/` 命中时走 `LoadFromAssemblyPath`，其余一律 `null`。
 C5  零执行：门禁、契约形态检查、编译全部先于加载；没有「加载后再校验」的路径（`PluginRegistry.StartAt` 的顺序）。
 C6  每个插件一个可回收装配上下文（`new AssemblyLoadContext("plugin:<id>", isCollectible: true)`）。
 C7  卸载残留如实显示：`Unload` 后 `IsAlive` 仍为真就落 `Residue` 状态，不假装成功。
@@ -227,7 +227,7 @@ public sealed class PluginDependencyException : Exception
 
 ### [ZxmProxy]
 
-- 打在消费方的代理类上，参数是被依赖的前置插件 id。
+- 打在消费方的代理类上，参数是上游插件 id。
 - 源生成器按该声明产出 `ProxyFactories` 登记项与代理类。
 
 ### [Export]
@@ -277,7 +277,7 @@ JSON 样例：
 - `files[]` 的顺序就是编译顺序；路径以「清单在包内的目录」为基准，统一用 `/`。
 - `files[]` 里写 `.dll` 属通道混用，见第十节 E144。
 - `requires[]` 的 `version` 是**对前置自身 `version` 字段**的要求，不是 api 版本。
-- `hotReload` 只在清单里记录；当前运行期没有任何指令读取它（见第十五节）。
+- `hotReload` 只限制加法（`reload <id>`、`plugins enable`），不限制减法（`plugins disable`）；三处消费者见第十五节。
 
 清单拒收的全部文案（逐字，`PluginManifest.TryParse`）：
 
@@ -420,7 +420,7 @@ E160 的文案：
 - 用到某个前置导出的命名空间却没在 `requires` 声明该前置 → E161：`using {ns} 但 requires 里没有 {owner}`。
 - 用了前置声明过但没导出的命名空间 → E160：`消费者 using 了前置没导出的命名空间 {ns}：契约请放进导出命名空间里`。
 
-> 状态说明：E161 与「用了未导出命名空间」的判定实现（`DeclContract.CheckConsumerUsings`）已写好，但**产品代码里没有调用方**，目前只有单测调用。
+> 状态说明：E161 与「用了未导出命名空间」的判定实现是 `DeclContract.CheckConsumerUsings`，编译期第 5.1 步由 `PluginCompiler` 调用（`PluginCompiler.cs:196`），只查作者源码树、跳过自己。
 
 ### 生成器
 
@@ -505,7 +505,7 @@ E160 的文案：
 
 ## 十四、生命周期与卸载顺序
 
-状态枚举 `PluginStateKind`：`Discovered`、`Rejected`、`WaitingDeps`、`Compiling`、`Running`、`Stopped`、`CompileFailed`、`Residue`。
+状态枚举 `PluginStateKind`：`Discovered`、`Rejected`、`WaitingDeps`、`Compiling`、`Running`、`Stopped`、`CompileFailed`、`Residue`、`StoppedForced`。
 
 加载流程（`PluginRegistry.StartAt`）：
 
@@ -556,18 +556,31 @@ E160 的文案：
 
 ### 命令
 
-当前只注册一条（`PluginRegistry.RegisterCommands`）：
+`PluginRegistry.RegisterCommands` 注册两条，同级：
 
 | 命令 | 行为 |
 |---|---|
 | `plugins` | 每个插件一行：`[plugin] {id} {版本} {状态文案}`；版本取自清单，未过门禁显示 `-` |
+| `plugins info <id>` | 八项正文：首行 `{清单 name}（{id}）`，`简介` / `版本` / `加载器版本` / `热重载`，随后 `前置` / `后置` / `包含库` 三段；空段打 `无` |
+| `plugins mem` | 每个插件一行：`[plugin] {id} 状态={状态文案} 宿主={有\|无} 装配上下文={存活\|已回收}` |
+| `plugins errors` | 每个失败插件一行 `[{id}] {码} {中文名}`，Detail 按行拆、每行缩进两格；只收 `Rejected` / `CompileFailed` / `Residue` |
+| `plugins disable <id>` | 关：zip 改名为 `{原名}.dis`，目录形态记内存态；卸宿主并沿 `requires` 级联下游 |
+| `plugins disable <id> -f` | 同上，宿主走 `ForceExit()`：跳过 `Exit` / `Dispose` / `Track` |
+| `plugins enable <id>` | 开：装回原名、清内存标记、重新过门禁载入，再一次拓扑传播拉起等待中的下游 |
+| `reload` | 全量重扫：`Stop()` 后重新发现并加载，收尾 `[plugin] 重扫完成：发现 {n} 个包，运行 {m} 个` |
+| `reload <id>` | 只重编重载一个，先编后卸；失败一律「旧实例继续服役」 |
+| `config` | 全局配置模式，参数被忽略 |
+| `config <插件ID>` | **当前未实现**，行为与 `config` 相同 |
 
-两种特殊输出：
+加载器版本取清单 `loader` 数组，整数 N 映射成 `N.0`，多个用 ` / ` 连接。后置段条目尾巴可能带 ` (已禁用)`：该下游状态是 `Stopped`、`StoppedForced`、`WaitingDeps`、`Rejected`、`CompileFailed` 之一就加。
+
+三种特殊输出：
 
 - 模块关闭或半加载：`[plugin] 插件系统未启用（模块 fn.plugin 关闭）`
 - 没有包：`[plugin] 没有发现插件`
+- 没有失败记录：`[plugin] 没有失败记录`
 
-`plugins` 命令注册在模块判据之外（`Program.cs`），模块关着也能执行，用来告诉服主「不是没有插件，是模块关着」。
+`plugins` 与 `reload` 都注册在模块判据之外（`Program.cs`），模块关着也能执行，用来告诉服主「不是没有插件，是模块关着」。`hotReload` 只限制加法（`reload <id>`、`plugins enable`），不限制减法（`plugins disable`）。
 
 ### 状态文案
 
@@ -577,7 +590,8 @@ E160 的文案：
 | `Compiling` | `待编译` |
 | `CompileFailed` | `编译失败：{错误码，缺省 E130}` |
 | `Rejected` | `未通过检查：{错误码，缺省 E102}` |
-| `Stopped` | `已关闭（物理）` |
+| `Stopped` | `已关闭` |
+| `StoppedForced` | `已关闭（强制）` |
 | `Residue` | `卸载残留（内存未释放，重启后彻底卸载）` |
 | `WaitingDeps` | 见下表 |
 | 其它 | `待编译` |
@@ -599,12 +613,12 @@ E160 的文案：
 
 | 项 | 状态 |
 |---|---|
-| `hotReload` 的 `true` / `false` 分支 | 只在清单解析里保存，运行期没有任何指令读取 |
-| 文件名开关、`.dis` 后缀 | 产品代码无处理；开关只由指令改内存状态（C2） |
-| `PluginRegistry.Stop()` | 已实现，产品代码里没有调用方（只有测试调用） |
-| `E161` / 消费者 `using` 校验 | 已实现，产品代码里没有调用方（只有测试调用） |
+| `hotReload` 的 `true` / `false` 分支 | 运行期有三处消费者：`ReloadOne` 拒 `reload <id>`、`EnablePlugin` 拒 `plugins enable`、`PrintInfo` 打出 `热重载` 允许 / 不允许；`plugins disable` 不受限 |
+| 文件名开关 | 发现阶段只认 `.zip` 与目录；`.dis` 是 `plugins disable` 的产物，`plugins enable` 负责装回 |
+| `PluginRegistry.Stop()` | 由 `reload`（`ReloadAll`）调用；全量重扫走这条路径 |
+| `E161` / 消费者 `using` 校验 | 由 `PluginCompiler` 第 5.1 步调用 `DeclContract.CheckConsumerUsings` |
 | `E162` | 常量已定义，产品代码里没有使用点 |
-| `plugins info` / `plugins mem` / `plugins errors` / `reload` / `plugins disable` / `plugins enable` / `config` | 未注册 |
+| `config <插件ID>` | 未实现，参数被忽略，行为与 `config` 相同 |
 
 ## 十六、错误码表
 
