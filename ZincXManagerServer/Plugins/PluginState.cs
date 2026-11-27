@@ -27,7 +27,7 @@ internal enum PluginStateKind
     /// <summary>卸载残留：ALC 未真正回收，需要重启。</summary>
     Residue,
 
-    /// <summary>已关闭（物理，强制）：跳过作者 Exit/Dispose/Track，只卸装配上下文。</summary>
+    /// <summary>已关闭（强制）：跳过作者 Exit/Dispose/Track，只卸装配上下文。</summary>
     /// <remarks>排在末尾：已有的状态数值一个都不动，落盘与旧日志里的数字不会错位。</remarks>
     StoppedForced
 }
@@ -96,8 +96,8 @@ internal sealed class PluginState
             PluginStateKind.Running => "运行中",
             PluginStateKind.CompileFailed => $"编译失败：{ErrorCode ?? PluginErrors.CompileError}",
             PluginStateKind.Compiling => "待编译",
-            PluginStateKind.Stopped => "已关闭（物理）",
-            PluginStateKind.StoppedForced => "已关闭（物理，强制）",
+            PluginStateKind.Stopped => "已关闭",
+            PluginStateKind.StoppedForced => "已关闭（强制）",
             PluginStateKind.Rejected => $"未通过检查：{ErrorCode ?? PluginErrors.ManifestInvalid}",
             PluginStateKind.WaitingDeps => DescribeWaitingDeps(),
             PluginStateKind.Residue => "卸载残留（内存未释放，重启后彻底卸载）",

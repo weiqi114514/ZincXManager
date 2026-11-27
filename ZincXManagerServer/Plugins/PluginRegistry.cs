@@ -595,12 +595,17 @@ internal static class PluginRegistry
 
         PluginManifest? manifest;
         IReadOnlyList<string> libraries;
-        List<PluginManifest> everyone = new(); // 清单是唯一来源，不读运行期状态
+        List<PluginManifest> everyone = new(); // 后置段只按清单找，状态另取快照
+        Dictionary<string, PluginStateKind> kinds = new(StringComparer.Ordinal); // id → 状态，同一把锁里取，避免与清单错位
         lock (_gate)
         {
             manifest = _manifests.TryGetValue(id, out PluginManifest? known) ? known : null;
             libraries = _sources.TryGetValue(id, out PluginSource? source) ? source.Libraries : Array.Empty<string>();
             everyone.AddRange(_manifests.Values);
+            foreach (PluginState state in _states)
+            {
+                kinds[state.Id] = state.Kind;
+            }
         }
 
         if (manifest is null)
@@ -615,10 +620,10 @@ internal static class PluginRegistry
             string.Empty,
             "简介       " + (string.IsNullOrEmpty(manifest.Description) ? "无" : manifest.Description),
             "版本       " + manifest.Version,
-            "要求加载器 [" + string.Join(", ", manifest.Loaders) + "]",
+            "加载器版本 " + string.Join(" / ", manifest.Loaders.Select(loader => loader + ".0")),
             "热重载     " + (manifest.HotReload ? "允许" : "不允许"),
             string.Empty,
-            "依赖"
+            "前置"
         };
 
         if (manifest.Requires.Count == 0)
@@ -634,7 +639,7 @@ internal static class PluginRegistry
         }
 
         lines.Add(string.Empty);
-        lines.Add("被依赖");
+        lines.Add("后置");
         List<string> dependents = new();
         foreach (PluginManifest other in everyone)
         {
@@ -650,7 +655,12 @@ internal static class PluginRegistry
                     continue;
                 }
 
-                dependents.Add("  " + other.Id + "      " + requirement.Version);
+                // 不可用的后置照常列出，尾巴标一句，服主能分清「没装」与「装了没跑」；
+                // 运行中 / 待编译 / 卸载残留不加：它们要么在跑，要么即将跑
+                bool disabled = kinds.TryGetValue(other.Id, out PluginStateKind kind)
+                    && kind is PluginStateKind.Stopped or PluginStateKind.StoppedForced or PluginStateKind.WaitingDeps
+                        or PluginStateKind.Rejected or PluginStateKind.CompileFailed;
+                dependents.Add("  " + other.Id + "      " + requirement.Version + (disabled ? " (已禁用)" : string.Empty));
                 break;
             }
         }

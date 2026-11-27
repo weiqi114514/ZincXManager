@@ -483,7 +483,7 @@ public static class PluginRegistrySuite
         r.Add("热重载门：disable 不受 hotReload 限制，照样改名",
             File.Exists(disabledPath) && !File.Exists(zipPath),
             "原件 " + File.Exists(zipPath) + " / .dis " + File.Exists(disabledPath));
-        r.Add("热重载门：disable 后状态是已关闭（物理）",
+        r.Add("热重载门：disable 后状态是已关闭",
             FindState("strict")?.Kind == PluginStateKind.Stopped, DescribeAll());
         r.Add("热重载门：disable 输出带改名结果",
             disableOutput.Contains("已改名为 strict.zip.dis", StringComparison.Ordinal), Tail(disableOutput));
@@ -521,7 +521,7 @@ public static class PluginRegistrySuite
             "原件 " + File.Exists(upstreamZip) + " / .dis " + File.Exists(upstreamDis));
         r.Add("级联：输出带「已改名为 upstream.zip.dis」",
             disableOutput.Contains("已改名为 upstream.zip.dis", StringComparison.Ordinal), Tail(disableOutput));
-        r.Add("级联：上游状态是已关闭（物理）",
+        r.Add("级联：上游状态是已关闭",
             FindState("upstream")?.Kind == PluginStateKind.Stopped, DescribeAll());
 
         PluginState? downstream = FindState("downstream");
@@ -621,7 +621,7 @@ public static class PluginRegistrySuite
             "原件 " + Directory.Exists(dirPath) + " / .dis " + Directory.Exists(dirPath + PluginRegistry.DisabledSuffix));
         r.Add("目录形态：输出带「不能改名，已标记内存态关闭」",
             dirOutput.Contains("不能改名，已标记内存态关闭", StringComparison.Ordinal), Tail(dirOutput));
-        r.Add("目录形态：状态是已关闭（物理）",
+        r.Add("目录形态：状态是已关闭",
             FindState("dirclosed")?.Kind == PluginStateKind.Stopped, DescribeAll());
 
         string reloadOutput = RunCommand("reload");
