@@ -342,6 +342,49 @@ public sealed class ZxmmApi : IAsyncDisposable
     public async Task<(bool Ok, string Result)> KickAsync(string player, string reason, CancellationToken ct = default)
         => await CallAsync("kick", ct, player, reason).ConfigureAwait(false);
 
+    /// <summary>
+    /// 玩家主背包 36 格(0-8 快捷栏、9-35 背包)的快照,Result 是 JSON。
+    /// Ok=false 表示没读到(玩家不在线 / 参数为空 / 没连上),原因在 Result。
+    /// </summary>
+    /// <param name="playerName">游戏内玩家名</param>
+    public async Task<(bool Ok, string Result)> InventoryAsync(string playerName, CancellationToken ct = default)
+        => await CallAsync("inv", ct, playerName).ConfigureAwait(false);
+
+    /// <summary>
+    /// 给玩家物品,Result 是 JSON(实际给了多少、进了哪些格子)。
+    /// 数量超过单格堆叠上限会自动拆到多格;背包塞满时装备类会试装备栏。
+    /// Ok=false 表示没给出去(玩家不在线 / 物品 ID 不存在 / 背包满了),原因在 Result。
+    /// </summary>
+    /// <param name="playerName">游戏内玩家名</param>
+    /// <param name="itemId">物品 ID,如 minecraft:stone</param>
+    /// <param name="count">数量,必须是正整数</param>
+    /// <param name="slot">指定背包格子 0-35;null = 由 ZXMM 自己找位置</param>
+    public async Task<(bool Ok, string Result)> GiveAsync(
+        string playerName, string itemId, int count, int? slot = null, CancellationToken ct = default)
+    {
+        string countText = count.ToString();
+        return slot is int at
+            ? await CallAsync("give", ct, playerName, itemId, countText, at.ToString()).ConfigureAwait(false)
+            : await CallAsync("give", ct, playerName, itemId, countText).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 从玩家主背包拿走物品,Result 是 JSON(实际拿走多少、从哪些格子拿的)。
+    /// 数量不够就整笔失败,不做部分移除。Ok=false 时原因在 Result。
+    /// </summary>
+    /// <param name="playerName">游戏内玩家名</param>
+    /// <param name="itemId">物品 ID,如 minecraft:stone</param>
+    /// <param name="count">数量,必须是正整数</param>
+    /// <param name="slot">只处理这个背包格子 0-35;null = 全背包找</param>
+    public async Task<(bool Ok, string Result)> TakeAsync(
+        string playerName, string itemId, int count, int? slot = null, CancellationToken ct = default)
+    {
+        string countText = count.ToString();
+        return slot is int at
+            ? await CallAsync("take", ct, playerName, itemId, countText, at.ToString()).ConfigureAwait(false)
+            : await CallAsync("take", ct, playerName, itemId, countText).ConfigureAwait(false);
+    }
+
     /// <summary>在线玩家名列表。</summary>
     public async Task<string[]> ListPlayersAsync(CancellationToken ct = default)
     {
