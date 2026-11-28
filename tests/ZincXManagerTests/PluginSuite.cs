@@ -1168,7 +1168,7 @@ public static class PluginSuite
 
             public string? Get(string key) => _values.TryGetValue(key, out string? value) ? value : null;
 
-            public void Set(string key, string? json) => _values[key] = json;
+            public void Set(string key, string? value) => _values[key] = value;
         }
 
         /// <summary>占位数据目录：给一个稳定路径，断言里不真写文件。</summary>

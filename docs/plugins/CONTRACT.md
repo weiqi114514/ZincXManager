@@ -82,7 +82,7 @@ public interface IZxmPlugin
 public interface IPluginConfig
 {
     string? Get(string key);
-    void Set(string key, string? json);
+    void Set(string key, string? value);
 }
 
 public interface IPluginData
@@ -224,10 +224,11 @@ public sealed class PluginDependencyException : Exception
 
 ### Config（`IPluginConfig`）
 
-- 一个插件一份文件 `Config/<插件 id>.json`，落在宿主目录下（`PluginPaths.ConfigFile`），宿主整份读进内存；同一进程里插件与控制台 `config <id>` 看到同一份（`PluginConfigStore.Stores`）。
+- 一个插件一份文件 `Config/<插件 id>.ini`，落在宿主目录下（`PluginPaths.ConfigFile`），宿主整份读进内存；同一进程里插件与控制台 `config <id>` 看到同一份（`PluginConfigStore.Stores`）。
 - `Get(key)`：键不存在或配置面不可用时回 `null`，没有默认值。
-- `Set(key, json)`：`json` 是 JSON 文本，宿主不解释语义——能当 JSON 解析就按 JSON 收，否则整段当字符串收；传 `null` 删除该键；键为空只记日志不写入。
-- 写盘整份重写：先写 `<id>.json.tmp`，再改名覆盖；文件不是 JSON 对象或语法错时，原文件改名成 `<id>.json.bad`，按空配置起步。
+- `Set(key, value)`：`value` 是原样文本，宿主不解析格式、不转义、不套引号，写进文件就是它本身；传 `null` 删除该键；键为空只记日志不写入。
+- 文件格式与全局 `config.ini` 同形：一行一项 `键=值`，值末尾可跟 ` #中文名`（空格 + `#`），中文名只给控制台表格用，不参与取值；`#` 或 `;` 开头的整行是注释，空行跳过；读不懂的行记一条 Warn 后跳过。插件侧 `Set` 可以新增键，控制台的 `config <id>` 只能改已有键。
+- 写盘整份重写：先写 `<id>.ini.tmp`，再改名覆盖（`File.Move(overwrite: true)`）；写不进去只记日志并置写封锁，不抛给插件。
 - 文件读不出、写不进都只记日志，不抛给插件、不挡启动。
 
 ### Data（`IPluginData`）
@@ -596,7 +597,7 @@ E160 的文案：
 | `reload` | 全量重扫：`Stop()` 后重新发现并加载，收尾 `[plugin] 重扫完成：发现 {n} 个包，运行 {m} 个` |
 | `reload <id>` | 只重编重载一个，先编后卸；失败一律「旧实例继续服役」 |
 | `config` | 全局配置模式 |
-| `config <插件ID>` | 插件配置模式：表格 `插件配置项({id};只能改已有的键,不能增删):` + 键名 / 当前值两列，模式内 `<键名> <键值>` 改值（值取到行尾）、`exitc` 退出；id 大小写不敏感，找不到打 `没有这个插件:{id}(输入 plugins 看插件清单)` |
+| `config <插件ID>` | 插件配置模式：就是原版 `config` 换了操作的文件 —— 同一套表格（中文名 / 键名 / 当前值 / 类型 / 作用）、同一套输入方式（`<键名\|中文名> <键值>`，`exitc` 退出），文件换成 `Config/<id>.ini`，并多认行尾 ` #中文名`；id 大小写不敏感，找不到打 `没有这个插件:{id}(输入 plugins 看插件清单)` |
 
 加载器版本取清单 `loader` 数组，整数 N 映射成 `N.0`，多个用 ` / ` 连接。后置段条目尾巴可能带 ` (已禁用)`：该下游状态是 `Stopped`、`StoppedForced`、`WaitingDeps`、`Rejected`、`CompileFailed` 之一就加。
 
@@ -720,7 +721,7 @@ F 版删掉的内容，逐条列出以便回溯：
 
 2026-11-28 的变更，逐条：
 
-- `IPluginContext` 加 `Config`（`IPluginConfig`）与 `Data`（`IPluginData`）：插件有自己的一份配置文件 `Config/<id>.json` 与数据目录 `Data/plugins/<id>/`，语义见第七节。
+- `IPluginContext` 加 `Config`（`IPluginConfig`）与 `Data`（`IPluginData`）：插件有自己的一份配置文件 `Config/<id>.ini` 与数据目录 `Data/plugins/<id>/`，语义见第七节。
 - `PluginIdentity` 去掉 api 世代号字段：F 版没有 api 世代号，兼容位没有取值来源（`PluginIdentity.cs` 只有 `Id` 与 `DisplayName`）。
 - `lib/*.dll`：从「不进编译文件集、只对目录形态生效」改为「字节进编译引用集（源码可 `using`）+ 运行期 `LoadFromStream` 按包内字节加载」，zip 与目录统一（`PluginCompiler` 第 6 步、`PluginLoadContext.BuildLibMap`）。
 - `config <插件ID>`：按 id 进插件配置模式，模式内的行由 `CommandHandler.LineInterceptor` 接管。

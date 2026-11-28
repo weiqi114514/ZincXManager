@@ -19,10 +19,10 @@ internal static class PluginPaths
     /// <summary>插件数据根目录 <c>Data/plugins</c> 的绝对路径。</summary>
     internal static string DataRoot => Path.Combine(AppContext.BaseDirectory, "Data", "plugins");
 
-    /// <summary>插件配置文件的绝对路径 <c>Config/&lt;id&gt;.json</c>。</summary>
+    /// <summary>插件配置文件的绝对路径 <c>Config/&lt;id&gt;.ini</c>（格式同站点 config.ini）。</summary>
     /// <param name="id">插件 id。</param>
     internal static string ConfigFile(string id) =>
-        Path.Combine(AppContext.BaseDirectory, ConfigDirectoryName, id + ".json");
+        Path.Combine(AppContext.BaseDirectory, ConfigDirectoryName, id + ".ini");
 
     /// <summary>插件数据目录的绝对路径 <c>Data/plugins/&lt;id&gt;</c>。</summary>
     /// <param name="id">插件 id。</param>

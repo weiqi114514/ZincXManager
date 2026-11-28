@@ -36,7 +36,7 @@ public interface IPluginConfig
     /// <summary>写一个键，写进去的是文本，宿主不解析。</summary>
     /// <param name="key">键名。</param>
     /// <param name="json">值的 JSON 文本；传 null 删除该键。</param>
-    void Set(string key, string? json);
+    void Set(string key, string? value);
 }
 
 /// <summary>

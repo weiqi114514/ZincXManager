@@ -20,12 +20,14 @@
 param(
     [string]$Version = "",
     [string]$Desktop = "G:\桌面\ZXM-AOT-测试",
+    [string]$AotPack = "G:\文档\deepseek-harness\default-workspace\_aot\pack",
     [string]$WslDistro = "Ubuntu",
     [int]$Jobs = 0,
     [string[]]$WindowsOnly = @(),
     [switch]$SkipLinux,
     [switch]$SkipMac,
     [switch]$SkipInstaller,
+    [switch]$SkipPackCheck,
     [switch]$Force
 )
 
@@ -668,6 +670,56 @@ if ($script:generatedPackages.Count -gt 0) {
         $lines | Set-Content (Join-Path $pkgDir 'SHA256.txt') -Encoding ASCII
         Info "SHA256.txt"
     }
+}
+
+# ---------------- 7.5/8 硬校验:交付包必须是本次产物 ----------------
+# 复核定了 B:不自动同步交付包,但两边对不上就让打包失败,不许「记着点」。
+Step "7.5/8 校验交付包"
+
+if ($SkipPackCheck) {
+    Warn "按 -SkipPackCheck 跳过交付包校验"
+}
+elseif (-not (Test-Path $AotPack)) {
+    Warn "没有交付包目录:$AotPack(跳过校验)"
+}
+else {
+    $packProblems = New-Object System.Collections.Generic.List[string]
+    foreach ($name in $map.Keys) {
+        if ($winNames -notcontains $name) { continue }
+        $srcDir = Join-Path $out "$name-win-x64"
+        if (-not (Test-Path $srcDir)) { continue }
+        $dstDir = Join-Path $AotPack $map[$name]
+        if (-not (Test-Path $dstDir)) { $packProblems.Add("缺目录 $($map[$name])"); continue }
+
+        $srcExe = Get-ChildItem $srcDir -Filter *.exe -File | Select-Object -First 1
+        if (-not $srcExe) { continue }
+        $dstExe = Join-Path $dstDir $srcExe.Name
+
+        if (-not (Test-Path $dstExe)) { $packProblems.Add("$($map[$name]) 里没有 $($srcExe.Name)"); continue }
+
+        $srcVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($srcExe.FullName).ProductVersion
+        $dstVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($dstExe).ProductVersion
+        if ($dstVersion -ne $srcVersion) {
+            $packProblems.Add("$($map[$name]) 版本不一致:交付包 $dstVersion,本次 $srcVersion")
+            continue
+        }
+        if ($dstVersion -notlike "$Version*") {
+            $packProblems.Add("$($map[$name]) 版本 $dstVersion 不是本次 $Version")
+            continue
+        }
+        $srcHash = (Get-FileHash $srcExe.FullName -Algorithm SHA256).Hash
+        $dstHash = (Get-FileHash $dstExe -Algorithm SHA256).Hash
+        if ($srcHash -ne $dstHash) { $packProblems.Add("$($map[$name]) 同名同版本但内容不同(交付包是旧的)") }
+    }
+
+    if ($packProblems.Count -gt 0) {
+        Write-Host ""
+        Write-Host "交付包与本次产物不一致,冒烟测试会测到旧包:" -ForegroundColor Red
+        foreach ($p in $packProblems) { Write-Host "  - $p" -ForegroundColor Red }
+        Write-Host "  手工同步 $AotPack 后重跑,或加 -SkipPackCheck 跳过" -ForegroundColor Red
+        throw "交付包校验失败($($packProblems.Count) 项)"
+    }
+    Ok "交付包与本次产物一致"
 }
 
 # ---------------- 摘要 ----------------

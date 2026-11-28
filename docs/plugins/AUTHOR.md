@@ -194,7 +194,7 @@ public sealed class WelcomePlugin : IZxmPlugin
 | `Self` | 读本插件身份 `PluginIdentity`，属性 `Id`、`DisplayName` |
 | `Require(id)` | 取前置 `IPluginService`，未声明或不可用时抛异常，永不返回 null |
 | `Service<T>(id)` | 取前置强类型代理，调用方类上必须有 `[ZxmProxy(id)]` |
-| `Config` | 本插件配置 `IPluginConfig`：`Get(key)` / `Set(key, json)`，落在 `Config/<id>.json` |
+| `Config` | 本插件配置 `IPluginConfig`：`Get(key)` / `Set(key, value)`，落在 `Config/<id>.ini` |
 | `Data` | 本插件数据目录 `IPluginData`：`Directory` 给绝对路径，第一次取时创建 |
 | `Track(resource)` | 登记可撤销副作用，退出时逆序 `Dispose` |
 | `Log(message)` | 写一行日志，宿主加 `[plugin:<id>]` 前缀并截断到 500 字 |
@@ -211,7 +211,7 @@ public sealed class HelloPlugin : IZxmPlugin
     {
         _config = ctx.Config;
         string? greeting = _config.Get("greeting");   // 键不存在返回 null
-        _config.Set("greeting", "\"你好\"");           // 值是 JSON 文本：字符串要自己带引号
+        _config.Set("greeting", "你好");               // 值是原样文本，不转义
         ctx.Log("旧值：" + (greeting ?? "还没有"));
         ctx.Log("数据目录：" + ctx.Data.Directory);    // <ZXMS 目录>/Data/plugins/<id>/
         return null;
@@ -220,11 +220,11 @@ public sealed class HelloPlugin : IZxmPlugin
 }
 ```
 
-1. 键名随插件定，中文也行；值走 JSON 文本通道，序列化由插件自己做（`System.Text.Json` 可直接用）。控制台里敲的值走同一通道：能当 JSON 解析就按 JSON 存（敲 `654321`，文件里是数字 `654321`），否则整段当字符串存。
+1. 键名随插件定，中文也行；值就是原样文本，宿主不解析、不转义。控制台里敲的值走同一条通道。
 2. `Set(key, null)` 删除该键。键不存在时 `Get` 返回 `null`，没有默认值概念。
-3. 只有本插件写过的键才存在。控制台 `config <id>` 能看能改已有键，不能新增，也不能删。
-4. 文件位置 `<ZXMS 目录>/Config/<id>.json`，整份读进内存、整份重写（先落 `.tmp` 再改名）。同一进程里插件看到的与控制台 `config <id>` 看到的是同一份。
-5. 文件坏了不挡启动：根不是 JSON 对象或 JSON 语法错，原文件改名成 `<id>.json.bad`，按空配置起步，日志说明原因。
+3. 只有文件里写过的键才存在。控制台 `config <id>` 能看能改已有键，不能新增，也不能删；插件侧 `Set` 可以新增。
+4. 文件位置 `<ZXMS 目录>/Config/<id>.ini`，格式与 `config.ini` 同构：一行一条 `键=值`，值后面可以跟 ` #中文名`，中文名只用于控制台表格显示。整份读进内存、整份重写（先落 `.tmp` 再改名）。同一进程里插件看到的与控制台 `config <id>` 看到的是同一份。
+5. 读不懂的行跳过并记一条 Warn（不是「键=值」、键为空）；空行与 `#`/`;` 开头的整行注释不算配置项；同一个键写多次按最后一行为准。文件坏了不挡启动。
 6. `ctx.Data.Directory` 是数据目录的绝对路径，宿主保证已创建；放数据库文件、缓存、导出物都在这。
 
 不能做的：不要取玩家、卡片、命令、网络、事件（v1 没有这些能力面）；不要写 `Main` 方法和顶层语句（命中就是 E143）；不要一个包放两个 `IZxmPlugin` 实现（E142）；不要用 `async` / `Task` 跨宿主边界（`Invoke` 是同步调用，挂起的续体会钉住装配上下文）；不要在导出命名空间里放实现类（E160）；不要把领域类型跨插件传，跨边界只过 `string`。
@@ -279,7 +279,7 @@ public sealed class HelloPlugin : IZxmPlugin
 1. `IZxmPlugin.cs` 的 `Exit` 注释写「退出：宿主撤销完所有 Track 资源后调用一次」，实现里是先 `Exit()` 再 `Dispose()` 再清 `Track`；本文按实现写。
 2. `ctx.Service<T>` 的代理工厂表已接线：`PluginRegistry.CreateHost` 用 `ReadProxyFactories` 反射读 `ZincXManager.PluginApi.Generated.PluginBootstrap.ProxyFactories`，`GeneratorSuite` 与真机各验一遍。
 3. E162 目前只有常量定义，没有任何产码点；表里那条是设计意图。
-4. `config <插件ID>` 的交互部分已真机跑通（目录形态与 zip 形态各一次）：表格打印、`<键名> <键值>` 写盘、`exitc` 退出、`config LIBDEMO` 大小写不敏感、`config <不存在的 id>` 报错都有实测记录；坏文件改名 `.bad` 也已真机跑过（把 `Config/libdemo.json` 写成 `[1,2,3]` 起服，日志打 `配置文件根节点不是 JSON 对象，原文件已改名成 libdemo.json.bad，按空配置起步`）。
+4. `config <插件ID>` 的交互部分已真机跑通（目录形态与 zip 形态各一次）：五列表格、`<键名|中文名> <键值>` 写盘、`exitc` 退出、`config LIBDEMO` 大小写不敏感、`config <不存在的 id>` 报错都有实测记录；中文名从行尾 ` #中文名` 读、改键后中文名保留、类型按值推断（数字/开关/字符串），2026-11-28 21:36 真机日志可查。
 5. `lib/*.dll` 两形态都已实测命中包内那份；包内同名多份（`lib/A.dll` 与 `lib/sub/A.dll`）只认先登记的那份，只有源码注释这么说，未实测。
 6. `PluginIdentity` 只剩 `Id` 与 `DisplayName`（F 版没有 api 世代号这个概念）。
 7. 契约 `interface` 里写事件会被门 4 拒（E160）；`03-示例包` 的 `qqbot` 契约已改成 `Send` + `LastMessage`，可直接当前置。

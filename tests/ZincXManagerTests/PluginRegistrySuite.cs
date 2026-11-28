@@ -1247,24 +1247,32 @@ public static class PluginRegistrySuite
         PluginDataStore badData = PluginDataStore.For("..");
         r.Add("数据面：非法 id 返回空路径且不可用", !badData.IsUsable && badData.Directory.Length == 0, badData.Reason);
 
-        // T12b 配置面：写读往返、只改已有键、非法 JSON 按字符串收
+        // T12b 配置面：写读往返、只改已有键、中文名读 #中文名
         string configId = "cfgprobe" + Guid.NewGuid().ToString("N")[..6];
         string configPath = PluginPaths.ConfigFile(configId);
         Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
-        File.WriteAllText(configPath, """{ "端口": 9000 }""", new UTF8Encoding(false));
+        File.WriteAllText(configPath, "端口=9000 #服务端口\n名字=群机器人\n", new UTF8Encoding(false));
         PluginConfigStore configStore = PluginConfigStore.For(configId);
         r.Add("配置面：读得到已有的键", string.Equals(configStore.Get("端口"), "9000", StringComparison.Ordinal),
             configStore.Get("端口") ?? "null");
+        r.Add("配置面：中文名读文件行尾的 #中文名",
+            string.Equals(configStore.ChineseName("端口"), "服务端口", StringComparison.Ordinal),
+            configStore.ChineseName("端口"));
         configStore.Set("端口", "9090");
         r.Add("配置面：能改写已有键",
             string.Equals(configStore.Get("端口"), "9090", StringComparison.Ordinal), configStore.Get("端口") ?? "null");
-        r.Add("配置面：改完落盘成 JSON", File.Exists(configPath)
-            && File.ReadAllText(configPath, Encoding.UTF8).Contains("9090", StringComparison.Ordinal),
+        r.Add("配置面：改完落盘成一項一行的键值对",
+            File.Exists(configPath)
+            && File.ReadAllText(configPath, Encoding.UTF8).Contains("端口=9090", StringComparison.Ordinal),
+            File.Exists(configPath) ? File.ReadAllText(configPath, Encoding.UTF8) : "文件不存在");
+        r.Add("配置面：改键不丢中文名",
+            File.Exists(configPath)
+            && File.ReadAllText(configPath, Encoding.UTF8).Contains("端口=9090 #服务端口", StringComparison.Ordinal),
             File.Exists(configPath) ? File.ReadAllText(configPath, Encoding.UTF8) : "文件不存在");
         r.Add("配置面：.tmp 中间文件不残留", !File.Exists(configPath + ".tmp"), "存在 .tmp");
         configStore.Set("新键", "值");
-        r.Add("配置面：新键被拒（只能改已有的键）",
-            !string.Equals(configStore.Get("新键"), "值", StringComparison.Ordinal), configStore.Get("新键") ?? "null");
+        r.Add("配置面：插件侧可以新增键（控制台的限制在命令层）",
+            string.Equals(configStore.Get("新键"), "值", StringComparison.Ordinal), configStore.Get("新键") ?? "null");
         configStore.Set("端口", null);
         r.Add("配置面：Set(key, null) 删掉这个键", configStore.Get("端口") is null, configStore.Get("端口") ?? "null");
 
@@ -1348,7 +1356,7 @@ public static class PluginRegistrySuite
         string configId = "cleanone";
         string configPath = PluginPaths.ConfigFile(configId);
         Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
-        File.WriteAllText(configPath, """{ "端口": 9000 }""", new UTF8Encoding(false));
+        File.WriteAllText(configPath, "端口=9000 #服务端口\n名字=群机器人\n", new UTF8Encoding(false));
         PluginConfigStore store = PluginConfigStore.For(configId);
         r.Add("config：插件先写进文件的键读得到",
             string.Equals(store.Get("端口"), "9000", StringComparison.Ordinal), store.Get("端口") ?? "null");
@@ -1357,8 +1365,21 @@ public static class PluginRegistrySuite
         r.Add("config：进交互模式先打该插件的配置表，首行逐字",
             enterOutput.Contains("插件配置项(" + configId + ";只能改已有的键,不能增删):", StringComparison.Ordinal),
             Tail(enterOutput));
+        r.Add("config：配置表列头照全局配置模式的五列",
+            enterOutput.Contains("中文名", StringComparison.Ordinal)
+            && enterOutput.Contains("键名", StringComparison.Ordinal)
+            && enterOutput.Contains("当前值", StringComparison.Ordinal)
+            && enterOutput.Contains("类型", StringComparison.Ordinal)
+            && enterOutput.Contains("作用", StringComparison.Ordinal),
+            Tail(enterOutput));
+        r.Add("config：配置表中文名读文件里的 #中文名、类型按值推断",
+            enterOutput.Contains("服务端口", StringComparison.Ordinal)
+            && enterOutput.Contains("数字", StringComparison.Ordinal)
+            && enterOutput.Contains("字符串", StringComparison.Ordinal),
+            Tail(enterOutput));
         r.Add("config：进交互模式带退出提示",
-            enterOutput.Contains("已进入插件配置模式:" + configId + ",输入 <键名> <键值> 修改,输入 exitc 退出", StringComparison.Ordinal),
+            enterOutput.Contains("已进入插件配置模式(" + configId + "):输入 <键名|中文名> <键值> 修改,输入 exitc 退出",
+                StringComparison.Ordinal),
             Tail(enterOutput));
         r.Add("config：交互模式真的开着", ZxmsCommands.PluginConfigActive,
             "Active=" + ZxmsCommands.PluginConfigActive);
@@ -1367,7 +1388,11 @@ public static class PluginRegistrySuite
         r.Add("config：改已有的键，值落到该插件的配置面",
             string.Equals(store.Get("端口"), "9090", StringComparison.Ordinal), store.Get("端口") ?? "null");
         r.Add("config：改键的日志逐字带新值",
-            setOutput.Contains("端口 已设置为 9090", StringComparison.Ordinal), Tail(setOutput));
+            setOutput.Contains("端口(服务端口)已设置为 9090", StringComparison.Ordinal), Tail(setOutput));
+
+        string cnOutput = CaptureConsole(() => ZxmsCommands.HandlePluginConfigLine("名字 新名字"));
+        r.Add("config：用中文名也能改键",
+            string.Equals(store.Get("名字"), "新名字", StringComparison.Ordinal), store.Get("名字") ?? "null");
 
         string newKeyOutput = CaptureConsole(() => ZxmsCommands.HandlePluginConfigLine("新键 1"));
         r.Add("config：不许新增键，提示逐字且真的没写进去",

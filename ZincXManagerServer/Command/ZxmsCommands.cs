@@ -358,16 +358,19 @@ public static class ZxmsCommands
     internal static bool HandlePluginConfigLine(string line) => PluginConfigMode.Handle(line);
 
     /// <summary>
-    /// 插件配置模式：用法与全局配置模式一致，作用对象换成该插件的 Config/&lt;id&gt;.json。
+    /// 插件配置模式：交互方式、表格版式与中文措辞照全局配置模式（<see cref="ConfigMode"/>），
+    /// 作用对象换成该插件的 <c>Config/&lt;id&gt;.ini</c>。
     /// </summary>
     /// <remarks>
-    /// 全局配置模式的表格是 config.ini 的固定 26 项，写死在 ConfigMode 里；插件的键由插件自己写入，
-    /// 宿主不造中文名、也不允许在控制台新增，所以这里单开一份，只沿用同样的用法与中文措辞。
+    /// 全局配置模式的中文名、作用、类型写在 ConfigMode 的固定项表里；插件配置没有那张表，
+    /// 中文名读文件行尾的 <c>#中文名</c>、类型按值推断、作用无来源写 <c>-</c>，其余一律对齐原版。
     /// </remarks>
     private static class PluginConfigMode
     {
-        private const int KeyWidth = 28; // 键名列宽
-        private const int ValueWidth = 44; // 当前值列宽
+        private const int NameWidth = 16; // 中文名列宽（与 ConfigMode 表头一致）
+        private const int KeyWidth = 17; // 键名列宽
+        private const int ValueWidth = 34; // 当前值列宽
+        private const int TypeWidth = 18; // 类型列宽
 
         private static PluginConfigStore? _store; // 正在配置的插件；null 表示没在插件配置模式
 
@@ -380,7 +383,8 @@ public static class ZxmsCommands
         {
             _store = store;
             Logger.Log(LogLevel.Info,
-                BuildTable(store) + "\n" + $"已进入插件配置模式:{store.Id},输入 <键名> <键值> 修改,输入 exitc 退出",
+                BuildTable(store) + "\n" +
+                $"已进入插件配置模式({store.Id}):输入 <键名|中文名> <键值> 修改,输入 exitc 退出",
                 LogLayout.NewLine);
         }
 
@@ -414,7 +418,7 @@ public static class ZxmsCommands
             }
 
             var parts = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            var typed = parts[0]; // 人敲的键名
+            var typed = parts[0]; // 人敲的键名或中文名
             var raw = parts.Length > 1 ? string.Join(' ', parts[1..]) : ""; // 键值原文,含空格
 
             var key = FindKey(store, typed);
@@ -422,25 +426,23 @@ public static class ZxmsCommands
             {
                 // 命令名单独提示一句：把 config 当键名敲的人，多半是忘了先退出
                 Logger.Log(LogLevel.Warning, Array.IndexOf(CommandWords, typed.ToLowerInvariant()) >= 0
-                    ? $"插件配置模式下不能用命令 {typed}:先输入 exitc 退出配置模式,再执行它"
+                    ? $"配置模式下不能用命令 {typed}:先输入 exitc 退出配置模式,再执行它"
                     : $"没有这个配置项:{typed}(只能改文件里已有的键,不能新增;输入 exitc 退出后可看插件配置表)");
                 return true;
             }
 
             if (raw.Length == 0)
             {
-                Logger.Log(LogLevel.Warning, "插件配置模式用法:<键名> <键值>;输入 exitc 退出");
+                Logger.Log(LogLevel.Warning, "配置模式用法:<键名|中文名> <键值>;输入 exitc 退出");
                 return true;
             }
 
-            // 先按 JSON 规范一遍再交给 store：敲 9090 存数字，敲 群机器人 存字符串
-            PluginConfigStore.TryCanonicalizeJson(raw, out var canonical);
-            store.Set(key, canonical);
-            Logger.Log(LogLevel.Info, $"{key} 已设置为 {Shown(canonical)}");
+            store.Set(key, raw); // 值按原样文本存，宿主不替插件解析成数字或布尔
+            Logger.Log(LogLevel.Info, $"{key}({store.ChineseName(key)})已设置为 {(raw.Length > 0 ? raw : "空")}");
             return true;
         }
 
-        /// <summary>按键名找配置项（忽略大小写），返回文件里那个键的原始写法。</summary>
+        /// <summary>按键名或中文名找配置项（都忽略大小写），返回文件里那个键的原始写法。</summary>
         private static string? FindKey(PluginConfigStore store, string typed)
         {
             foreach (var item in store.Items)
@@ -451,10 +453,19 @@ public static class ZxmsCommands
                 }
             }
 
+            foreach (var item in store.Items)
+            {
+                string cn = store.ChineseName(item.Key);
+                if (cn.Length > 0 && string.Equals(cn, typed, StringComparison.OrdinalIgnoreCase))
+                {
+                    return item.Key;
+                }
+            }
+
             return null;
         }
 
-        /// <summary>两列的插件配置表：文件里有什么就显示什么，宿主不补中文名。</summary>
+        /// <summary>插件配置表：列头、列宽与分隔线照全局配置模式，中文名与类型各自推导。</summary>
         private static string BuildTable(PluginConfigStore store)
         {
             var items = store.Items;
@@ -467,34 +478,40 @@ public static class ZxmsCommands
                 return sb.ToString();
             }
 
-            sb.Append('\n').Append("  ").Append(Pad("键名", KeyWidth)).Append(Pad("当前值", ValueWidth));
-            sb.Append('\n').Append("  ").Append(new string('-', KeyWidth + ValueWidth));
+            sb.Append('\n').Append("  ")
+                .Append(Pad("中文名", NameWidth)).Append(Pad("键名", KeyWidth))
+                .Append(Pad("当前值", ValueWidth)).Append(Pad("类型", TypeWidth)).Append("作用");
+            sb.Append('\n').Append("  ").Append(new string('-', NameWidth + KeyWidth + ValueWidth + TypeWidth + 2));
             foreach (var item in items)
             {
-                sb.Append('\n').Append("  ").Append(Pad(item.Key, KeyWidth))
-                    .Append(Pad(Clip(Shown(item.Value), ValueWidth), ValueWidth));
+                sb.Append('\n').Append("  ")
+                    .Append(Pad(store.ChineseName(item.Key), NameWidth))
+                    .Append(Pad(item.Key, KeyWidth))
+                    .Append(Pad(Clip(item.Value, ValueWidth), ValueWidth))
+                    .Append(Pad(TypeOf(item.Value), TypeWidth))
+                    .Append("-"); // 作用：插件配置没有这项来源，留一个占位符
             }
 
             return sb.ToString();
         }
 
-        /// <summary>值给人看的样子：JSON 字符串去掉两边的引号，其余原样。</summary>
-        private static string Shown(string json)
+        /// <summary>按值推断类型：纯数字 → 数字，1/0 或 true/false → 开关，其余 → 字符串。</summary>
+        private static string TypeOf(string value)
         {
-            try
+            if (long.TryParse(value, out _))
             {
-                var node = JsonNode.Parse(json);
-                if (node is JsonValue value && value.TryGetValue<string>(out var text))
-                {
-                    return text ?? "";
-                }
-            }
-            catch (JsonException)
-            {
-                // 值不是合法 JSON（理论上走不到）就原样显示，不挡改配置
+                return "数字";
             }
 
-            return json;
+            if (string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "false", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "1", StringComparison.Ordinal)
+                || string.Equals(value, "0", StringComparison.Ordinal))
+            {
+                return "开关";
+            }
+
+            return "字符串";
         }
 
         /// <summary>显示宽度：全角算两格，半角算一格。</summary>
