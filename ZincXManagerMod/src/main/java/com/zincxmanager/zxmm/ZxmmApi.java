@@ -1,5 +1,3 @@
-// 历史副本：本文件不参与任何构建，模组的构建源在 E:\report\ZincXManagerMod（505 行，21200 首行上报 id| 在那边）。
-// 改专用通道协议只改模组仓那份；这份 421 行旧稿缺 id| 上报，照它改会让 ZXMS 认不出服务器身份。
 package com.zincxmanager.zxmm;
 
 import java.io.BufferedReader;              //导入BufferedReader(按行读)
@@ -31,6 +29,7 @@ import net.minecraft.server.level.ServerPlayer;              //导入ServerPlaye
  * <p>一条连接双向跑：</p>
  * <pre>
  * ZXMS → ZXMM   hello|令牌                       (配了 api.token 才有这一步)
+ * ZXMM → ZXMS   id|本服编号|本服名称              握手通过后主动报一次身份
  * ZXMM → ZXMS   evt|joined|玩家名|IP            玩家进服事件
  * ZXMS → ZXMM   req|id|方法|参数…                下发任务
  * ZXMM → ZXMS   res|id|ok|结果 / res|id|err|原因  任务结果
@@ -177,12 +176,23 @@ public final class ZxmmApi {
                 }
             }
 
+            // 先报身份再进连接列表：ZXMS 读到的第一行一定是 id|…，不会和进服事件抢顺序
+            try {
+                out.write(("id|" + ZxmmConfig.serverId + "|" + ZxmmConfig.serverName + "\n")
+                        .getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                ZxmmMod.LOGGER.info("[ZXMM] 已上报服务器身份: {}|{} -> {}", ZxmmConfig.serverId, ZxmmConfig.serverName, peer);
+            } catch (IOException e) {
+                // 身份报不出去不影响收任务，ZXMS 侧会按「未知服务器」处理
+                ZxmmMod.LOGGER.warn("[ZXMM] 上报服务器身份失败,连接继续: {}", e.toString());
+            }
+
             LINKS.add(socket);
             ZxmmMod.LOGGER.info("[ZXMM] ZXMS 已连上专用通道: {}", peer);
 
             String line;
             while ((line = in.readLine()) != null) {
-                String reply = execute(line.trim());
+                String reply = execute(socket, line.trim());
                 if (reply != null) {
                     out.write((reply + "\n").getBytes(StandardCharsets.UTF_8));
                     out.flush();
@@ -193,17 +203,17 @@ public final class ZxmmApi {
         } catch (Exception e) {
             ZxmmMod.LOGGER.info("[ZXMM] 专用通道连接结束: {}", e.toString());
         } finally {
-            LINKS.remove(client);
-            try {
-                client.close();
-            } catch (IOException ignored) {
-                // 已经断了，关不掉无所谓
-            }
+            dropLink(client, null);
         }
     }
 
-    /** 执行一条任务。 */
-    private static String execute(String line) {
+    /**
+     * 执行一条任务。
+     *
+     * @param link 发这条请求的连接；持续输出要按连接订阅，所以必须带着它走（ThreadLocal 在异步里会丢）
+     * @param line 收到的整行 {@code req|id|方法|参数…}
+     */
+    private static String execute(Object link, String line) {
         String[] parts = line.split("\\|", -1);
 
         // 期望格式: req|id|方法|参数…
@@ -231,6 +241,42 @@ public final class ZxmmApi {
                     yield text.isEmpty() ? fail(id, "广播内容是空的") : reply(id, say(text));
                 }
                 case "online" -> reply(id, online(arg(parts, 3)) ? "1" : "0");
+                case "console" -> {
+                    String command = rest(parts, 3);   //命令本身带空格，拼回来走原版命令分发，不当聊天发
+                    if (command.isEmpty()) {
+                        yield fail(id, "命令是空的");
+                    }
+
+                    ConsoleBridge.Result result = onServer(() -> ConsoleBridge.run(command));
+                    if (result == null) {
+                        yield fail(id, "服务器主线程忙，命令没执行");
+                    }
+
+                    if (!result.ok()) {
+                        yield fail(id, result.text());   //解析不过(命令不存在/参数不对)必须回 err,不能混在 ok 的结果里
+                    }
+
+                    String output = result.text();
+                    yield reply(id, output.isBlank() ? "已执行" : output);   //命令没往控制台打东西时给个明确回执
+                }
+                case "config" -> {
+                    // ZXMS 发的是 文件相对路径|键|值 三段；值可能为空(空 = 清掉值)，所以逐段取，不能用 rest
+                    String file = arg(parts, 3);         //相对服务器目录的文件路径
+                    String key = arg(parts, 4);          //要改的键
+                    String val = arg(parts, 5);          //新值
+
+                    MinecraftServer mc = server;
+                    if (mc == null) {
+                        yield fail(id, "服务器还没起来");
+                    }
+
+                    yield reply(id, ConfigFileWriter.set(mc.getServerDirectory(), file, key, val));
+                }
+                case "console.tap" -> {
+                    boolean on = "1".equals(arg(parts, 3));
+                    ConsoleBridge.tap(link, on);   //只给发请求的这条连接订阅，别的连接不该白拿控制台输出
+                    yield reply(id, on ? "持续输出已开" : "持续输出已关");
+                }
                 case "ping" -> reply(id, "pong");
                 default -> fail(id, "没有这个方法: " + method);
             };
@@ -397,27 +443,63 @@ public final class ZxmmApi {
     }
 
     /** 往所有已连上的 ZXMS 写一行；一条都没写成功返回 false。 */
-    private static boolean deliver(String line) {
+    static boolean deliver(String line) {
         boolean any = false;
 
         for (Socket socket : LINKS) {
-            try {
-                OutputStream out = socket.getOutputStream();
-                out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
-                out.flush();
+            if (deliverTo(socket, line)) {
                 any = true;
-            } catch (Exception e) {
-                LINKS.remove(socket);
-                ZxmmMod.LOGGER.warn("[ZXMM] 写专用通道失败，连接已移出: {}", e.toString());
-                try {
-                    socket.close();
-                } catch (IOException ignored) {
-                    // 已经断了
-                }
             }
         }
 
         return any;
+    }
+
+    /**
+     * 只往指定的那一条连接写一行（持续控制台输出用，别把日志洒给所有连进来的进程）。
+     *
+     * @param link 连接对象（就是 21200 上那个 Socket）
+     * @param line 要写的整行，自带 "\n" 由这里补
+     * @return 写成功 true；写不出去时这条连接会被摘掉并返回 false
+     */
+    static boolean deliverTo(Object link, String line) {
+        if (!(link instanceof Socket socket)) {
+            return false;
+        }
+
+        try {
+            OutputStream out = socket.getOutputStream();
+            out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            return true;
+        } catch (Exception e) {
+            dropLink(socket, e);
+            return false;
+        }
+    }
+
+    /**
+     * 摘掉一条连接：从连接列表里删掉、取消它的持续输出订阅、关掉 socket。
+     *
+     * <p>不取消订阅会泄漏 —— appender 还挂着，日志还在往一个已经断开的 socket 上写。
+     * 连接正常结束和写失败两条路都走这里，保证只有一处清理。</p>
+     *
+     * @param socket 要摘掉的连接
+     * @param cause  写失败的原因；null = 连接正常结束（不用告警）
+     */
+    private static void dropLink(Socket socket, Exception cause) {
+        LINKS.remove(socket);
+        ConsoleBridge.tap(socket, false);
+
+        if (cause != null) {
+            ZxmmMod.LOGGER.warn("[ZXMM] 写专用通道失败，连接已移出: {}", cause.toString());
+        }
+
+        try {
+            socket.close();
+        } catch (IOException ignored) {
+            // 已经断了，关不掉无所谓
+        }
     }
 
 }

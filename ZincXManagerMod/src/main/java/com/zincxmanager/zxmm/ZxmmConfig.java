@@ -2,6 +2,7 @@ package com.zincxmanager.zxmm;
 
 import java.io.IOException;                 //导入IOException(读写配置失败)
 import java.io.InputStream;                 //导入InputStream(读配置文件)
+import java.io.InputStreamReader;           //导入InputStreamReader(按 UTF-8 读配置)
 import java.nio.charset.StandardCharsets;   //导入StandardCharsets(UTF_8)
 import java.nio.file.Files;                 //导入Files(读/写/建目录)
 import java.nio.file.Path;                  //导入Path(配置路径)
@@ -23,6 +24,12 @@ public final class ZxmmConfig {
     private static final List<String> OBSOLETE = List.of(
             "zxms.host", "zxms.port", "check.remember", "check.failopen", "check.grace");
 
+    /** 本服编号：9 位正整数，首次启动生成后写回配置；0 表示还没生成。 */
+    public static long serverId;
+
+    /** 本服显示名：空 = 由 ZXMS 用编号兜底显示(这里不判断)。 */
+    public static String serverName = "";
+
     /** ZXMS 连进来的地址。默认只听本机，别改 0.0.0.0。 */
     public static String host = "127.0.0.1";
 
@@ -35,6 +42,9 @@ public final class ZxmmConfig {
     /** 总开关：false = 完全不校验(调试用)。 */
     public static boolean enabled = true;
 
+    /** 控制台执行方式：0 = ZXMM 桥接(21200 直接执行)，1 = RCON；只上报给 ZXMS 对齐，这里不据此判断。 */
+    public static int consoleMode = 0;
+
     private ZxmmConfig() {
     }
 
@@ -44,8 +54,9 @@ public final class ZxmmConfig {
         boolean existed = Files.exists(FILE);
 
         if (existed) {
+            // 文件是本类用 UTF-8 写的，这里也必须按 UTF-8 读，否则中文 server.name 会变乱码
             try (InputStream in = Files.newInputStream(FILE)) {
-                props.load(in);
+                props.load(new InputStreamReader(in, StandardCharsets.UTF_8));
             } catch (IOException e) {
                 ZxmmMod.LOGGER.warn("[ZXMM] 读配置失败,用默认值: {}", e.toString());
                 return;
@@ -56,9 +67,21 @@ public final class ZxmmConfig {
         port = clamp(number(props, "api.port", port), port);
         token = text(props, "api.token", token);
         enabled = flag(props, "check.enabled", enabled);
+        consoleMode = number(props, "console.mode", consoleMode) == 1 ? 1 : 0;
 
-        // 文件缺失 / 有旧键 / 还没有新键：重写一份带注释的规范文件
-        if (!existed || !props.containsKey("api.token") || OBSOLETE.stream().anyMatch(props::containsKey)) {
+        serverId = longNumber(props, "server.id", serverId);
+        serverName = text(props, "server.name", "");
+
+        // 编号缺失 / 被改成非正数：生成一个 9 位正整数，下面随配置一起落盘
+        boolean generated = serverId <= 0;
+        if (generated) {
+            serverId = 100000000L + (long) (Math.random() * 899999999L);   //9 位正整数
+            ZxmmMod.LOGGER.info("[ZXMM] 已生成服务器编号: {}", serverId);
+        }
+
+        // 文件缺失 / 有旧键 / 还没有新键 / 刚生成编号：重写一份带注释的规范文件
+        if (generated || !existed || !props.containsKey("api.token") || !props.containsKey("console.mode")
+                || OBSOLETE.stream().anyMatch(props::containsKey)) {
             save();
         }
     }
@@ -66,8 +89,13 @@ public final class ZxmmConfig {
     /** 把当前值写成带注释的配置文件(可读中文，不用 Properties.store 的转义)。 */
     private static void save() {
         String text = """
-                # ZXMM 配置：ZXMS 连哪里、断线时怎么处理、要不要校验令牌
+                # ZXMM 配置：本服身份、ZXMS 连哪里、断线时怎么处理、要不要校验令牌
                 # 改完重启服务器生效；文件只在这里补全，不会覆盖你手改过的值
+
+                # 本服编号：首次启动自动生成 9 位正整数，连上 ZXMS 后主动上报；删掉这行会重新生成
+                server.id=%d
+                # 本服显示名：可空，留空由 ZXMS 用编号兜底显示；不写这行也等于留空
+                server.name=%s
 
                 # ZXMS 连进来的地址。默认只允许本机；改成 0.0.0.0 等于把「踢人」接口开到公网
                 api.host=%s
@@ -78,7 +106,11 @@ public final class ZxmmConfig {
 
                 # 总开关：false = 完全不校验(调试用)
                 check.enabled=%s
-                """.formatted(host, port, token, enabled);
+
+                # 控制台执行方式：0 = ZXMM 桥接(21200 直接执行命令)，1 = RCON
+                # 这里只上报给 ZXMS 做对齐，ZXMM 不按这个值判断任何东西
+                console.mode=%d
+                """.formatted(serverId, serverName, host, port, token, enabled, consoleMode);
 
         try {
             Files.createDirectories(FILE.getParent());
@@ -98,6 +130,15 @@ public final class ZxmmConfig {
     private static int number(Properties props, String key, int fallback) {
         try {
             return Integer.parseInt(props.getProperty(key, String.valueOf(fallback)).trim());
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    /** 读长整数键，读不出就给兜底值(编号是 9 位，int 放得下但别跟着端口一起缩)。 */
+    private static long longNumber(Properties props, String key, long fallback) {
+        try {
+            return Long.parseLong(props.getProperty(key, String.valueOf(fallback)).trim());
         } catch (Exception e) {
             return fallback;
         }
