@@ -148,3 +148,21 @@ public sealed class VoteCard : CardModule
         ModuleId = Id,
     };
 }
+
+/// <summary>功能 → 插件系统。</summary>
+public sealed class PluginSystemCard : CardModule
+{
+    public PluginSystemCard() : base(ModuleIds.FuncPlugin) { }
+
+    public override string Section => ModuleIds.NavAdminFunction;
+
+    public override FunctionItem BuildCard() => new()
+    {
+        Key = "ad-pluginsys",
+        Title = Title,
+        Description = "装、关、看插件",
+        Icon = Icons.AdminPlugin,
+        IconStroke = true,
+        ModuleId = Id,
+    };
+}

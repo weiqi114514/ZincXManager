@@ -78,6 +78,7 @@ public static class ModuleRegistry
         new QqBindCard(),
         new BanCard(),
         new VoteCard(),
+        new PluginSystemCard(),
 
         // 管理端:ZXM 管理
         new AccountCard(),

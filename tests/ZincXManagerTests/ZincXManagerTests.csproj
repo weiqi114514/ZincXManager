@@ -20,6 +20,11 @@
   <!-- 共享协议/加密/账号/验证:直接引用同仓的 Shared 项目,不复制源码 -->
   <ItemGroup>
     <ProjectReference Include="..\..\ZincXManagerShared\ZincXManagerShared.csproj" />
+    <!-- 插件框架用例要直连服务端内部类型(InternalsVisibleTo 已开);
+         服务端 build 时不自包含,publish 带 -r 才自包含,这里就是普通引用 -->
+    <ProjectReference Include="..\..\ZincXManagerServer\ZincXManagerServer.csproj" />
+    <!-- 服务端对生成器是 PrivateAssets=all,不会传下来;用例要真跑 PluginCompiler,必须自带声明 -->
+    <ProjectReference Include="..\..\ZincXManager.PluginApi.Generator\ZincXManager.PluginApi.Generator.csproj" />
   </ItemGroup>
 
   <ItemGroup>

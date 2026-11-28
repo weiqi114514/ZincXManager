@@ -108,7 +108,8 @@ public static class ModuleSuite
 
         var text = ms.Out;
         var rows = CountModuleRows(text);
-        r.Add("清单里是完整的 64 项", rows == 64, "实际 " + rows + " 行");
+        var expectedRows = ZincXManagerShared.Modules.ModuleCatalog.All.Count;  //目录增减模块时这里跟着变，不再写死
+        r.Add("清单里是完整的 " + expectedRows + " 项", rows == expectedRows, "实际 " + rows + " 行");
 
         var missing = new List<string>();
         var wrongState = new List<string>();

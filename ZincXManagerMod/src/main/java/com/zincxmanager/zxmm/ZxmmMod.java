@@ -24,7 +24,7 @@ import org.slf4j.Logger;                        //导入Logger(日志接口)
  *
  * <ul>
  *   <li>进服事件 → 走 21200 的长连接推一条 {@code evt|joined|玩家|IP}，发完就不管了</li>
- *   <li>ZXMS 连 21200 → 调 kick / list / info / say / online / ping 这些执行函数</li>
+ *   <li>ZXMS 连 21200 → 调 kick / list / info / say / online / ping / console / config / console.tap 这些执行函数</li>
  * </ul>
  */
 @Mod(ZxmmMod.MODID)
@@ -33,8 +33,8 @@ public final class ZxmmMod {
     /** 模组 id。 */
     public static final String MODID = "zxmm";
 
-    /** 用户可见的完整版本号(带 b 前缀；toml 里的机器版是纯数字 0.3.3)。 */
-    public static final String VERSION = "b0.3.3";
+    /** 用户可见的完整版本号(带 b 前缀；toml 里的机器版是纯数字 0.2.0)。 */
+    public static final String VERSION = "b0.5.0";
 
     /** 日志。 */
     public static final Logger LOGGER = LogUtils.getLogger();
@@ -43,10 +43,11 @@ public final class ZxmmMod {
         ZxmmConfig.load();
         NeoForge.EVENT_BUS.register(this);
         modEventBus.register(LoginCheckFeature.class);   // configuration 阶段任务走 mod 总线
-        LOGGER.info("[ZXMM] 已加载 {}，专用通道 {}:{}，校验{}，令牌{}",
+        LOGGER.info("[ZXMM] 已加载 {}，专用通道 {}:{}，校验{}，令牌{}，控制台{}",
                 VERSION, ZxmmConfig.host, ZxmmConfig.port,
                 ZxmmConfig.enabled ? "开" : "关",
-                ZxmmConfig.token.isEmpty() ? "未启用" : "已启用");
+                ZxmmConfig.token.isEmpty() ? "未启用" : "已启用",
+                ZxmmConfig.consoleMode == 1 ? "RCON" : "桥接");
     }
 
     /** 服务器启动：重读配置(改完配置重启即可生效)。 */

@@ -1,5 +1,8 @@
 using System;  // 基础类型 / 常用静态方法
+using System.Collections.Generic;  // 插件配置模式的键值列表
 using System.Text;  // StringBuilder 拼多行块
+using System.Text.Json;  // JsonException:值规范化失败时按字符串处理
+using System.Text.Json.Nodes;  // JsonNode:把配置值还原成人看的文本
 using System.Threading.Tasks;  // async / await 异步
 using ZincXManagerShared.Account;  // 共享库
 using System.Linq;  // LINQ 查询
@@ -10,6 +13,7 @@ using ZincXManagerShared.Login;  // 绑定关系(手动 bind / unbind 用)
 using ZincXManagerShared.Network;  // 共享库
 using ZincXManagerShared.Modules;  // ModuleMode:开 / 半加载 / 关 三态
 using ZincXManagerServer.Modules;  // ModuleRegistry:模块开关(module 命令)
+using ZincXManagerServer.Plugins;  // PluginRegistry:插件清单; PluginConfigStore:插件配置文件
 
 // 与 BCL 的 TcpClient 同名,起个别名
 using TcpClient = ZincXManagerShared.Network.TcpClient;
@@ -262,9 +266,19 @@ public static class ZxmsCommands
             "查看本端接入官方服务端用的账号名",
             "srv show");
 
-        cmd.Register("config", _ => enterConfig(),
-            "进入配置模式(表格:键名/中文名/作用/类型/当前值;exitc 退出)",
-            "config");
+        cmd.Register("config", args =>
+        {
+            if (args.Length == 0)
+            {
+                enterConfig();
+            }
+            else
+            {
+                EnterPluginConfig(args[0]);
+            }
+        },
+            "进入配置模式(表格:键名/中文名/作用/类型/当前值;exitc 退出;插件配置用 config <插件ID>)",
+            "config | config <插件ID>");
 
         // ---- 模块开关:只写 config.ini,运行期不热更,改完要重启 ZXMS ----
         cmd.Register("module", args => CmdModule(args),
@@ -290,6 +304,259 @@ public static class ZxmsCommands
         cmd.Register("module off", args => CmdModuleSwitch(args, ModuleMode.Off),
             "关闭一个模块(改完要重启才生效);锁死的模块关不掉",
             "module off nav.friends");
+    }
+
+    /// <summary>config &lt;插件ID&gt;：进该插件的配置模式；未知 id 只提示一行，立刻回到普通控制台。</summary>
+    /// <param name="id">插件 id，来自命令行。</param>
+    private static void EnterPluginConfig(string id)
+    {
+        var want = (id ?? "").Trim();
+        if (want.Length == 0)
+        {
+            Logger.Log(LogLevel.Warning,
+                "用法:config 进全局配置模式,config <插件ID> 进某个插件的配置模式(输入 plugins 看插件清单)");
+            return;
+        }
+
+        var canonical = FindPluginId(want);
+        if (canonical is null)
+        {
+            Logger.Log(LogLevel.Warning, $"没有这个插件:{want}(输入 plugins 看插件清单)");
+            return;
+        }
+
+        var store = PluginConfigStore.For(canonical);
+        if (!store.IsUsable)
+        {
+            Logger.Log(LogLevel.Warning, $"插件 {canonical} 的配置不能改:{store.Reason}");
+            return;
+        }
+
+        PluginConfigMode.Enter(store);
+    }
+
+    /// <summary>按 id 找插件；找到返回清单里的规范写法，没有返回 null。</summary>
+    /// <param name="id">插件 id，忽略大小写。</param>
+    private static string? FindPluginId(string id)
+    {
+        foreach (var state in PluginRegistry.States)
+        {
+            if (string.Equals(state.Id, id, StringComparison.OrdinalIgnoreCase))
+            {
+                return state.Id;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>插件配置模式是不是开着（回显标签 [ConfigSet] 用）。</summary>
+    internal static bool PluginConfigActive => PluginConfigMode.Active;
+
+    /// <summary>把一行输入交给插件配置模式；没开着返回 false，交回正常命令分发。</summary>
+    /// <param name="line">控制台读到的原始一行。</param>
+    internal static bool HandlePluginConfigLine(string line) => PluginConfigMode.Handle(line);
+
+    /// <summary>
+    /// 插件配置模式：交互方式、表格版式与中文措辞照全局配置模式（<see cref="ConfigMode"/>），
+    /// 作用对象换成该插件的 <c>Config/&lt;id&gt;.ini</c>。
+    /// </summary>
+    /// <remarks>
+    /// 全局配置模式的中文名、作用、类型写在 ConfigMode 的固定项表里；插件配置没有那张表，
+    /// 中文名读文件行尾的 <c>#中文名</c>、类型按值推断、作用无来源写 <c>-</c>，其余一律对齐原版。
+    /// </remarks>
+    private static class PluginConfigMode
+    {
+        private const int NameWidth = 16; // 中文名列宽（与 ConfigMode 表头一致）
+        private const int KeyWidth = 17; // 键名列宽
+        private const int ValueWidth = 34; // 当前值列宽
+        private const int TypeWidth = 18; // 类型列宽
+
+        private static PluginConfigStore? _store; // 正在配置的插件；null 表示没在插件配置模式
+
+        /// <summary>是否正在插件配置模式。</summary>
+        internal static bool Active => _store is not null;
+
+        /// <summary>进入某个插件的配置模式，先打印它的配置表。</summary>
+        /// <param name="store">该插件的配置面。</param>
+        internal static void Enter(PluginConfigStore store)
+        {
+            _store = store;
+            Logger.Log(LogLevel.Info,
+                BuildTable(store) + "\n" +
+                $"已进入插件配置模式({store.Id}):输入 <键名|中文名> <键值> 修改,输入 exitc 退出",
+                LogLayout.NewLine);
+        }
+
+        /// <summary>退出插件配置模式。</summary>
+        internal static void Exit()
+        {
+            _store = null;
+            Logger.Log(LogLevel.Info, "已退出插件配置模式,回到正常命令模式");
+        }
+
+        /// <summary>处理一行输入；没在插件配置模式时返回 false。</summary>
+        /// <param name="line">控制台读到的原始一行。</param>
+        internal static bool Handle(string line)
+        {
+            var store = _store;
+            if (store is null)
+            {
+                return false;
+            }
+
+            var text = (line ?? "").Trim();
+            if (text.Length == 0)
+            {
+                return true;
+            }
+
+            if (string.Equals(text, "exitc", StringComparison.OrdinalIgnoreCase))
+            {
+                Exit();
+                return true;
+            }
+
+            var parts = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var typed = parts[0]; // 人敲的键名或中文名
+            var raw = parts.Length > 1 ? string.Join(' ', parts[1..]) : ""; // 键值原文,含空格
+
+            var key = FindKey(store, typed);
+            if (key is null)
+            {
+                // 命令名单独提示一句：把 config 当键名敲的人，多半是忘了先退出
+                Logger.Log(LogLevel.Warning, Array.IndexOf(CommandWords, typed.ToLowerInvariant()) >= 0
+                    ? $"配置模式下不能用命令 {typed}:先输入 exitc 退出配置模式,再执行它"
+                    : $"没有这个配置项:{typed}(只能改文件里已有的键,不能新增;输入 exitc 退出后可看插件配置表)");
+                return true;
+            }
+
+            if (raw.Length == 0)
+            {
+                Logger.Log(LogLevel.Warning, "配置模式用法:<键名|中文名> <键值>;输入 exitc 退出");
+                return true;
+            }
+
+            store.Set(key, raw); // 值按原样文本存，宿主不替插件解析成数字或布尔
+            Logger.Log(LogLevel.Info, $"{key}({store.ChineseName(key)})已设置为 {(raw.Length > 0 ? raw : "空")}");
+            return true;
+        }
+
+        /// <summary>按键名或中文名找配置项（都忽略大小写），返回文件里那个键的原始写法。</summary>
+        private static string? FindKey(PluginConfigStore store, string typed)
+        {
+            foreach (var item in store.Items)
+            {
+                if (string.Equals(item.Key, typed, StringComparison.OrdinalIgnoreCase))
+                {
+                    return item.Key;
+                }
+            }
+
+            foreach (var item in store.Items)
+            {
+                string cn = store.ChineseName(item.Key);
+                if (cn.Length > 0 && string.Equals(cn, typed, StringComparison.OrdinalIgnoreCase))
+                {
+                    return item.Key;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>插件配置表：列头、列宽与分隔线照全局配置模式，中文名与类型各自推导。</summary>
+        private static string BuildTable(PluginConfigStore store)
+        {
+            var items = store.Items;
+            var sb = new StringBuilder();
+            sb.Append($"插件配置项({store.Id};只能改已有的键,不能增删):");
+
+            if (items.Count == 0)
+            {
+                sb.Append('\n').Append("  (空:插件还没写过配置项)");
+                return sb.ToString();
+            }
+
+            sb.Append('\n').Append("  ")
+                .Append(Pad("中文名", NameWidth)).Append(Pad("键名", KeyWidth))
+                .Append(Pad("当前值", ValueWidth)).Append(Pad("类型", TypeWidth)).Append("作用");
+            sb.Append('\n').Append("  ").Append(new string('-', NameWidth + KeyWidth + ValueWidth + TypeWidth + 2));
+            foreach (var item in items)
+            {
+                sb.Append('\n').Append("  ")
+                    .Append(Pad(store.ChineseName(item.Key), NameWidth))
+                    .Append(Pad(item.Key, KeyWidth))
+                    .Append(Pad(Clip(item.Value, ValueWidth), ValueWidth))
+                    .Append(Pad(TypeOf(item.Value), TypeWidth))
+                    .Append("-"); // 作用：插件配置没有这项来源，留一个占位符
+            }
+
+            return sb.ToString();
+        }
+
+        /// <summary>按值推断类型：纯数字 → 数字，1/0 或 true/false → 开关，其余 → 字符串。</summary>
+        private static string TypeOf(string value)
+        {
+            if (long.TryParse(value, out _))
+            {
+                return "数字";
+            }
+
+            if (string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "false", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "1", StringComparison.Ordinal)
+                || string.Equals(value, "0", StringComparison.Ordinal))
+            {
+                return "开关";
+            }
+
+            return "字符串";
+        }
+
+        /// <summary>显示宽度：全角算两格，半角算一格。</summary>
+        private static int DisplayWidth(string s)
+        {
+            var w = 0;
+            foreach (var c in s)
+            {
+                w += c >= 0x2E80 ? 2 : 1;
+            }
+
+            return w;
+        }
+
+        /// <summary>按显示宽度右侧补空格。</summary>
+        private static string Pad(string s, int width)
+        {
+            var pad = width - DisplayWidth(s);
+            return pad > 0 ? s + new string(' ', pad) : s;
+        }
+
+        /// <summary>按显示宽度截断，超出部分用「…」收尾。</summary>
+        private static string Clip(string s, int width)
+        {
+            if (DisplayWidth(s) <= width)
+            {
+                return s;
+            }
+
+            var sb = new StringBuilder();
+            var used = 0;
+            foreach (var c in s)
+            {
+                var w = c >= 0x2E80 ? 2 : 1;
+                if (used + w > width - 1)
+                {
+                    break;
+                }
+
+                sb.Append(c);
+                used += w;
+            }
+
+            return sb.Append('…').ToString();
+        }
     }
 
     /// <summary>控制台命令的首词 —— 用来判断"这行输入其实是命令,不是账号名/密码"。</summary>

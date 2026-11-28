@@ -20,12 +20,14 @@
 param(
     [string]$Version = "",
     [string]$Desktop = "G:\桌面\ZXM-AOT-测试",
+    [string]$AotPack = "G:\文档\deepseek-harness\default-workspace\_aot\pack",
     [string]$WslDistro = "Ubuntu",
     [int]$Jobs = 0,
     [string[]]$WindowsOnly = @(),
     [switch]$SkipLinux,
     [switch]$SkipMac,
     [switch]$SkipInstaller,
+    [switch]$SkipPackCheck,
     [switch]$Force
 )
 
@@ -239,7 +241,9 @@ if (-not $SkipLinux) {
             $arc = "/tmp/zxm-arc-$($name.ToLower())"
             $log = Join-Path $outDir ("_log_linux_" + $name + ".txt")
 
-            wsl -d $distro -- bash -lc "dotnet publish '$wslProj' -c Release -f net10.0 -r linux-x64 -p:PublishAot=true --artifacts-path '$arc' -o '$wslOut' --nologo" *> $log
+            # B 方案:ZXMS 走 R2R,ZXMC 仍 AOT(理由同 Windows 分支)
+            $aotFlag = if ($name -eq 'ZXMS') { 'false' } else { 'true' }
+            wsl -d $distro -- bash -lc "dotnet publish '$wslProj' -c Release -f net10.0 -r linux-x64 -p:PublishAot=$aotFlag --artifacts-path '$arc' -o '$wslOut' --nologo" *> $log
             if ($LASTEXITCODE -ne 0) {
                 Get-Content $log -Tail 12 | ForEach-Object { Write-Host $_ -ForegroundColor Red }
                 throw "$name linux publish 失败(日志:$log)"
@@ -268,7 +272,11 @@ $winProjects | ForEach-Object -Parallel {
     $arc = Join-Path $using:outDir ("_arc_" + $_.Name)
     if (Test-Path $arc) { Remove-Item $arc -Recurse -Force }
 
-    dotnet publish $_.Project -c Release -f net10.0 -r win-x64 -p:PublishAot=true --artifacts-path $arc -o $target --nologo *> $log
+    # B 方案:ZXMS 必须走 R2R(插件靠 ALC 加载,只能在 JIT/R2R 下工作),其余端仍 AOT。
+    # csproj 里 ZXMS 写的是 PublishAot=false,但命令行会压过 csproj,所以必须按项目显式传。
+    # Tests 同 ZXMS:它要跑同一条插件编译管线与 ALC,且引用了 netstandard2.0 生成器(AOT 报 NETSDK1207)。
+    $aotFlag = if ($_.Name -in @('ZXMS', 'Tests')) { 'false' } else { 'true' }
+    dotnet publish $_.Project -c Release -f net10.0 -r win-x64 -p:PublishAot=$aotFlag --artifacts-path $arc -o $target --nologo *> $log
     if ($LASTEXITCODE -ne 0) {
         Get-Content $log -Tail 12 | ForEach-Object { Write-Host $_ -ForegroundColor Red }
         throw "$($_.Name) publish 失败(日志:$log)"
@@ -662,6 +670,56 @@ if ($script:generatedPackages.Count -gt 0) {
         $lines | Set-Content (Join-Path $pkgDir 'SHA256.txt') -Encoding ASCII
         Info "SHA256.txt"
     }
+}
+
+# ---------------- 7.5/8 硬校验:交付包必须是本次产物 ----------------
+# 复核定了 B:不自动同步交付包,但两边对不上就让打包失败,不许「记着点」。
+Step "7.5/8 校验交付包"
+
+if ($SkipPackCheck) {
+    Warn "按 -SkipPackCheck 跳过交付包校验"
+}
+elseif (-not (Test-Path $AotPack)) {
+    Warn "没有交付包目录:$AotPack(跳过校验)"
+}
+else {
+    $packProblems = New-Object System.Collections.Generic.List[string]
+    foreach ($name in $map.Keys) {
+        if ($winNames -notcontains $name) { continue }
+        $srcDir = Join-Path $out "$name-win-x64"
+        if (-not (Test-Path $srcDir)) { continue }
+        $dstDir = Join-Path $AotPack $map[$name]
+        if (-not (Test-Path $dstDir)) { $packProblems.Add("缺目录 $($map[$name])"); continue }
+
+        $srcExe = Get-ChildItem $srcDir -Filter *.exe -File | Select-Object -First 1
+        if (-not $srcExe) { continue }
+        $dstExe = Join-Path $dstDir $srcExe.Name
+
+        if (-not (Test-Path $dstExe)) { $packProblems.Add("$($map[$name]) 里没有 $($srcExe.Name)"); continue }
+
+        $srcVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($srcExe.FullName).ProductVersion
+        $dstVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($dstExe).ProductVersion
+        if ($dstVersion -ne $srcVersion) {
+            $packProblems.Add("$($map[$name]) 版本不一致:交付包 $dstVersion,本次 $srcVersion")
+            continue
+        }
+        if ($dstVersion -notlike "$Version*") {
+            $packProblems.Add("$($map[$name]) 版本 $dstVersion 不是本次 $Version")
+            continue
+        }
+        $srcHash = (Get-FileHash $srcExe.FullName -Algorithm SHA256).Hash
+        $dstHash = (Get-FileHash $dstExe -Algorithm SHA256).Hash
+        if ($srcHash -ne $dstHash) { $packProblems.Add("$($map[$name]) 同名同版本但内容不同(交付包是旧的)") }
+    }
+
+    if ($packProblems.Count -gt 0) {
+        Write-Host ""
+        Write-Host "交付包与本次产物不一致,冒烟测试会测到旧包:" -ForegroundColor Red
+        foreach ($p in $packProblems) { Write-Host "  - $p" -ForegroundColor Red }
+        Write-Host "  手工同步 $AotPack 后重跑,或加 -SkipPackCheck 跳过" -ForegroundColor Red
+        throw "交付包校验失败($($packProblems.Count) 项)"
+    }
+    Ok "交付包与本次产物一致"
 }
 
 # ---------------- 摘要 ----------------

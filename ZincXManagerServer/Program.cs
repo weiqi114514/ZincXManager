@@ -3,6 +3,7 @@ using System.Linq;  // LINQ 查询
 using System.Collections.Concurrent;  // 并发集合(多线程共享)
 using System.Net;  // IP 地址与网络端点
 using System.Text;  // 文本编码与 StringBuilder
+using System.Diagnostics;  // Stopwatch:首启计时
 using System.Threading;  // 线程 / 取消 / 定时
 using System.Threading.Tasks;  // async / await 异步
 using ZincXManagerShared.Account;  // 共享库
@@ -22,6 +23,7 @@ using TcpClient = ZincXManagerShared.Network.TcpClient;
 
 using ZincXManagerServer.Login;  // 归属地查询
 using ZincXManagerServer.Modules;  // ModuleRegistry / ServerModule:模块装配
+using ZincXManagerServer.Plugins;  // PluginRegistry:插件系统的启动与命令注册
 using ZincXManager.Server.Zxms;  // 多服数据分离:服务器登记 / 分区分层
 using ZincXManagerShared.Login;  // 绑定表 / 持久登录表 / 登录日志
 
@@ -1748,6 +1750,7 @@ internal static partial class Program
     /// <summary>子服务端入口:banner → 读配置 → 起监听 → 挂连接事件 → 连官方 → 起命令线程。</summary>
     static async Task Main(string[] args)
     {
+        var bootClock = Stopwatch.GetTimestamp();   //首启计时起点:进程进入 Main
         // 主线程起名 Main:日志里才会显示 [Program/Main] 这种标签
         Thread.CurrentThread.Name ??= "Main";
         // 先打 banner 和版本,再干活
@@ -1761,8 +1764,24 @@ internal static partial class Program
         // 命令表要在装配模块之前建好:模块自己的命令是装配时往它上面注册的。
         var cmd = new CommandHandler();   //命令线程
 
+        // 旧写法 plugins.xxx 已归到模块编号 fn.plugin:模块自身没启用时没法自己发声,提示只能在装配处给。
+        // 必须放在 ModuleRegistry.Load 之前:它会把不认识的项清洗掉并回写,之后就读不到原值了。
+        WarnLegacyPluginModules(config);
+
         // ================= 装配模块:开着的实例化 + 接管包 / 注册命令,关着的一个字节都不加载 =================
         ModuleRegistry.Load(config, CreateModuleContext(cmd));
+
+        // 插件系统:模块关着就不扫插件目录、不编译、不装配。
+        // 这里不能用 IsOn:插件系统没有自己的 ServerModule 实例,IsOn 查的是"已装配的模块表",永远查不到它;
+        // 判据取相反面——只要 modules 名单里没把它列成关闭/半加载,就认为启用。
+        if (!ModuleRegistry.IsDisabled(ModuleIds.FuncPlugin) && !ModuleRegistry.IsHalf(ModuleIds.FuncPlugin))
+        {
+            PluginDataStore.EnsureRoot();   //插件数据根目录:首次自动建,让人一眼看到数据落在哪
+            PluginRegistry.Start(config);   //扫插件根目录 + 合法化编译 + 装配
+        }
+
+        // 插件命令挂到命令表上:命令本身在模块关着时查不到插件,不会误做事
+        PluginRegistry.RegisterCommands(cmd);
 
         // 配置里开着强制更新、模块却被关了:说清楚,免得服主以为旧版本还在被拦
         if (_forceUpdate && !ModuleRegistry.IsOn(ModuleIds.ForceUpdate))
@@ -1861,6 +1880,9 @@ internal static partial class Program
         {
             _server.Open();
             Logger.Log(LogLevel.Info, $"[ZXMS] 已开始监听 0.0.0.0:{_czport}(czport,ZXMC/ZXMM 从这里接入)");
+            // 首启耗时:插件系统改用 R2R 后要盯住这个数(预算 300–900 ms)
+            Logger.Log(LogLevel.Info,
+                $"[ZXMS] 首启耗时 {Stopwatch.GetElapsedTime(bootClock).TotalMilliseconds:F0} ms");
         }
         catch (Exception ex)
         {
@@ -2012,9 +2034,9 @@ internal static partial class Program
             zxmmProvider: () => _zxmmApi,
             serverProvider: () => _server);
 
-        // 配置模式:进入后每一行都交给它,不再当命令分发
-        cmd.LineInterceptor = line => Command.ConfigMode.Handle(line);
-        cmd.IsConfigMode = () => Command.ConfigMode.Active;
+        // 配置模式:进入后每一行都交给它,不再当命令分发;插件配置模式排在前面,两种模式不会同时开着
+        cmd.LineInterceptor = line => Command.ZxmsCommands.HandlePluginConfigLine(line) || Command.ConfigMode.Handle(line);
+        cmd.IsConfigMode = () => Command.ConfigMode.Active || Command.ZxmsCommands.PluginConfigActive;
 
         // 命令归属已关闭模块时的统一拒绝:命令处理器每次分发都先问它一句
         cmd.CommandBlocked = ModuleRegistry.CommandBlocked;
@@ -2427,6 +2449,33 @@ internal static partial class Program
     /// <para>模块关着时配置里的 1 不再生效(功能和它的开关一起消失),所以拦版本 / 踢人的地方都看这个。</para>
     /// <para>半加载也不算:那时客户端看不到更新入口,再拦人就成了"进不来也没处更新"。</para>
     /// </summary>
+    /// <summary>
+    /// 扫一遍 modules 名单:出现旧写法 plugins.xxx 就提示改成模块编号 fn.plugin。
+    /// 插件模块没启用时不会启动,自己发不出声,所以这条提示只能由装配处给。
+    /// </summary>
+    /// <param name="config">config.ini 句柄,读其中 modules 键的原始名单。</param>
+    private static void WarnLegacyPluginModules(ZFile config)
+    {
+        var raw = config.MapGet(ModuleModes.KeyModules);   //配置里的原始名单
+        foreach (var token in raw.Split(_moduleSeparators, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var original = token.Trim();   //名单里的一项,原样用于提示
+            var id = original;   //去掉 :half 后缀后的编号
+            if (id.EndsWith(ModuleModes.HalfSuffix, StringComparison.OrdinalIgnoreCase))
+            {
+                id = id[..^ModuleModes.HalfSuffix.Length].Trim();
+            }
+
+            if (id.StartsWith("plugins.", StringComparison.OrdinalIgnoreCase))
+            {
+                Logger.Log(LogLevel.Warning, $"[模块] {original} 已失效，请改用文件名 {ModuleIds.FuncPlugin}");
+            }
+        }
+    }
+
+    /// <summary>切 modules 名单用的分隔符,与共用模块规则保持一致。</summary>
+    private static readonly char[] _moduleSeparators = [',', ';', '|', ' ', '\t', '\r', '\n'];
+
     private static bool ForceUpdateOn => _forceUpdate && ModuleRegistry.IsOn(ModuleIds.ForceUpdate);
 
     /// <summary>

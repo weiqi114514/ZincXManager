@@ -1,5 +1,9 @@
 package com.zincxmanager.zxmm;
 
+import com.google.gson.JsonArray;           //导入JsonArray(背包格子数组)
+import com.google.gson.JsonNull;            //导入JsonNull(空格子写成 null)
+import com.google.gson.JsonObject;          //导入JsonObject(一份背包快照)
+
 import java.io.BufferedReader;              //导入BufferedReader(按行读)
 import java.io.IOException;                 //导入IOException(关连接时可能抛)
 import java.io.InputStreamReader;           //导入InputStreamReader(字节流转文本)
@@ -19,9 +23,17 @@ import java.util.concurrent.CopyOnWriteArrayList; //导入CopyOnWriteArrayList(�
 import java.util.concurrent.TimeUnit;       //导入TimeUnit(等主线程用的 SECONDS)
 import java.util.function.Supplier;         //导入Supplier(mc.submit 的入参)
 
+import net.minecraft.core.registries.BuiltInRegistries;      //导入BuiltInRegistries(物品注册表,拿 minecraft:xxx 的 id)
 import net.minecraft.network.chat.Component;                 //导入Component(踢人理由)
+import net.minecraft.resources.ResourceLocation;             //导入ResourceLocation(把 minecraft:xxx 解析成键)
 import net.minecraft.server.MinecraftServer;                 //导入MinecraftServer(回主线程/玩家表)
 import net.minecraft.server.level.ServerPlayer;              //导入ServerPlayer(找在线玩家/坐标)
+import net.minecraft.world.entity.EquipmentSlot;             //导入EquipmentSlot(装备栏槽位,背包满了才用)
+import net.minecraft.world.entity.player.Inventory;          //导入Inventory(玩家背包,主背包 36 格)
+import net.minecraft.world.item.Equipable;                   //导入Equipable(认哪些物品能穿在装备栏)
+import net.minecraft.world.item.Item;                        //导入Item(物品注册表里的对象)
+import net.minecraft.world.item.ItemStack;                   //导入ItemStack(背包里的一个格子)
+import net.minecraft.world.item.Items;                       //导入Items(只用来认空气:给空气等于什么都没做)
 
 /**
  * ZXMM ↔ ZXMS 的**专用通道**：ZXMM 监听(默认只听 127.0.0.1)，ZXMS 连上来并一直保持。
@@ -29,6 +41,7 @@ import net.minecraft.server.level.ServerPlayer;              //导入ServerPlaye
  * <p>一条连接双向跑：</p>
  * <pre>
  * ZXMS → ZXMM   hello|令牌                       (配了 api.token 才有这一步)
+ * ZXMM → ZXMS   id|本服编号|本服名称              握手通过后主动报一次身份
  * ZXMM → ZXMS   evt|joined|玩家名|IP            玩家进服事件
  * ZXMS → ZXMM   req|id|方法|参数…                下发任务
  * ZXMM → ZXMS   res|id|ok|结果 / res|id|err|原因  任务结果
@@ -175,12 +188,23 @@ public final class ZxmmApi {
                 }
             }
 
+            // 先报身份再进连接列表：ZXMS 读到的第一行一定是 id|…，不会和进服事件抢顺序
+            try {
+                out.write(("id|" + ZxmmConfig.serverId + "|" + ZxmmConfig.serverName + "\n")
+                        .getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                ZxmmMod.LOGGER.info("[ZXMM] 已上报服务器身份: {}|{} -> {}", ZxmmConfig.serverId, ZxmmConfig.serverName, peer);
+            } catch (IOException e) {
+                // 身份报不出去不影响收任务，ZXMS 侧会按「未知服务器」处理
+                ZxmmMod.LOGGER.warn("[ZXMM] 上报服务器身份失败,连接继续: {}", e.toString());
+            }
+
             LINKS.add(socket);
             ZxmmMod.LOGGER.info("[ZXMM] ZXMS 已连上专用通道: {}", peer);
 
             String line;
             while ((line = in.readLine()) != null) {
-                String reply = execute(line.trim());
+                String reply = execute(socket, line.trim());
                 if (reply != null) {
                     out.write((reply + "\n").getBytes(StandardCharsets.UTF_8));
                     out.flush();
@@ -191,17 +215,17 @@ public final class ZxmmApi {
         } catch (Exception e) {
             ZxmmMod.LOGGER.info("[ZXMM] 专用通道连接结束: {}", e.toString());
         } finally {
-            LINKS.remove(client);
-            try {
-                client.close();
-            } catch (IOException ignored) {
-                // 已经断了，关不掉无所谓
-            }
+            dropLink(client, null);
         }
     }
 
-    /** 执行一条任务。 */
-    private static String execute(String line) {
+    /**
+     * 执行一条任务。
+     *
+     * @param link 发这条请求的连接；持续输出要按连接订阅，所以必须带着它走（ThreadLocal 在异步里会丢）
+     * @param line 收到的整行 {@code req|id|方法|参数…}
+     */
+    private static String execute(Object link, String line) {
         String[] parts = line.split("\\|", -1);
 
         // 期望格式: req|id|方法|参数…
@@ -229,6 +253,116 @@ public final class ZxmmApi {
                     yield text.isEmpty() ? fail(id, "广播内容是空的") : reply(id, say(text));
                 }
                 case "online" -> reply(id, online(arg(parts, 3)) ? "1" : "0");
+                case "console" -> {
+                    String command = rest(parts, 3);   //命令本身带空格，拼回来走原版命令分发，不当聊天发
+                    if (command.isEmpty()) {
+                        yield fail(id, "命令是空的");
+                    }
+
+                    ConsoleBridge.Result result = onServer(() -> ConsoleBridge.run(command));
+                    if (result == null) {
+                        yield fail(id, "服务器主线程忙，命令没执行");
+                    }
+
+                    if (!result.ok()) {
+                        yield fail(id, result.text());   //解析不过(命令不存在/参数不对)必须回 err,不能混在 ok 的结果里
+                    }
+
+                    String output = result.text();
+                    yield reply(id, output.isBlank() ? "已执行" : output);   //命令没往控制台打东西时给个明确回执
+                }
+                case "config" -> {
+                    // ZXMS 发的是 文件相对路径|键|值 三段；值可能为空(空 = 清掉值)，所以逐段取，不能用 rest
+                    String file = arg(parts, 3);         //相对服务器目录的文件路径
+                    String key = arg(parts, 4);          //要改的键
+                    String val = arg(parts, 5);          //新值
+
+                    MinecraftServer mc = server;
+                    if (mc == null) {
+                        yield fail(id, "服务器还没起来");
+                    }
+
+                    yield reply(id, ConfigFileWriter.set(mc.getServerDirectory(), file, key, val));
+                }
+                case "console.tap" -> {
+                    boolean on = "1".equals(arg(parts, 3));
+                    ConsoleBridge.tap(link, on);   //只给发请求的这条连接订阅，别的连接不该白拿控制台输出
+                    yield reply(id, on ? "持续输出已开" : "持续输出已关");
+                }
+                case "inv" -> {
+                    String who = arg(parts, 3).trim();   //玩家名
+                    if (who.isEmpty()) {
+                        yield fail(id, "没带玩家名");
+                    }
+
+                    // 背包是主线程独占的,只能在主线程读
+                    String json = onServer(() -> inventoryJson(who));
+                    if (json == null) {
+                        yield fail(id, "服务器主线程忙，背包没读到");
+                    }
+
+                    // 空串 = 人不在线;JSON 本身永远不是空串,不用另设标志
+                    yield json.isEmpty() ? fail(id, "玩家不在线：" + who) : reply(id, json);
+                }
+                case "give" -> {
+                    String who = arg(parts, 3).trim();        //玩家名
+                    String itemId = arg(parts, 4).trim();     //物品 ID,如 minecraft:stone
+                    String countText = arg(parts, 5).trim();  //数量
+                    String slotText = arg(parts, 6).trim();   //可选:0-35 的格子下标
+
+                    if (who.isEmpty()) {
+                        yield fail(id, "没带玩家名");
+                    }
+
+                    if (itemId.isEmpty()) {
+                        yield fail(id, "没带物品ID");
+                    }
+
+                    int count = parsePositive(countText);
+                    if (count < 1) {
+                        yield fail(id, "数量不对：" + (countText.isEmpty() ? "空" : countText));
+                    }
+
+                    int slot = slotText.isEmpty() ? -1 : parseSlot(slotText);
+                    if (!slotText.isEmpty() && slot < 0) {
+                        yield fail(id, "格子下标不对：" + slotText);
+                    }
+
+                    // 背包是主线程独占的,只能在主线程改
+                    Outcome outcome = onServer(() -> give(who, itemId, count, slot));
+                    yield outcome == null ? fail(id, "服务器主线程忙，物品没给出去")
+                            : outcome.ok() ? reply(id, outcome.text())
+                            : fail(id, outcome.text());
+                }
+                case "take" -> {
+                    String who = arg(parts, 3).trim();        //玩家名
+                    String itemId = arg(parts, 4).trim();     //物品 ID,如 minecraft:stone
+                    String countText = arg(parts, 5).trim();  //数量
+                    String slotText = arg(parts, 6).trim();   //可选:0-35 的格子下标
+
+                    if (who.isEmpty()) {
+                        yield fail(id, "没带玩家名");
+                    }
+
+                    if (itemId.isEmpty()) {
+                        yield fail(id, "没带物品ID");
+                    }
+
+                    int count = parsePositive(countText);
+                    if (count < 1) {
+                        yield fail(id, "数量不对：" + (countText.isEmpty() ? "空" : countText));
+                    }
+
+                    int slot = slotText.isEmpty() ? -1 : parseSlot(slotText);
+                    if (!slotText.isEmpty() && slot < 0) {
+                        yield fail(id, "格子下标不对：" + slotText);
+                    }
+
+                    Outcome outcome = onServer(() -> take(who, itemId, count, slot));
+                    yield outcome == null ? fail(id, "服务器主线程忙，物品没取走")
+                            : outcome.ok() ? reply(id, outcome.text())
+                            : fail(id, outcome.text());
+                }
                 case "ping" -> reply(id, "pong");
                 default -> fail(id, "没有这个方法: " + method);
             };
@@ -360,6 +494,410 @@ public final class ZxmmApi {
         return Boolean.TRUE.equals(found);
     }
 
+    /**
+     * 主背包 36 格(0-8 快捷栏、9-35 背包)的快照,JSON 一行。
+     *
+     * <p>空格子写成 {@code null},调用方不用猜"count 为 0"是不是空格;
+     * 显示名是尽力取,取不到就省掉这个字段 —— 名字不该拖住整包数据。</p>
+     *
+     * @param player 玩家名
+     * @return JSON 串;玩家不在线返回空串(必须在服务器主线程调用)
+     */
+    private static String inventoryJson(String player) {
+        ServerPlayer target = findPlayer(player);
+        if (target == null) {
+            return "";
+        }
+
+        Inventory inventory = target.getInventory();
+
+        JsonObject root = new JsonObject();
+        root.addProperty("player", target.getGameProfile().getName());
+        root.addProperty("size", Inventory.INVENTORY_SIZE);
+
+        JsonArray slots = new JsonArray();
+        for (int slot = 0; slot < Inventory.INVENTORY_SIZE; slot++) {
+            ItemStack stack = inventory.getItem(slot);
+            if (stack.isEmpty()) {
+                slots.add(JsonNull.INSTANCE);
+                continue;
+            }
+
+            JsonObject entry = new JsonObject();
+            entry.addProperty("slot", slot);
+            entry.addProperty("id", BuiltInRegistries.ITEM.getKey(stack.getItem()).toString());
+            entry.addProperty("count", stack.getCount());
+
+            String name = hoverName(stack);
+            if (!name.isEmpty()) {
+                entry.addProperty("name", name);
+            }
+
+            slots.add(entry);
+        }
+
+        root.add("slots", slots);
+
+        // Gson 输出单行、转义在串内做完,拼进 res|... 不会把行协议撑破
+        return root.toString();
+    }
+
+    /** 物品显示名(服务端拿到的通常是自定义名或英文名);取不到给空串。 */
+    private static String hoverName(ItemStack stack) {
+        try {
+            String name = stack.getHoverName().getString();
+            return name == null ? "" : name;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** 一次给/取物品的结果:成功带 JSON,失败带一句原因。 */
+    private record Outcome(boolean ok, String text) {
+    }
+
+    /** 数量必须是正整数;不是就给 -1,由调用处回 err。 */
+    private static int parsePositive(String text) {
+        try {
+            int value = Integer.parseInt(text);
+            return value > 0 ? value : -1;
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /** 格子下标 0-35;越界或不是数字给 -1。 */
+    private static int parseSlot(String text) {
+        try {
+            int value = Integer.parseInt(text);
+            return value >= 0 && value < Inventory.INVENTORY_SIZE ? value : -1;
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /**
+     * 按物品 ID 找物品;ID 写法不合法、注册表里没有、或者给的是空气,都给 null。
+     *
+     * <p>ITEM 是 DefaultedRegistry:不认识的键 {@code get()} 会回 air 而不是 null,
+     * 所以必须先 {@code containsKey} 判存在,不然 minecraft:不存在 会被当成空气放进去。</p>
+     */
+    private static Item findItem(String rawItem) {
+        ResourceLocation key = ResourceLocation.tryParse(rawItem);
+        if (key == null) {
+            return null;
+        }
+
+        Item item = BuiltInRegistries.ITEM.containsKey(key) ? BuiltInRegistries.ITEM.get(key) : null;
+
+        // 空气在注册表里是真项,但「给空气」「拿空气」都等于什么都没做,统一当无效物品拦掉;
+        // 不拦的话 give 会回 ok 却一个都没给进去
+        return item == null || item == Items.AIR ? null : item;
+    }
+
+    /**
+     * 这件物品能进哪些装备栏格子:先它自己的盔甲槽,再副手。
+     *
+     * <p>盔甲靠 Equipable 认;工具/武器不是 Equipable,但它们都带耐久,放副手能直接用。
+     * 石头这种既不能穿也不带耐久的按"不是装备"处理,背包满了就直接报满。</p>
+     */
+    private static List<EquipmentSlot> equipmentSlots(ItemStack template) {
+        List<EquipmentSlot> slots = new ArrayList<>(2);
+
+        Equipable equipable = Equipable.get(template);
+        if (equipable != null && equipable.getEquipmentSlot().getType() == EquipmentSlot.Type.HUMANOID_ARMOR) {
+            slots.add(equipable.getEquipmentSlot());
+        }
+
+        if (equipable != null || template.isDamageableItem()) {
+            slots.add(EquipmentSlot.OFFHAND);
+        }
+
+        return slots;
+    }
+
+    /**
+     * 算这 36 格各放几个:指定格子先放满,再堆同种物品,最后找空格子。
+     *
+     * <p>只算不写 —— 调用方先看账算平不平,平了才动背包。</p>
+     *
+     * @param slots    背包 36 格(直接传 {@code Inventory.items})
+     * @param item     要放的物品
+     * @param max      单格堆叠上限
+     * @param count    要放多少
+     * @param wantSlot 指定格子;-1 = 不指定
+     * @return 每项 {格子下标, 放几个};指定格子里是别的物品时返回 null
+     */
+    private static List<int[]> planPut(List<ItemStack> slots, Item item, int max, int count, int wantSlot) {
+        if (wantSlot >= 0) {
+            ItemStack current = slots.get(wantSlot);
+            if (!current.isEmpty() && !current.is(item)) {
+                return null;   //这一格是别人的东西,别覆盖
+            }
+        }
+
+        List<int[]> plan = new ArrayList<>();
+        int left = count;
+
+        if (wantSlot >= 0) {
+            int put = Math.min(left, max - slots.get(wantSlot).getCount());
+            if (put > 0) {
+                plan.add(new int[] { wantSlot, put });
+                left -= put;
+            }
+        }
+
+        for (int pass = 0; pass < 2 && left > 0; pass++) {
+            for (int slot = 0; slot < slots.size() && left > 0; slot++) {
+                if (slot == wantSlot) {
+                    continue;   //指定格子上面算过了
+                }
+
+                ItemStack stack = slots.get(slot);
+                boolean usable = pass == 0 ? (!stack.isEmpty() && stack.is(item)) : stack.isEmpty();
+                if (!usable) {
+                    continue;
+                }
+
+                int put = Math.min(left, max - stack.getCount());
+                if (put > 0) {
+                    plan.add(new int[] { slot, put });
+                    left -= put;
+                }
+            }
+        }
+
+        return plan;
+    }
+
+    /** 挑格子的结果:plan 非空 = 要删这些格子;plan 为 null 时 error 是回给 ZXMS 的原因。 */
+    private record Slice(List<int[]> plan, String error) {
+    }
+
+    /**
+     * 算从这 36 格里删哪几个、各删几个。
+     *
+     * <p>不够就整笔不做 —— 数量不足时删一半,比直接失败更难交代。</p>
+     *
+     * @param slots    背包 36 格(直接传 {@code Inventory.items})
+     * @param item     要拿走的物品
+     * @param count    要拿走多少
+     * @param wantSlot 只处理这个格子;-1 = 全背包找
+     * @param rawItem  原始物品 ID(报错时原样回给调用方)
+     * @param player   玩家名(报错时带上)
+     * @return 能删够就给格子表;删不够给 error
+     */
+    private static Slice planTake(List<ItemStack> slots, Item item, int count, int wantSlot,
+                                  String rawItem, String player) {
+        if (wantSlot >= 0) {
+            ItemStack stack = slots.get(wantSlot);
+            if (!stack.is(item)) {
+                return new Slice(null, "该格子没有" + rawItem + "：" + wantSlot);
+            }
+
+            if (stack.getCount() < count) {
+                return new Slice(null, "数量不足：要有 " + count + " 个，实际 " + stack.getCount() + " 个");
+            }
+
+            return new Slice(List.of(new int[] { wantSlot, count }), null);
+        }
+
+        int total = 0;
+        for (ItemStack stack : slots) {
+            if (!stack.isEmpty() && stack.is(item)) {
+                total += stack.getCount();
+            }
+        }
+
+        if (total == 0) {
+            return new Slice(null, "背包里没有" + rawItem + "：" + player);
+        }
+
+        if (total < count) {
+            return new Slice(null, "数量不足：要有 " + count + " 个，实际 " + total + " 个");
+        }
+
+        List<int[]> plan = new ArrayList<>();
+        int left = count;
+        for (int slot = 0; slot < slots.size() && left > 0; slot++) {
+            ItemStack stack = slots.get(slot);
+            if (stack.isEmpty() || !stack.is(item)) {
+                continue;
+            }
+
+            int cut = Math.min(left, stack.getCount());
+            plan.add(new int[] { slot, cut });
+            left -= cut;
+        }
+
+        return new Slice(plan, null);
+    }
+
+    /**
+     * 给玩家物品。
+     *
+     * <p>先把"放到哪几格、各放几个"算清楚,算不平就一格都不动 ——
+     * 留下半截物品比直接失败更难收拾,所以写入永远放在最后一步。</p>
+     *
+     * @param player   玩家名
+     * @param rawItem  物品 ID,如 minecraft:stone
+     * @param count    数量(正整数)
+     * @param wantSlot 指定格子 0-35;-1 = 不指定,由这里找位置
+     * @return 成功带 JSON(给了多少、进哪些格子);失败带原因(必须在服务器主线程调用)
+     */
+    private static Outcome give(String player, String rawItem, int count, int wantSlot) {
+        ServerPlayer target = findPlayer(player);
+        if (target == null) {
+            return new Outcome(false, "玩家不在线：" + player);
+        }
+
+        Item item = findItem(rawItem);
+        if (item == null) {
+            return new Outcome(false, "没有这个物品：" + rawItem);
+        }
+
+        ItemStack template = new ItemStack(item);
+        int max = Math.max(1, template.getMaxStackSize());   //单格上限:64 / 16 / 1
+        Inventory inventory = target.getInventory();
+
+        // 每项 = {格子下标, 放几个};null = 指定格子里是别的物品,不能覆盖
+        List<int[]> plan = planPut(inventory.items, item, max, count, wantSlot);
+        if (plan == null) {
+            return new Outcome(false, "该格子已有其他物品：" + wantSlot);
+        }
+
+        int left = count;
+        for (int[] entry : plan) {
+            left -= entry[1];
+        }
+
+        // 背包塞不下了才动装备栏;不是装备类就别硬塞,直接报满
+        List<EquipmentSlot> equipPlan = new ArrayList<>();
+        List<Integer> equipCounts = new ArrayList<>();
+        for (EquipmentSlot slot : equipmentSlots(template)) {
+            if (left <= 0) {
+                break;
+            }
+
+            if (!target.canUseSlot(slot) || !target.getItemBySlot(slot).isEmpty()) {
+                continue;
+            }
+
+            int put = Math.min(left, slot.isArmor() ? 1 : max);   //盔甲槽只装一个
+            equipPlan.add(slot);
+            equipCounts.add(put);
+            left -= put;
+        }
+
+        if (left > 0) {
+            return new Outcome(false, "玩家背包满了：" + player);
+        }
+
+        // 账算平了才真写
+        for (int[] entry : plan) {
+            ItemStack stack = inventory.getItem(entry[0]);
+            if (stack.isEmpty()) {
+                inventory.setItem(entry[0], new ItemStack(item, entry[1]));
+            } else {
+                stack.grow(entry[1]);
+            }
+        }
+
+        JsonArray equipDone = new JsonArray();
+        for (int i = 0; i < equipPlan.size(); i++) {
+            EquipmentSlot slot = equipPlan.get(i);
+            target.setItemSlot(slot, new ItemStack(item, equipCounts.get(i)));
+
+            JsonObject one = new JsonObject();
+            one.addProperty("slot", slot.getName());
+            one.addProperty("count", equipCounts.get(i));
+            equipDone.add(one);
+        }
+
+        target.containerMenu.broadcastChanges();   //不推一次,客户端背包还显示改之前的
+
+        JsonObject root = new JsonObject();
+        root.addProperty("player", target.getGameProfile().getName());
+        root.addProperty("item", BuiltInRegistries.ITEM.getKey(item).toString());
+        root.addProperty("requested", count);
+        root.addProperty("given", count);
+
+        JsonArray slots = new JsonArray();
+        for (int[] entry : plan) {
+            JsonObject one = new JsonObject();
+            one.addProperty("slot", entry[0]);
+            one.addProperty("count", entry[1]);
+            slots.add(one);
+        }
+
+        root.add("slots", slots);
+        root.add("equipment", equipDone);
+        return new Outcome(true, root.toString());
+    }
+
+    /**
+     * 从玩家主背包拿走物品。
+     *
+     * <p>先核对总数够不够,够了才删 —— 数量不足时一格都不动,不做部分移除。</p>
+     *
+     * @param player   玩家名
+     * @param rawItem  物品 ID,如 minecraft:stone
+     * @param count    数量(正整数)
+     * @param wantSlot 只处理这个格子 0-35;-1 = 全背包找
+     * @return 成功带 JSON(拿走多少、从哪些格子拿的);失败带原因(必须在服务器主线程调用)
+     */
+    private static Outcome take(String player, String rawItem, int count, int wantSlot) {
+        ServerPlayer target = findPlayer(player);
+        if (target == null) {
+            return new Outcome(false, "玩家不在线：" + player);
+        }
+
+        Item item = findItem(rawItem);
+        if (item == null) {
+            return new Outcome(false, "没有这个物品：" + rawItem);
+        }
+
+        Inventory inventory = target.getInventory();
+
+        // 每项 = {格子下标, 删几个};plan 为 null 表示这笔不能做,按 error 报错
+        Slice slice = planTake(inventory.items, item, count, wantSlot, rawItem, player);
+        if (slice.plan() == null) {
+            return new Outcome(false, slice.error());
+        }
+
+        List<int[]> plan = slice.plan();
+
+        // 数量和格子都核对完了才真删
+        for (int[] entry : plan) {
+            ItemStack stack = inventory.getItem(entry[0]);
+            int rest = stack.getCount() - entry[1];
+            if (rest <= 0) {
+                inventory.setItem(entry[0], ItemStack.EMPTY);
+            } else {
+                stack.setCount(rest);
+            }
+        }
+
+        target.containerMenu.broadcastChanges();   //不推一次,客户端背包还显示改之前的
+
+        JsonObject root = new JsonObject();
+        root.addProperty("player", target.getGameProfile().getName());
+        root.addProperty("item", BuiltInRegistries.ITEM.getKey(item).toString());
+        root.addProperty("requested", count);
+        root.addProperty("taken", count);
+
+        JsonArray slots = new JsonArray();
+        for (int[] entry : plan) {
+            JsonObject one = new JsonObject();
+            one.addProperty("slot", entry[0]);
+            one.addProperty("count", entry[1]);
+            slots.add(one);
+        }
+
+        root.add("slots", slots);
+        return new Outcome(true, root.toString());
+    }
+
     /** 按名字找在线玩家(必须在服务器主线程调用)。 */
     private static ServerPlayer findPlayer(String name) {
         MinecraftServer mc = server;
@@ -395,27 +933,63 @@ public final class ZxmmApi {
     }
 
     /** 往所有已连上的 ZXMS 写一行；一条都没写成功返回 false。 */
-    private static boolean deliver(String line) {
+    static boolean deliver(String line) {
         boolean any = false;
 
         for (Socket socket : LINKS) {
-            try {
-                OutputStream out = socket.getOutputStream();
-                out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
-                out.flush();
+            if (deliverTo(socket, line)) {
                 any = true;
-            } catch (Exception e) {
-                LINKS.remove(socket);
-                ZxmmMod.LOGGER.warn("[ZXMM] 写专用通道失败，连接已移出: {}", e.toString());
-                try {
-                    socket.close();
-                } catch (IOException ignored) {
-                    // 已经断了
-                }
             }
         }
 
         return any;
+    }
+
+    /**
+     * 只往指定的那一条连接写一行（持续控制台输出用，别把日志洒给所有连进来的进程）。
+     *
+     * @param link 连接对象（就是 21200 上那个 Socket）
+     * @param line 要写的整行，自带 "\n" 由这里补
+     * @return 写成功 true；写不出去时这条连接会被摘掉并返回 false
+     */
+    static boolean deliverTo(Object link, String line) {
+        if (!(link instanceof Socket socket)) {
+            return false;
+        }
+
+        try {
+            OutputStream out = socket.getOutputStream();
+            out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            return true;
+        } catch (Exception e) {
+            dropLink(socket, e);
+            return false;
+        }
+    }
+
+    /**
+     * 摘掉一条连接：从连接列表里删掉、取消它的持续输出订阅、关掉 socket。
+     *
+     * <p>不取消订阅会泄漏 —— appender 还挂着，日志还在往一个已经断开的 socket 上写。
+     * 连接正常结束和写失败两条路都走这里，保证只有一处清理。</p>
+     *
+     * @param socket 要摘掉的连接
+     * @param cause  写失败的原因；null = 连接正常结束（不用告警）
+     */
+    private static void dropLink(Socket socket, Exception cause) {
+        LINKS.remove(socket);
+        ConsoleBridge.tap(socket, false);
+
+        if (cause != null) {
+            ZxmmMod.LOGGER.warn("[ZXMM] 写专用通道失败，连接已移出: {}", cause.toString());
+        }
+
+        try {
+            socket.close();
+        } catch (IOException ignored) {
+            // 已经断了，关不掉无所谓
+        }
     }
 
 }

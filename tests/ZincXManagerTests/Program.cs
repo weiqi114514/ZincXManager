@@ -11,8 +11,17 @@ const string DebugChat = @"E:\report\ZincXManager\ZincXManagerChat\bin\Debug\net
 
 var results = new List<SuiteResult>();
 
-// ================= 套件 1:冒烟(起 ZXMS → 握手 → 身份包) =================
+// --only 39m:矩阵六组各一次,验证「上下文在帧内创建、判定在另一帧」这条规则
+if (Array.Exists(args, a => string.Equals(a, GeneratorSuite.MatrixSuiteCode, StringComparison.OrdinalIgnoreCase)))
 {
+    return GeneratorSuite.RunMatrixProbes();
+}
+
+// --only 31 / --only 31,32:只跑指定套件;不给参数 = 全跑(保持原行为)
+if (!SuiteFilter.Init(args)) { return 2; }
+
+// ================= 套件 1:冒烟(起 ZXMS → 握手 → 身份包) =================
+if (SuiteFilter.Want()) {
     var r = new SuiteResult { Name = "1 冒烟:ZXMS 起服 + 3080/3081 + 身份包" };
     results.Add(r);
     var dir = Svc.PrepareBin(DebugMs, Path.Combine(Ws, "_zxt", "smoke"));
@@ -47,7 +56,7 @@ var results = new List<SuiteResult>();
 }
 
 // ================= 套件 2:注册 / 登录 / 挑战-响应 =================
-{
+if (SuiteFilter.Want()) {
     var r = new SuiteResult { Name = "2 注册 / 登录 / nonce-proof" };
     results.Add(r);
     var dir = Svc.PrepareBin(DebugMs, Path.Combine(Ws, "_zxt", "auth"));
@@ -94,7 +103,7 @@ var results = new List<SuiteResult>();
 
 
 // ================= 套件 3:公告 / 定向推送 / 离线补发 =================
-{
+if (SuiteFilter.Want()) {
     var r = new SuiteResult { Name = "3 公告 / 定向推送 / 离线补发" };
     results.Add(r);
     var dir = Svc.PrepareBin(DebugMs, Path.Combine(Ws, "_zxt", "msg"));
@@ -210,7 +219,7 @@ var results = new List<SuiteResult>();
 
 
 // ================= 套件 4:白名单 / 封禁 / 解封 =================
-{
+if (SuiteFilter.Want()) {
     var r = new SuiteResult { Name = "4 封禁 / 解封 / 踢线" };
     results.Add(r);
     var dir = Svc.PrepareBin(DebugMs, Path.Combine(Ws, "_zxt", "ban"));
@@ -457,7 +466,7 @@ var results = new List<SuiteResult>();
 
 
 // ================= 套件 5:官方验证(证书 + ZXMOS + 客户端校验) =================
-{
+if (SuiteFilter.Want()) {
     var r = new SuiteResult { Name = "5 官方验证(证书/证明)" };
     results.Add(r);
     // 这个套件专门验"强制验证",必须去掉测试放行口(打包脚本会带着它进来)
@@ -545,7 +554,7 @@ var results = new List<SuiteResult>();
 
 
 // ================= 套件 6:消息存档 / 过期清理 =================
-{
+if (SuiteFilter.Want()) {
     var r = new SuiteResult { Name = "6 消息存档 / 过期清理" };
     results.Add(r);
     var dir = Svc.PrepareBin(DebugMs, Path.Combine(Ws, "_zxt", "archive"));
@@ -607,7 +616,7 @@ var results = new List<SuiteResult>();
 
 
 // ================= 套件 7:改名 + 2001 下发 =================
-{
+if (SuiteFilter.Want()) {
     var r = new SuiteResult { Name = "7 改名 / 2001 下发 / info" };
     results.Add(r);
     var dir = Svc.PrepareBin(DebugMs, Path.Combine(Ws, "_zxt", "rename"));
@@ -660,7 +669,7 @@ var results = new List<SuiteResult>();
 
 
 // ================= 套件 8:身份码(机器码 + 服务端码) =================
-{
+if (SuiteFilter.Want()) {
     var r = new SuiteResult { Name = "8 身份码:机器码 + 服务端码" };
     results.Add(r);
     var dir = Svc.PrepareBin(DebugMs, Path.Combine(Ws, "_zxt", "ident"));
@@ -752,7 +761,7 @@ var results = new List<SuiteResult>();
 
 
 // ================= 套件 9:AOT 交付包冒烟 =================
-{
+if (SuiteFilter.Want()) {
     var r = new SuiteResult { Name = "9 AOT 交付包冒烟" };
     results.Add(r);
     var pack = Path.Combine(Ws, "_aot", "pack");
@@ -776,9 +785,10 @@ var results = new List<SuiteResult>();
         r.Add("AOT 包四个目录都在",
             Directory.Exists(aotOs) && Directory.Exists(aotMs) && Directory.Exists(aotCli) && Directory.Exists(aotLic));
         // 客户端带 2~3 个原生渲染库(SkiaSharp 之类)是正常的,其余端必须是干净单文件
+        // 子服务端例外:契约程序集是 ExcludeFromSingleFile,必须落在 exe 旁边供插件编译期引用
         foreach (var (name, p, allowDll) in new[]
         {
-            ("官方服务端", aotOs, 0), ("子服务端", aotMs, 0), ("客户端", aotCli, 3), ("许可证工具", aotLic, 0),
+            ("官方服务端", aotOs, 0), ("子服务端", aotMs, 1), ("客户端", aotCli, 3), ("许可证工具", aotLic, 0),
         })
         {
             var exe = Directory.GetFiles(p, "*.exe").FirstOrDefault();
@@ -853,7 +863,7 @@ var results = new List<SuiteResult>();
 
 
 // ================= 套件 10:MSI 校验 =================
-{
+if (SuiteFilter.Want()) {
     var r = new SuiteResult { Name = "10 MSI 安装 / 卸载" };
     results.Add(r);
     try
@@ -955,7 +965,7 @@ var results = new List<SuiteResult>();
 
 
 // ================= 套件 11:GUI 注入(起客户端 → 注入注册/登录 → 进主界面) =================
-{
+if (SuiteFilter.Want()) {
     var r = new SuiteResult { Name = "11 GUI 注入(客户端交互)" };
     results.Add(r);
     var dir = Svc.PrepareBin(DebugMs, Path.Combine(Ws, "_zxt", "gui"));
@@ -1056,7 +1066,7 @@ var results = new List<SuiteResult>();
 
 
 // ================= 套件 12:官网 / 文档站点自检 =================
-{
+if (SuiteFilter.Want()) {
     var r = new SuiteResult { Name = "12 官网链接与资源" };
     results.Add(r);
     try
@@ -1107,94 +1117,145 @@ var results = new List<SuiteResult>();
 }
 
 // ================= 套件 13:ZXMM 专用通道链路 =================
-{
+if (SuiteFilter.Want()) {
     results.Add(await ZincXManagerTests.ZxmmChain.RunAsync(Ws, DebugMs));
+}
+
+// ================= 套件 14:更新与镜像(解析 / 注入开窗) =================
+if (SuiteFilter.Want()) {
     await ZincXManagerTests.UpdateSuite.RunAsync(results, Ws, DebugMs);
 }
 
 // ================= 套件 15:官方账号绑定 + 621 在线同意 + 改绑 =================
-{
+if (SuiteFilter.Want()) {
     results.Add(await ZincXManagerTests.OfficialBindChain.RunAsync(Ws, DebugMs, DebugOs));
 }
 
 // ================= 套件 16:白名单表 + 持久登录表(存储单测) =================
-{
+if (SuiteFilter.Want()) {
     await ZincXManagerTests.StoreSuite.RunAsync(results, Ws);
 }
 
 // ================= 套件 17:好友功能(编解码 + 好友档 + 聊天档,纯存储单测) =================
-{
+if (SuiteFilter.Want()) {
     await ZincXManagerTests.FriendSuite.RunAsync(results, Ws);
 }
 
 // ================= 套件 18:限速器(令牌桶,纯内存单测) =================
-{
+if (SuiteFilter.Want()) {
     await ZincXManagerTests.RateLimitSuite.RunAsync(results);
 }
 
 // ================= 套件 19:登录失败封禁(真起 ZXMS 用错密码连试) =================
-{
+if (SuiteFilter.Want()) {
     await ZincXManagerTests.LoginThrottleSuite.RunAsync(results, Ws, DebugMs);
 }
 
 // ================= 套件 20:密码密文(随机盐 + 迭代,纯内存单测) =================
-{
+if (SuiteFilter.Want()) {
     await ZincXManagerTests.PasswordSuite.RunAsync(results);
 }
 
 // ================= 套件 21:局域网地址上报(6032/6033 + 6021 第五段,真起 ZXMS) =================
-{
+if (SuiteFilter.Want()) {
     await ZincXManagerTests.ClientIpSuite.RunAsync(results, Ws, DebugMs);
 }
 
 // ================= 套件 22:强制更新(forceupdate / minversion + 634 踢线,真起 ZXMS) =================
-{
+if (SuiteFilter.Want()) {
     await ZincXManagerTests.ForceUpdateSuite.RunAsync(results, Ws, DebugMs);
 }
 
 // ================= 套件 23:聊天频道号一致(510 第四段 + 好友私聊真收发,真起 ZXMOS/ZXMS/聊天宿主) =================
-{
+if (SuiteFilter.Want()) {
     await ZincXManagerTests.ChatChannelSuite.RunAsync(results, Ws, DebugMs, DebugOs, DebugChat);
 }
 
 // ================= 套件 24:绑定上限(bindmax 配置 + 超限拦截 + 解绑列表,真起 ZXMS + 假 ZXMM) =================
-{
+if (SuiteFilter.Want()) {
     await ZincXManagerTests.BindLimitSuite.RunAsync(results, Ws, DebugMs);
 }
 
 // ================= 套件 25:管理员界面(等级判定,纯函数) =================
-{
+if (SuiteFilter.Want()) {
     await ZincXManagerTests.AdminNavSuite.RunAsync(results);
 }
 
 // ================= 套件 26:多服数据分离共享层(协议号 / 分区路径 / AsyncLocal) =================
-{
+if (SuiteFilter.Want()) {
     await ZincXManagerTests.DataSeparationSuite.RunAsync(results);
 }
 
 // ================= 套件 27:多服数据分离端到端(起真 ZXMS,走 6070/6071/6072/6073 + 配置键) =================
-{
+if (SuiteFilter.Want()) {
     await ZincXManagerTests.DataSeparationLiveSuite.RunAsync(results);
 }
 
 // ================= 套件 28:net close 的查找 / 断开 / 已离线判定(进程内,不起 ZXMS) =================
-{
+if (SuiteFilter.Want()) {
     await ZincXManagerTests.NetCloseSuite.RunAsync(results);
 }
 
 // ================= 套件 29:控制台(连接表 / RCON 客户端 / 选路 / 命令日志,进程内,不起 ZXMS) =================
-{
+if (SuiteFilter.Want()) {
     await ZincXManagerTests.ConsoleSuite.RunAsync(results);
 }
 
 // ================= 套件 30:模块系统(装配 / 开关 / 关闭即不加载,真起 ZXMS) =================
-{
+if (SuiteFilter.Want()) {
     await ZincXManagerTests.ModuleSuite.RunAsync(results, Ws, DebugMs);
+}
+
+// ================= 套件 31:插件包来源(zip / 目录 / 限额,纯进程内单测) =================
+if (SuiteFilter.Want()) {
+    await ZincXManagerTests.PluginSourceSuite.RunAsync(results);
+}
+
+// ================= 套件 32:插件运行时(装配上下文 / 宿主 / 日志 / 撤销,纯进程内单测) =================
+if (SuiteFilter.Want()) {
+    await ZincXManagerTests.PluginSuite.RunAsync(results);
+}
+
+// ================= 套件 33:插件门禁(八道门 + 版本范围,纯进程内单测) =================
+if (SuiteFilter.Want()) {
+    await ZincXManagerTests.PluginGateSuite.RunAsync(results);
+}
+
+// ================= 套件 34:依赖图(拓扑序 + 拒收,纯进程内单测) =================
+if (SuiteFilter.Want()) {
+    await ZincXManagerTests.DependencyGraphSuite.RunAsync(results);
+}
+
+// ================= 套件 35:插件编译(限额 / 引用集 / 诊断文案 / 缓存,纯进程内单测) =================
+if (SuiteFilter.Want()) {
+    await ZincXManagerTests.PluginCompilerSuite.RunAsync(results);
+}
+
+// ================= 套件 36:插件注入测试(边界与敌意输入,纯进程内单测) =================
+if (SuiteFilter.Want()) {
+    await ZincXManagerTests.PluginFuzzSuite.RunAsync(results);
+}
+
+// ================= 套件 37:decl 契约(四条规则 + 注入产物,纯进程内单测) =================
+if (SuiteFilter.Want()) {
+    await ZincXManagerTests.DeclContractSuite.RunAsync(results);
+}
+
+// ================= 套件 38:插件注册表(发现 + 启动顺序 + 停止,纯进程内单测) =================
+if (SuiteFilter.Want()) {
+    await ZincXManagerTests.PluginRegistrySuite.RunAsync(results);
+}
+
+// ================= 套件 39:插件生成器(服务包装 / 跨插件代理 / 依赖通道,纯进程内单测) =================
+if (SuiteFilter.Want()) {
+    await ZincXManagerTests.GeneratorSuite.RunAsync(results);
 }
 
 // ================= 汇总 =================
 Console.WriteLine();
 Console.WriteLine("================= 总表 =================");
+// 子集运行时在表头标注,避免有人把 --only 的结果当成全量
+if (SuiteFilter.IsSubset) { Console.WriteLine(SuiteFilter.SubsetLabel); }
 var totalPass = 0; var totalFail = 0;
 foreach (var r in results)
 {
@@ -1207,3 +1268,55 @@ foreach (var r in results)
 Console.WriteLine();
 Console.WriteLine("合计:通过 " + totalPass + " / 失败 " + totalFail + "   套件 " + results.Count);
 return totalFail == 0 ? 0 : 1;
+
+/// <summary>按套件序号过滤执行(--only 31 / --only 31,32)。
+/// 编号 = 套件块在 Program.cs 里出现的顺序,每个块产出一条 SuiteResult,因此也等于 results 的加入顺序;
+/// 新增套件块要同步改 TotalSuites,否则 --only 会把它当成越界。</summary>
+internal static class SuiteFilter
+{
+    /// <summary>套件总数(与 Program.cs 里的套件块数量一致)。</summary>
+    public const int TotalSuites = 39;
+
+    private static HashSet<int>? _only;   // 选中的套件编号;null = 全跑
+    private static int _cursor;           // 当前套件块序号,每调用一次 Want 前进一格
+
+    /// <summary>是否子集运行。</summary>
+    public static bool IsSubset => _only is not null;
+
+    /// <summary>子集运行时的表头标注,例:（子集:第 31 套件）。</summary>
+    public static string SubsetLabel => _only is null ? string.Empty : "（子集：第 " + string.Join(",", _only.Order()) + " 套件）";
+
+    /// <summary>解析 --only 参数;编号不存在时打印「没有第 N 个套件,现有 1..M」并返回 false,由调用方退出非 0。</summary>
+    public static bool Init(string[] args)
+    {
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (!string.Equals(args[i], "--only", StringComparison.OrdinalIgnoreCase)) { continue; }
+            if (i + 1 >= args.Length)
+            {
+                Console.WriteLine("--only 后面要跟套件序号,例:--only 31,32");
+                return false;
+            }
+            var selected = new HashSet<int>();
+            foreach (var part in args[i + 1].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (!int.TryParse(part, out var no) || no < 1 || no > TotalSuites)
+                {
+                    Console.WriteLine("没有第 " + part + " 个套件，现有 1.." + TotalSuites);
+                    return false;
+                }
+                selected.Add(no);
+            }
+            _only = selected;
+            i++;
+        }
+        return true;
+    }
+
+    /// <summary>当前套件块是否要执行;不管执不执行都推进序号,保证后面的编号不串位。</summary>
+    public static bool Want()
+    {
+        _cursor++;
+        return _only is null || _only.Contains(_cursor);
+    }
+}

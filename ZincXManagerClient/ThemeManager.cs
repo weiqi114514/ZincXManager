@@ -1,4 +1,6 @@
 using System;  // 基础类型 / 常用静态方法
+using System.Collections.Generic;  // 集合:材质链比较与已挂载窗口登记
+using System.Linq;  // SequenceEqual:判断材质链是否已经一致
 using Avalonia;  // 界面框架入口
 using Avalonia.Controls;  // 窗口与控件
 using Avalonia.Controls.ApplicationLifetimes;  // 桌面应用生命周期
@@ -40,30 +42,75 @@ internal static class ThemeManager
     public const double GlassBlurRadius = 30;
 
     /// <summary>
-    /// 给一个窗口定材质:亚克力(开)= 向系统要 AcrylicBlur;半透明(关)= 只要 Transparent。
+    /// 这台设备的合成器是否真会给窗口背景模糊。
     ///
-    /// <para>只在开窗时调一次 —— 运行中改 <see cref="Window.TransparencyLevelHint"/> 会让 Windows 重建窗口,
-    /// 屏幕上会闪出"像多了一个窗口"的东西。开关切换只换表面不透明度(见 ApplyGlass)。</para>
+    /// <para>Windows 由 DWM 做亚克力、macOS 由窗口服务器做 vibrancy;
+    /// Linux 只有 KWin 认 <c>_KDE_NET_WM_BLUR_BEHIND_REGION</c>(Muffin / Mutter / Xfwm 一律不给),
+    /// 所以按桌面环境判一次 —— 拿不到模糊时玻璃档按「可读模式」画,见 <see cref="ApplySurface"/>。</para>
+    /// </summary>
+    public static bool SystemBlurAvailable { get; } = DetectSystemBlur();
+
+    /// <summary>已挂过 Opened 诊断的窗口(切开关会重复进来,重复挂会一次刷好几行日志)。</summary>
+    private static readonly HashSet<Window> _materialHooked = [];
+
+    /// <summary>探测本机合成器给不给背景模糊:Windows / macOS 给,Linux 只认 KDE(KWin)。</summary>
+    private static bool DetectSystemBlur()
+    {
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())
+        {
+            return true;
+        }
+
+        // 桌面名散在好几个变量里(Plasma 写 KDE_FULL_SESSION / XDG_SESSION_DESKTOP,Mint 写 X-Cinnamon);
+        // 从终端或 ssh 里起进程时这些可能一个都没有,那就只能按"拿不到模糊"处理
+        string[] keys = ["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION", "KDE_FULL_SESSION"];
+        var desktop = string.Join(" ", keys
+            .Select(Environment.GetEnvironmentVariable)
+            .Where(value => !string.IsNullOrWhiteSpace(value))).ToUpperInvariant();
+        return desktop.Contains("KDE") || desktop.Contains("KWIN");
+    }
+
+    /// <summary>按平台向系统申请的材质链:Windows 要亚克力,macOS 与 Linux 要 Blur(只有 KWin 真给)。</summary>
+    private static IReadOnlyList<WindowTransparencyLevel> WantedLevels => OperatingSystem.IsWindows()
+        ? GlassEnabled
+            ? [WindowTransparencyLevel.AcrylicBlur, WindowTransparencyLevel.Blur, WindowTransparencyLevel.Transparent]
+            : [WindowTransparencyLevel.Transparent]
+        : GlassEnabled
+            ? [WindowTransparencyLevel.Blur, WindowTransparencyLevel.Transparent]
+            : [WindowTransparencyLevel.Transparent];
+
+    /// <summary>
+    /// 给一个窗口定材质:按平台申请(见 <see cref="WantedLevels"/>)。
+    ///
+    /// <para>材质链没变就不重设 —— 运行中重设 <see cref="Window.TransparencyLevelHint"/> 会让 Windows 重建窗口,
+    /// 屏幕上会闪出"像多了一个窗口"的东西。</para>
     /// </summary>
     public static void ApplyWindowMaterial(Window window)
     {
-        window.TransparencyLevelHint = GlassEnabled
-            ? [WindowTransparencyLevel.AcrylicBlur, WindowTransparencyLevel.Blur, WindowTransparencyLevel.Transparent]
-            : [WindowTransparencyLevel.Transparent];
+        var wanted = WantedLevels;
+        if (!wanted.SequenceEqual(window.TransparencyLevelHint ?? []))
+        {
+            window.TransparencyLevelHint = wanted;
+        }
 
         // 记一行:出问题时能直接从日志看出这一档向系统要的是什么材质
-        // (半透明档 = 省性能档:只申请 Transparent,不要任何模糊)
-        Logger.Log(LogLevel.Info, GlassEnabled
-            ? $"[ZXMC] 窗口材质:{window.GetType().Name} → AcrylicBlur(亚克力档)"
-            : $"[ZXMC] 窗口材质:{window.GetType().Name} → Transparent(半透明档,不申请模糊)");
+        Logger.Log(LogLevel.Info,
+            $"[ZXMC] 窗口材质:{window.GetType().Name} → 请求 [{string.Join(", ", wanted)}]");
 
-        // 诊断:开窗后把"系统实际批的材质"也记下来 —— 请求了 AcrylicBlur 不等于真拿到了,
+        if (!_materialHooked.Add(window))
+        {
+            return;
+        }
+
+        // 诊断:开窗后把"系统实际批的材质"也记下来 —— 请求了模糊不等于真拿到了,
         // 拿不到时窗口就是纯透明 = 看着像半透明(这正是"亚克力变半透明"的根因判定点)。
         window.Opened += (_, _) =>
         {
             var actual = window.ActualTransparencyLevel;
+            var asked = window.TransparencyLevelHint ?? [];   // 未设过时为 null,日志里按空链显示
             Logger.Log(LogLevel.Info,
-                $"[ZXMC] 材质实测:{window.GetType().Name} 请求={(GlassEnabled ? "AcrylicBlur" : "Transparent")} 实际={actual}");
+                $"[ZXMC] 材质实测:{window.GetType().Name} 请求=[{string.Join(", ", asked)}] " +
+                $"实际={actual} 系统模糊={(SystemBlurAvailable ? "有" : "无")}");
         };
     }
 
@@ -90,6 +137,11 @@ internal static class ThemeManager
         }
 
         ApplyAlpha(alpha, save: false);
+
+        // 记一次:拿不到系统模糊时玻璃档会降级成可读模式,日志里要能直接看出原因
+        Logger.Log(LogLevel.Info, SystemBlurAvailable
+            ? "[ZXMC] 系统背景模糊:可用(玻璃档走真模糊)"
+            : "[ZXMC] 系统背景模糊:不可用(合成器不给,玻璃档按可读模式画:只有侧栏透)");
     }
 
     /// <summary>开关亚克力。 开 = 壁纸按 Fluent 亚克力模糊(半径 30)、表面着色 80%; 关 = 不模糊、表面降到 60% 的纯半透明。</summary>
@@ -210,6 +262,9 @@ internal static class ThemeManager
     /// <para><b>半透明(关)</b>:<b>只有侧边栏半透明</b>(不透明度 = 个性化滑杆),其它表面一律不透明,
     /// 免得内容被背景干扰。</para>
     ///
+    /// <para><b>没有系统模糊时</b>(Linux 下的 Muffin / Mutter / Xfwm)亚克力档按半透明档那套画:
+    /// 窗口是纯透明的,玻璃表面把后面的窗口原样透出来,字会叠在一起,所以只能让内容区不透明。</para>
+    ///
     /// <para>换配色时也要再调一次,所以这里读 <see cref="Current"/>。</para>
     /// </summary>
     private static void ApplySurface()
@@ -221,7 +276,9 @@ internal static class ThemeManager
         }
 
         var theme = Current;
-        var glass = GlassEnabled;
+
+        // 没有模糊就没有"毛玻璃",只剩全透 —— 这时候按半透明档画,保证能看
+        var glass = GlassEnabled && SystemBlurAvailable;
 
         var percent = Math.Clamp(SurfaceAlpha, 50, 100);
         var railByte = (byte)(percent * 255 / 100);
