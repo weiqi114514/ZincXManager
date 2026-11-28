@@ -6,6 +6,7 @@ using System.Reflection; // MethodInfo：命令表分发入口是私有方法
 using System.Text; // UTF8Encoding、Encoding
 using System.Threading.Tasks; // Task
 using ZincXManagerServer.Plugins; // PluginRegistry、PluginManifest、DependencyGraph、GraphReject、DependencyGraphResult、PluginState、PluginStateKind、PluginErrors
+using ZincXManagerServer.Command; // ZxmsCommands：config <插件ID> 的入口与插件配置模式逐行处理
 using ZincXManagerShared.Command; // CommandHandler：注册与最长前缀分发走真命令表
 using ZincXManagerShared.Logging; // Logger、LogLevel
 
@@ -49,6 +50,7 @@ public static class PluginRegistrySuite
             DisableCascadeAndEnable(r, root, marker);
             DisableForceAndMemory(r, root, marker);
             WarmupCacheAndStorage(r, root);
+            MemoryResidueAndPluginConfig(r, root, marker);
         }
         catch (Exception ex)
         {
@@ -709,6 +711,39 @@ public static class PluginRegistrySuite
     }
     """;
 
+    /// <summary>把自己钉在内存里的插件：Enter 起的常驻线程以实例方法为入口，因此线程持有插件实例。</summary>
+    /// <remarks>
+    /// 「已关闭但未回收」那一行只有真残留才出得来，靠命令硬凑不出来。钉住的手段必须是线程持实例：
+    /// 静态字段不行——类型从没被调用静态成员时静态构造根本不跑，线程压根不会起。
+    /// 线程是后台线程，不挡测试进程退出；代价只是这个插件的装配上下文在整个进程里不回收。
+    /// </remarks>
+    private const string PinnedSource = """
+    using System.Threading;        // Thread、Thread.Sleep
+    using ZincXManager.PluginApi;  // IZxmPlugin、IPluginContext、IPluginService
+
+    public sealed class PinnedPlugin : IZxmPlugin
+    {
+        public IPluginService? Enter(IPluginContext ctx)
+        {
+            var keeper = new Thread(Keep) { IsBackground = true };
+            keeper.Start();
+            return null;
+        }
+
+        public void Exit()
+        {
+        }
+
+        private void Keep()
+        {
+            while (true)
+            {
+                Thread.Sleep(1000);
+            }
+        }
+    }
+    """;
+
     /// <summary>写一个清单加若干文件（相对路径 → 内容）的插件包。</summary>
     /// <param name="pluginRoot">包根目录。</param>
     /// <param name="directoryName">包目录名。</param>
@@ -1147,6 +1182,15 @@ public static class PluginRegistrySuite
             secondRun.Contains("预热结束：cache hit 3，cache miss 0", StringComparison.Ordinal), Tail(secondRun));
         r.Add("预热：二启每包都报 cache hit",
             secondRun.Contains("预热完成：cache hit", StringComparison.Ordinal), Tail(secondRun));
+
+        // 预热命中的同时，编译器自己那一行也要出，耗时必须是毫秒数
+        string cacheHitLine = LineStartingWith(secondRun, "[plugin:warmone] 编译缓存命中，耗时");
+        string hitMsText = cacheHitLine.Length == 0
+            ? string.Empty
+            : cacheHitLine["[plugin:warmone] 编译缓存命中，耗时 ".Length..].Replace(" ms", string.Empty);
+        r.Add("预热：二启带编译器级「编译缓存命中，耗时 N ms」",
+            int.TryParse(hitMsText, out int hitMs) && hitMs >= 0,
+            cacheHitLine.Length == 0 ? Tail(secondRun) : cacheHitLine);
         PluginRegistry.Stop();
 
         // errors：真实编译失败的条目带四件套（码 + 位置 + 源码行 + 脱字符）
@@ -1227,6 +1271,131 @@ public static class PluginRegistrySuite
         PluginConfigStore badConfig = PluginConfigStore.For("../etc");
         r.Add("配置面：id 含路径分隔符时不可用（不许跳出 Config 目录）",
             !badConfig.IsUsable && badConfig.FilePath.Length == 0, badConfig.Reason);
+    }
+
+    /// <summary>T12 的「已关闭但未回收」行与「已回收不列」+ T12b 的 config &lt;插件ID&gt; 两个入口。</summary>
+    /// <param name="r">本套件结果。</param>
+    /// <param name="root">本轮临时根目录。</param>
+    /// <param name="marker">标记文件路径，插件的 Enter/Exit 写进它。</param>
+    /// <remarks>
+    /// 未回收那一条不用构造假状态：插件自己起一个常驻线程把自己钉住，宿主卸载判定必然失败，
+    /// 这条路径就是那一行提示的来由。config &lt;插件ID&gt; 注册在 ZxmsCommands（要 20 多个注入依赖），
+    /// 这里只调它的私有入口与 internal 的逐行处理，文案仍取自产品代码，测试不另抄一份。
+    /// </remarks>
+    private static void MemoryResidueAndPluginConfig(SuiteResult r, string root, string marker)
+    {
+        string pluginRoot = Path.Combine(root, "residue-root");
+        WriteFilePackage(pluginRoot, "pinone", ManifestJson("pinone", requires: null, version: "1.0.0", hotReload: true),
+            new Dictionary<string, string> { ["Plugin.cs"] = PinnedSource });
+        WritePlugin(pluginRoot, "cleanone", "cleanone", requires: null, version: "1.0.0", hotReload: true);
+        WriteFilePackage(pluginRoot, "brokenone", ManifestJson("brokenone", requires: null, version: "1.0.0"),
+            new Dictionary<string, string> { ["Plugin.cs"] = BrokenSource });
+        if (File.Exists(marker)) File.Delete(marker);
+
+        bool started = PluginRegistry.StartAt(pluginRoot);
+        r.Add("mem 未回收：StartAt 返回 true，两个能进的都运行中，编译失败的落 CompileFailed",
+            started && FindState("pinone")?.Kind == PluginStateKind.Running
+            && FindState("cleanone")?.Kind == PluginStateKind.Running
+            && FindState("brokenone")?.Kind == PluginStateKind.CompileFailed,
+            "返回 " + started + " / " + DescribeAll());
+
+        string memRunning = RunCommand("plugins", "mem");
+        string pinRow = MemRow(memRunning, "pinone");
+        r.Add("mem 未回收：运行中的行不带未回收提示",
+            pinRow.Length > 0 && !pinRow.Contains("未回收", StringComparison.Ordinal),
+            pinRow.Length == 0 ? Tail(memRunning) : pinRow);
+        r.Add("mem 未回收：从没进过宿主的编译失败包不列也不计",
+            MemRow(memRunning, "brokenone").Length == 0, Tail(memRunning));
+
+        string disablePin = RunCommand("plugins", "disable", "pinone");
+        r.Add("mem 未回收：被线程钉住的包关闭后状态是 Residue",
+            FindState("pinone")?.Kind == PluginStateKind.Residue, FindState("pinone")?.Describe() ?? "没找到");
+        r.Add("mem 未回收：关闭输出自己承认装配上下文没回收",
+            disablePin.Contains("但装配上下文未回收", StringComparison.Ordinal), Tail(disablePin));
+
+        string disableClean = RunCommand("plugins", "disable", "cleanone");
+        r.Add("mem 未回收：干净关闭的包状态是已关闭",
+            FindState("cleanone")?.Kind == PluginStateKind.Stopped, FindState("cleanone")?.Describe() ?? "没找到");
+
+        string memAfter = RunCommand("plugins", "mem");
+        string leakedRow = MemRow(memAfter, "pinone");
+        r.Add("mem 未回收：未回收那一行带「⚠ 已关闭但未回收」",
+            leakedRow.Contains("已关闭但未回收", StringComparison.Ordinal),
+            leakedRow.Length == 0 ? Tail(memAfter) : leakedRow);
+        r.Add("mem 未回收：已回收干净的包不列",
+            MemRow(memAfter, "cleanone").Length == 0, Tail(memAfter));
+
+        // 合计必须等于唯一显示那一行的体积：既证明「只算显示项」，也证明未回收的照样计入
+        string[] leakedParts = leakedRow.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        string leakedSize = leakedParts.Length >= 3 ? leakedParts[1] + " " + leakedParts[2] : string.Empty;
+        string totalLine = LineStartingWith(memAfter, "合计 ");
+        r.Add("mem 未回收：合计等于唯一显示行的体积（未回收的计入、已回收的不计）",
+            leakedSize.Length > 0 && string.Equals(totalLine, "合计 " + leakedSize, StringComparison.Ordinal),
+            "行「" + leakedRow + "」/ 合计「" + totalLine + "」");
+        r.Note("[实测] mem 未回收 " + leakedRow + " / " + totalLine);
+        r.Note("[实测] 干净关闭 " + Tail(disableClean));
+
+        // T12b：config <未知 id> 只提示一行，不动任何状态
+        string unknownId = "zzz-没有这个插件";
+        string unknownOutput = CaptureConsole(() => CallEnterPluginConfig(unknownId));
+        r.Add("config：未知 id 提示逐字",
+            unknownOutput.Contains("没有这个插件:" + unknownId + "(输入 plugins 看插件清单)", StringComparison.Ordinal),
+            Tail(unknownOutput));
+        r.Add("config：未知 id 不把配置模式打开", !ZxmsCommands.PluginConfigActive,
+            "Active=" + ZxmsCommands.PluginConfigActive);
+
+        // T12b：config <已有 id> 进交互模式，只能改文件里已有的键
+        string configId = "cleanone";
+        string configPath = PluginPaths.ConfigFile(configId);
+        Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
+        File.WriteAllText(configPath, """{ "端口": 9000 }""", new UTF8Encoding(false));
+        PluginConfigStore store = PluginConfigStore.For(configId);
+        r.Add("config：插件先写进文件的键读得到",
+            string.Equals(store.Get("端口"), "9000", StringComparison.Ordinal), store.Get("端口") ?? "null");
+
+        string enterOutput = CaptureConsole(() => CallEnterPluginConfig(configId));
+        r.Add("config：进交互模式先打该插件的配置表，首行逐字",
+            enterOutput.Contains("插件配置项(" + configId + ";只能改已有的键,不能增删):", StringComparison.Ordinal),
+            Tail(enterOutput));
+        r.Add("config：进交互模式带退出提示",
+            enterOutput.Contains("已进入插件配置模式:" + configId + ",输入 <键名> <键值> 修改,输入 exitc 退出", StringComparison.Ordinal),
+            Tail(enterOutput));
+        r.Add("config：交互模式真的开着", ZxmsCommands.PluginConfigActive,
+            "Active=" + ZxmsCommands.PluginConfigActive);
+
+        string setOutput = CaptureConsole(() => ZxmsCommands.HandlePluginConfigLine("端口 9090"));
+        r.Add("config：改已有的键，值落到该插件的配置面",
+            string.Equals(store.Get("端口"), "9090", StringComparison.Ordinal), store.Get("端口") ?? "null");
+        r.Add("config：改键的日志逐字带新值",
+            setOutput.Contains("端口 已设置为 9090", StringComparison.Ordinal), Tail(setOutput));
+
+        string newKeyOutput = CaptureConsole(() => ZxmsCommands.HandlePluginConfigLine("新键 1"));
+        r.Add("config：不许新增键，提示逐字且真的没写进去",
+            newKeyOutput.Contains("没有这个配置项:新键", StringComparison.Ordinal) && store.Get("新键") is null,
+            Tail(newKeyOutput));
+
+        string exitOutput = CaptureConsole(() => ZxmsCommands.HandlePluginConfigLine("exitc"));
+        r.Add("config：exitc 退出交互模式",
+            !ZxmsCommands.PluginConfigActive && exitOutput.Contains("已退出插件配置模式", StringComparison.Ordinal),
+            Tail(exitOutput));
+
+        try
+        {
+            if (File.Exists(configPath)) File.Delete(configPath);
+        }
+        catch (IOException)
+        {
+            // 删不掉只影响测试目录整洁，不影响结论
+        }
+    }
+
+    /// <summary>调 ZxmsCommands 的私有入口 <c>config &lt;插件ID&gt;</c>；它挂在 20 多个注入依赖的命令表上，测试只借这一句。</summary>
+    /// <param name="id">插件 id。</param>
+    private static void CallEnterPluginConfig(string id)
+    {
+        MethodInfo method = typeof(ZxmsCommands).GetMethod("EnterPluginConfig", BindingFlags.Static | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("ZxmsCommands 里找不到私有方法 EnterPluginConfig");
+        method.Invoke(null, new object[] { id });
     }
 
     /// <summary>取插件列表里某个插件那一行（行首是 <c>[plugin] &lt;id&gt;</c>）；没有返回空串。</summary>
