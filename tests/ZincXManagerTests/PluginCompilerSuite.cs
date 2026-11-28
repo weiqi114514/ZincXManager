@@ -4,7 +4,8 @@ using System.IO; // Directory、File、Path、TextWriter、StringWriter
 using System.IO.Compression; // ZipArchive、ZipArchiveMode（只有测试造包，生产侧不许直接读 zip）
 using System.Reflection; // Assembly
 using System.Runtime.CompilerServices; // MethodImplAttribute、MethodImplOptions
-using System.Text; // UTF8Encoding、StringBuilder
+using System.Runtime.Loader; // AssemblyLoadContext：宿主版本探针要把副本载进独立可回收上下文
+using System.Text; // UTF8Encoding、StringBuilder、Encoding
 using System.Threading; // CancellationToken
 using System.Threading.Tasks; // Task
 using ZincXManager.PluginApi; // IZxmPlugin
@@ -48,6 +49,10 @@ public static class PluginCompilerSuite
         Guard(r, "生成器错误折成 E130", () => RunGeneratorErrorCase(r, root));
         Guard(r, "程序形态判为入口不可用", () => RunProgramShapeCase(r, root));
         Guard(r, "入口发现", () => RunEntryCases(r, root));
+        Guard(r, "缓存键含宿主版本", () => RunHostVersionCacheKeyCase(r, root));
+        Guard(r, ".cache 不可写只警告", () => RunCacheUnwritableCase(r, root));
+        Guard(r, "失败记录环形缓冲", () => RunDiagnosticsRingCase(r));
+        Guard(r, "失败记录四件套排版", () => RunDiagnosticsLayoutCase(r));
 
         return Task.CompletedTask;
     }
@@ -952,5 +957,424 @@ public static class PluginCompilerSuite
         public IPluginService? FindService(string pluginId) => null;
 
         public PluginState? FindState(string pluginId) => null;
+    }
+
+    // ------------------------------------------------------------------
+    // T9 缓存键含宿主版本：行为级证明。产品侧 HostVersion 是 Lazy 只读，没有注入缝，
+    // 所以把宿主程序集复制一份、把元数据里那段 InformationalVersion 同长度改写，
+    // 再在独立可回收上下文里跑同一条公开路径，看 .cache 里落下的文件名变不变。
+    // ------------------------------------------------------------------
+
+    /// <summary>缓存键必须含宿主版本：同源码、换宿主版本，缓存文件名就得换。</summary>
+    /// <param name="r">本套件结果。</param>
+    /// <param name="root">本轮临时根目录。</param>
+    private static void RunHostVersionCacheKeyCase(SuiteResult r, string root)
+    {
+        const string id = "hostkey";
+        string zip = CreateManifestZip(root, id, ManifestText(id, "Src.cs"), "Src.cs", CacheSource);
+        string manifestJson = ManifestText(id, "Src.cs");
+
+        // 同一份输入先在默认上下文里跑两遍：确定性对照，排除随机因素
+        ProbeResult baseFirst = ProbeHostVersion(typeof(PluginCompiler).Assembly, "default-root-1", zip, manifestJson);
+        ProbeResult baseSecond = ProbeHostVersion(typeof(PluginCompiler).Assembly, "default-root-2", zip, manifestJson);
+        r.Add("宿主版本探针：默认上下文两次的宿主版本相同",
+            baseFirst.Host.Length > 0 && string.Equals(baseFirst.Host, baseSecond.Host, StringComparison.Ordinal),
+            baseFirst.Host + " / " + baseSecond.Host);
+        r.Add("宿主版本探针：默认上下文两次的源码哈希相同",
+            baseFirst.Hash.Length > 0 && string.Equals(baseFirst.Hash, baseSecond.Hash, StringComparison.Ordinal),
+            DescribeProbe(baseFirst, baseSecond));
+        if (baseFirst.Hash.Length == 0 || baseSecond.Hash.Length == 0) return;
+
+        string patchedRoot = Path.Combine(root, "host-copy");
+        string patchedDll = CopyWithPatchedVersion(patchedRoot, out int replaced);
+        r.Add("宿主版本探针：宿主程序集副本里版本串只命中一处（同长度改写才安全）",
+            replaced == 1, "命中 " + replaced + " 处");
+
+        string patchedHost;
+        ProbeResult patched;
+        // AssemblyLoadContext 不实现 IDisposable，只有 Unload()；用 try/finally 保证探针上下文一定卸掉
+        var context = new AssemblyLoadContext("zxm-host-version-probe", isCollectible: true);
+        try
+        {
+            Assembly patchedAssembly = context.LoadFromAssemblyPath(patchedDll);
+            patchedHost = ReadHostVersionOf(patchedAssembly);
+            patched = ProbeHostVersion(patchedAssembly, "patched-root", zip, manifestJson);
+        }
+        finally
+        {
+            context.Unload();
+        }
+
+        r.Add("宿主版本探针：改写后读到的宿主版本确实变了",
+            patchedHost.Length > 0 && !string.Equals(patchedHost, baseFirst.Host, StringComparison.Ordinal),
+            $"原 {baseFirst.Host} → 改 {patchedHost}");
+        r.Add("缓存键：同一份源码在宿主版本不同时源码哈希不同",
+            patched.Hash.Length > 0 && !string.Equals(patched.Hash, baseFirst.Hash, StringComparison.Ordinal),
+            $"{baseFirst.Hash[..8]} vs {patched.Hash[..8]}");
+        r.Add("缓存键：两次都编译成功（差异只来自哈希，不是一侧编译失败）",
+            baseFirst.Success && patched.Success, DescribeProbe(baseFirst, patched));
+
+        string baseFile = Path.GetFileName(baseFirst.CacheFiles.Count > 0 ? baseFirst.CacheFiles[0] : string.Empty);
+        string patchedFile = patched.CacheFiles.Count > 0 ? Path.GetFileName(patched.CacheFiles[0]) : string.Empty;
+        r.Add("缓存文件名：两侧都按 <id>-<8位>.dll 落盘",
+            baseFile.Length > 0 && patchedFile.Length > 0, $"默认「{baseFile}」/ 改写「{patchedFile}」");
+        r.Add("缓存文件名：宿主版本不同 → 实际落盘的缓存文件名不同",
+            baseFile.Length > 0 && patchedFile.Length > 0
+            && !string.Equals(baseFile, patchedFile, StringComparison.Ordinal),
+            $"默认「{baseFile}」/ 改写「{patchedFile}」");
+        r.Add("缓存文件名：文件名里的 8 位就是各自源码哈希的前 8 位",
+            baseFile.StartsWith(id + "-", StringComparison.Ordinal) && baseFile.Contains(baseFirst.Hash[..8], StringComparison.Ordinal)
+            && patchedFile.StartsWith(id + "-", StringComparison.Ordinal) && patchedFile.Contains(patched.Hash[..8], StringComparison.Ordinal),
+            $"默认「{baseFile}」← {baseFirst.Hash[..8]} / 改写「{patchedFile}」← {patched.Hash[..8]}");
+        r.Note("[实测] 宿主版本 " + baseFirst.Host + " → " + patchedHost + "；缓存 " + baseFile + " → " + patchedFile);
+    }
+
+    /// <summary>把宿主程序集复制到临时目录，并把其中的 InformationalVersion 同长度改写。</summary>
+    /// <param name="destination">副本目录。</param>
+    /// <param name="replaced">实际替换的处数，应当恰好 1。</param>
+    /// <returns>改写后的程序集路径。</returns>
+    /// <remarks>只改字符串堆里那一段字节，长度不变，元数据偏移全不动；副本只在本用例的临时目录里。</remarks>
+    private static string CopyWithPatchedVersion(string destination, out int replaced)
+    {
+        Directory.CreateDirectory(destination);
+        string sourcePath = Path.Combine(AppContext.BaseDirectory, "ZincXManagerServer.dll");
+        string targetPath = Path.Combine(destination, "ZincXManagerServer.dll");
+        File.Copy(sourcePath, targetPath, overwrite: true);
+
+        string version = ReadHostVersionOf(typeof(PluginCompiler).Assembly);
+        byte[] bytes = File.ReadAllBytes(targetPath);
+        byte[] needle = Encoding.ASCII.GetBytes(version);
+        string patchedText = PatchSignature(version);
+        byte[] replacement = Encoding.ASCII.GetBytes(patchedText);
+
+        replaced = 0;
+        for (int at = 0; at <= bytes.Length - needle.Length; at++)
+        {
+            bool hit = true;
+            for (int i = 0; i < needle.Length; i++)
+            {
+                if (bytes[at + i] != needle[i])
+                {
+                    hit = false;
+                    break;
+                }
+            }
+
+            if (!hit) continue;
+            Array.Copy(replacement, 0, bytes, at, replacement.Length);
+            replaced++;
+        }
+
+        File.WriteAllBytes(targetPath, bytes);
+        return targetPath;
+    }
+
+    /// <summary>同长度、必定不同的版本串：首字母换一个，其余照抄。</summary>
+    /// <param name="version">原版本串。</param>
+    /// <returns>改写后的版本串。</returns>
+    private static string PatchSignature(string version)
+    {
+        char head = version[0];
+        char swapped = head == 'z' ? 'y' : 'z';
+        return swapped + version[1..];
+    }
+
+    /// <summary>读某个程序集副本里的宿主版本（剥掉 SourceLink 的 +提交哈希）。</summary>
+    /// <param name="assembly">程序集。</param>
+    /// <returns>版本串；读不到返回空串。</returns>
+    private static string ReadHostVersionOf(Assembly assembly)
+    {
+        string? raw = assembly.GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        int plus = raw.IndexOf('+');
+        return plus > 0 ? raw[..plus] : raw;
+    }
+
+    /// <summary>一次探针结果：宿主版本、源码哈希、是否成功、.cache 里落了什么。</summary>
+    /// <param name="Host">宿主版本。</param>
+    /// <param name="Hash">源码哈希全文。</param>
+    /// <param name="Success">编译是否成功。</param>
+    /// <param name="Detail">失败说明或成功字节数。</param>
+    /// <param name="CacheFiles">插件根下 .cache 里的全部文件。</param>
+    private sealed record ProbeResult(string Host, string Hash, bool Success, string Detail, IReadOnlyList<string> CacheFiles);
+
+    /// <summary>在指定程序集里走一遍真实的「打开包 → 解析清单 → 编译」，读回宿主版本与缓存落盘。</summary>
+    /// <param name="assembly">承载 PluginCompiler 的程序集（默认上下文或改写过的副本）。</param>
+    /// <param name="pluginsRootName">插件根目录名，两个探针各用一个，免得互相命中缓存。</param>
+    /// <param name="zip">插件包路径。</param>
+    /// <param name="manifestJson">包内清单原文。</param>
+    /// <returns>探针结果。</returns>
+    /// <remarks>全程走产品自己的 public/internal 路径，只用反射点名内部类型，不复制任何产品逻辑。</remarks>
+    private static ProbeResult ProbeHostVersion(Assembly assembly, string pluginsRootName, string zip, string manifestJson)
+    {
+        string pluginsRoot = Path.Combine(Path.GetDirectoryName(zip)!, pluginsRootName);
+        Directory.CreateDirectory(pluginsRoot);
+
+        Type compilerType = assembly.GetType("ZincXManagerServer.Plugins.PluginCompiler", throwOnError: true)!;
+        Type sourceType = assembly.GetType("ZincXManagerServer.Plugins.PluginSource", throwOnError: true)!;
+        Type manifestType = assembly.GetType("ZincXManagerServer.Plugins.PluginManifest", throwOnError: true)!;
+
+        string host = ReadHostVersionOf(assembly);
+
+        object?[] openArgs = { zip, null, null };
+        object? source = sourceType.GetMethod("OpenZip", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, openArgs);
+        object?[] parseArgs = { manifestJson, null, null };
+        object? manifest = manifestType.GetMethod("TryParse", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, parseArgs);
+        if (source is null || manifest is null)
+        {
+            return new ProbeResult(host, string.Empty, false, $"包或清单打不开：{openArgs[1]} {parseArgs[1]}", Array.Empty<string>());
+        }
+
+        object compiler = Activator.CreateInstance(compilerType,
+            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public, null, new object[] { pluginsRoot }, null)!;
+        MethodInfo compile = compilerType.GetMethod("Compile", BindingFlags.Instance | BindingFlags.NonPublic, null,
+            new[] { manifestType, sourceType, typeof(string), typeof(IReadOnlyList<string>), typeof(CancellationToken) }, null)!;
+        object result = compile.Invoke(compiler, new[] { manifest, source, "plugin.json", Array.Empty<string>(), CancellationToken.None })!;
+
+        Type resultType = result.GetType();
+        bool success = (bool)resultType.GetProperty("Success", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!.GetValue(result)!;
+        string hash = (string)resultType.GetProperty("SourceHash", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!.GetValue(result)!;
+        object? bytes = resultType.GetProperty("AssemblyBytes", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!.GetValue(result);
+        string errorCode = resultType.GetProperty("ErrorCode", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!.GetValue(result) as string ?? string.Empty;
+        string detail = success ? $"{(bytes is byte[] image ? image.Length : 0)} 字节" : errorCode;
+
+        string cacheDirectory = Path.Combine(pluginsRoot, ".cache");
+        IReadOnlyList<string> files = Directory.Exists(cacheDirectory) ? Directory.GetFiles(cacheDirectory) : Array.Empty<string>();
+        return new ProbeResult(host, hash, success, detail, files);
+    }
+
+    /// <summary>把两条探针结果压成一行证据。</summary>
+    /// <param name="left">第一条。</param>
+    /// <param name="right">第二条。</param>
+    /// <returns>一行文本。</returns>
+    private static string DescribeProbe(ProbeResult left, ProbeResult right) =>
+        $"{left.Host}/{left.Detail}/{(left.Hash.Length == 0 ? "无哈希" : left.Hash[..8])} vs " +
+        $"{right.Host}/{right.Detail}/{(right.Hash.Length == 0 ? "无哈希" : right.Hash[..8])}";
+
+    /// <summary>造一个 plugin.json 就是完整清单的包：探针那边要真去解析清单原文。</summary>
+    /// <param name="root">包所在目录。</param>
+    /// <param name="id">插件 id。</param>
+    /// <param name="manifestJson">完整清单文本。</param>
+    /// <param name="fileName">包内源码文件名。</param>
+    /// <param name="text">源码。</param>
+    /// <returns>zip 路径。</returns>
+    private static string CreateManifestZip(string root, string id, string manifestJson, string fileName, string text)
+    {
+        string zipPath = Path.Combine(root, id + ".zip");
+        using var stream = File.Create(zipPath);
+        using var archive = new ZipArchive(stream, ZipArchiveMode.Create);
+        WriteEntry(archive, "plugin.json", manifestJson);
+        WriteEntry(archive, fileName, text);
+        return zipPath;
+    }
+
+    /// <summary>拼一份九字段清单文本（与 <see cref="Manifest"/> 同口径，但返回原文而不是解析结果）。</summary>
+    /// <param name="id">插件 id。</param>
+    /// <param name="files">清单声明的源码文件。</param>
+    /// <returns>清单 JSON 文本。</returns>
+    private static string ManifestText(string id, params string[] files)
+    {
+        var builder = new StringBuilder();
+        builder.Append("{\"name\":\"").Append(id).Append("\",\"id\":\"").Append(id)
+            .Append("\",\"version\":\"1.0.0\",\"description\":\"编译测试\",\"zxm\":\">=0.5.0\",\"loader\":[1],")
+            .Append("\"requires\":[],\"files\":[");
+        for (int i = 0; i < files.Length; i++)
+        {
+            if (i > 0) builder.Append(',');
+            builder.Append("{\"path\":\"").Append(files[i]).Append("\"}");
+        }
+
+        builder.Append("]}");
+        return builder.ToString();
+    }
+
+    /// <summary>.cache 不可写（同名文件占位）：只警告、不命中缓存、照样编译和进入。</summary>
+    /// <param name="r">本套件结果。</param>
+    /// <param name="root">本轮临时根目录。</param>
+    /// <remarks>
+    /// 产品侧 WriteCache 的注释就写着「.cache 只读、或被同名文件占位都走这条」，
+    /// 占位文件是最稳的构造：Windows 上改 ACL 要提权，改只读属性对新建文件不生效。
+    /// </remarks>
+    private static void RunCacheUnwritableCase(SuiteResult r, string root)
+    {
+        const string id = "uncache";
+        string pluginsRoot = Path.Combine(root, "uncache-root");
+        Directory.CreateDirectory(pluginsRoot);
+        string zip = CreateZip(pluginsRoot, id, "Hello.cs", HelloSource);
+        PluginSource? source = PluginSource.OpenZip(zip, out string code, out string detail);
+        if (source is null)
+        {
+            r.Add("不可写缓存用例的包可打开", false, $"{code} {detail}");
+            return;
+        }
+
+        // 用同名文件占住 .cache：Directory.CreateDirectory 会抛 IOException，被产品 catch 成一条 Warn
+        string cachePath = Path.Combine(pluginsRoot, ".cache");
+        File.WriteAllText(cachePath, "占位：让缓存目录建不出来", new UTF8Encoding(false));
+
+        PluginManifest manifest = BuildManifest(id, "Hello.cs");
+        var compiler = new PluginCompiler(pluginsRoot);
+        string firstRun = CaptureConsole(() => _ = compiler.Compile(manifest, source, "plugin.json", Array.Empty<string>(), CancellationToken.None));
+        PluginCompileResult first = compiler.Compile(manifest, source, "plugin.json", Array.Empty<string>(), CancellationToken.None);
+
+        r.Add("缓存不可写：编译照样成功", first.Success, first.Success ? $"{first.AssemblyBytes!.Length} 字节" : $"{first.ErrorCode} {first.Detail}");
+        r.Add("缓存不可写：只警告一条「编译缓存写入失败（不影响加载，本次按未命中处理）」",
+            firstRun.Contains("编译缓存写入失败（不影响加载，本次按未命中处理）", StringComparison.Ordinal), Tail(firstRun));
+        r.Add("缓存不可写：警告里点名 .cache 下的目标文件",
+            firstRun.Contains(Path.Combine(pluginsRoot, ".cache"), StringComparison.Ordinal), Tail(firstRun));
+        r.Add("缓存不可写：CacheHit 为 false（没读到缓存）", !first.CacheHit, $"CacheHit={first.CacheHit}");
+        r.Add("缓存不可写：占位文件还在，产品没有把它删掉",
+            File.Exists(cachePath) && new FileInfo(cachePath).Length > 0, cachePath);
+        if (!first.Success) return;
+
+        // 插件照常进入：装载、发现入口、Enter 打出它自己那句日志
+        (PluginHost host, string output) = StartHelloOnce(first.AssemblyBytes!, manifest);
+        r.Add("缓存不可写：插件照常进入并执行 Enter", output.Contains("[plugin:uncache] hello world", StringComparison.Ordinal), Tail(output));
+        ExitHostQuiet(host);
+
+        // 第二次也不命中：占位还在，缓存写不进去
+        PluginCompileResult second = compiler.Compile(manifest, source, "plugin.json", Array.Empty<string>(), CancellationToken.None);
+        r.Add("缓存不可写：第二次仍然不是缓存命中", second.Success && !second.CacheHit, $"CacheHit={second.CacheHit}");
+
+        // 撤掉占位后恢复：缓存能写、能命中，证明上面那条 Warn 只跟目录建不出来有关
+        File.Delete(cachePath);
+        PluginCompileResult third = compiler.Compile(manifest, source, "plugin.json", Array.Empty<string>(), CancellationToken.None);
+        PluginCompileResult fourth = compiler.Compile(manifest, source, "plugin.json", Array.Empty<string>(), CancellationToken.None);
+        string expected = Path.Combine(pluginsRoot, ".cache", id + "-" + third.SourceHash[..8] + ".dll");
+        r.Add("缓存不可写：撤掉占位后缓存又能落盘", File.Exists(expected), expected);
+        r.Add("缓存不可写：撤掉占位后第三次之后的编译真的命中缓存", fourth.CacheHit, $"CacheHit={fourth.CacheHit}");
+    }
+
+    /// <summary>环形缓冲：写 21 条只留 20 条，留的是最新的那 20 条，累计数照实记。</summary>
+    /// <param name="r">本套件结果。</param>
+    private static void RunDiagnosticsRingCase(SuiteResult r)
+    {
+        long before = PluginDiagnostics.TotalRecorded;
+        for (int i = 1; i <= 21; i++)
+        {
+            PluginDiagnostics.Record("ringprobe", PluginErrors.CompileError, "第 " + i + " 条");
+        }
+
+        IReadOnlyList<PluginDiagnostic> snapshot = PluginDiagnostics.Snapshot();
+        r.Add("环形缓冲：容量常量是 20", PluginDiagnostics.Capacity == 20, PluginDiagnostics.Capacity.ToString());
+        r.Add("环形缓冲：写 21 条后快照只剩 20 条", snapshot.Count == 20, "实际 " + snapshot.Count);
+        r.Add("环形缓冲：丢的是最旧那条（队首是第 2 条）",
+            snapshot.Count == 20 && string.Equals(snapshot[0].Message, "第 2 条", StringComparison.Ordinal),
+            snapshot.Count == 0 ? "快照为空" : snapshot[0].Message);
+        r.Add("环形缓冲：队尾是最后写进去的那条（第 21 条）",
+            snapshot.Count == 20 && string.Equals(snapshot[19].Message, "第 21 条", StringComparison.Ordinal),
+            snapshot.Count == 0 ? "快照为空" : snapshot[19].Message);
+        r.Add("环形缓冲：中间顺序按写入顺序保留",
+            snapshot.Count == 20 && string.Equals(snapshot[1].Message, "第 3 条", StringComparison.Ordinal)
+            && string.Equals(snapshot[18].Message, "第 20 条", StringComparison.Ordinal),
+            snapshot.Count < 3 ? "快照太短" : snapshot[1].Message + " … " + snapshot[18].Message);
+        r.Add("环形缓冲：累计数照实加 21（不因淘汰而回退）",
+            PluginDiagnostics.TotalRecorded == before + 21, $"前 {before} / 后 {PluginDiagnostics.TotalRecorded}");
+
+        // 再写 5 条：累计继续涨，快照还是 20，队首换成第 7 条
+        for (int i = 22; i <= 26; i++)
+        {
+            PluginDiagnostics.Record("ringprobe", PluginErrors.CompileError, "第 " + i + " 条");
+        }
+
+        IReadOnlyList<PluginDiagnostic> again = PluginDiagnostics.Snapshot();
+        r.Add("环形缓冲：继续写 5 条后仍是 20 条且队首是第 7 条",
+            again.Count == 20 && string.Equals(again[0].Message, "第 7 条", StringComparison.Ordinal),
+            again.Count == 0 ? "快照为空" : again[0].Message);
+        r.Add("环形缓冲：累计数再涨 5", PluginDiagnostics.TotalRecorded == before + 26,
+            $"前 {before} / 后 {PluginDiagnostics.TotalRecorded}");
+    }
+
+    /// <summary>三种 Record 重载与四件套排版：有位置、无位置、批量三路各走一遍。</summary>
+    /// <param name="r">本套件结果。</param>
+    private static void RunDiagnosticsLayoutCase(SuiteResult r)
+    {
+        // 1. 只有码与说明（拿不到源码位置的那一类，例如卸载残留）
+        var lines = new List<string>();
+        new PluginDiagnostic { PluginId = "noloc", Code = PluginErrors.UnloadResidue, Message = "退出后内存未释放" }.AppendLines(lines);
+        r.Add("排版：无位置条目的首行是「[id] 码 中文名」",
+            lines.Count > 0 && string.Equals(lines[0], "[noloc] E164 卸载残留", StringComparison.Ordinal),
+            string.Join(" / ", lines));
+        r.Add("排版：无位置条目不补空行也不补脱字符（首行 + 说明行，共两行）",
+            lines.Count == 2 && string.Equals(lines[1], "  退出后内存未释放", StringComparison.Ordinal)
+            && !lines[0].Contains("^", StringComparison.Ordinal),
+            string.Join(" / ", lines));
+
+        // 2. 完整四件套（编译期诊断）：位置、源码行、脱字符、说明
+        lines.Clear();
+        new PluginDiagnostic
+        {
+            PluginId = "full",
+            Code = PluginErrors.CompileError,
+            Location = "full.zip!Plugin.cs(14,13)",
+            SourceLine = "            ctx.Log(message, \"多了一个参数\");",
+            Column = 12,
+            Message = "CS1501 「Log」方法没有采用 2 个参数的重载",
+        }.AppendLines(lines);
+        r.Add("排版：四件套共 5 行", lines.Count == 5, string.Join(" / ", lines));
+        r.Add("排版：首行是码与中文名", lines.Count > 0 && string.Equals(lines[0], "[full] E130 编译失败", StringComparison.Ordinal),
+            lines.Count == 0 ? "空" : lines[0]);
+        r.Add("排版：位置行缩进两格", lines.Count > 1 && string.Equals(lines[1], "  full.zip!Plugin.cs(14,13)", StringComparison.Ordinal),
+            lines.Count < 2 ? "空" : lines[1]);
+        r.Add("排版：源码行缩进四格", lines.Count > 2 && string.Equals(lines[2], "    " + "            ctx.Log(message, \"多了一个参数\");", StringComparison.Ordinal),
+            lines.Count < 3 ? "空" : lines[2]);
+        r.Add("排版：脱字符对齐到 4+列号", lines.Count > 3 && string.Equals(lines[3], "    " + new string(' ', 12) + "^", StringComparison.Ordinal),
+            lines.Count < 4 ? "空" : "「" + lines[3] + "」");
+        r.Add("排版：说明行缩进两格", lines.Count > 4 && lines[4].StartsWith("  CS1501", StringComparison.Ordinal),
+            lines.Count < 5 ? "空" : lines[4]);
+
+        // 3. 批量重载：三条一起进，顺序与入参一致，跨行说明按行拆开、CRLF 与空行都收拾掉
+        var batch = new List<PluginDiagnostic>
+        {
+            new() { PluginId = "batch_a", Code = PluginErrors.EntryMissing, Message = "找不到入口类" },
+            new() { PluginId = "batch_b", Code = PluginErrors.CompileError, Message = "第一行\r\n\r\n第二行" },
+            new() { PluginId = "batch_c", Code = PluginErrors.UnloadResidue },
+        };
+        long before = PluginDiagnostics.TotalRecorded;
+        PluginDiagnostics.Record(batch);
+        IReadOnlyList<PluginDiagnostic> snapshot = PluginDiagnostics.Snapshot();
+        r.Add("排版：批量重载一次加三条",
+            PluginDiagnostics.TotalRecorded == before + 3, $"前 {before} / 后 {PluginDiagnostics.TotalRecorded}");
+        int tail = snapshot.Count - 3;
+        r.Add("排版：批量条目按入参顺序落在队列尾部",
+            tail >= 0 && string.Equals(snapshot[tail].PluginId, "batch_a", StringComparison.Ordinal)
+            && string.Equals(snapshot[tail + 2].PluginId, "batch_c", StringComparison.Ordinal), DescribeTail(snapshot));
+
+        lines.Clear();
+        snapshot[tail + 1].AppendLines(lines);
+        r.Add("排版：跨行说明按行拆成多条缩进两格的说明行（空行被丢掉）",
+            lines.Count == 3 && lines[1].StartsWith("  第一行", StringComparison.Ordinal) && lines[2].StartsWith("  第二行", StringComparison.Ordinal),
+            string.Join(" / ", lines));
+        r.Add("排版：空行与 CRLF 都被收拾掉（不留 \\r）",
+            Array.TrueForAll(lines.ToArray(), line => !line.Contains('\r')), string.Join(" / ", lines));
+
+        // 4. 三种重载都真的进了缓冲区：单条条目、单条串参、批量各取一条证据
+        PluginDiagnostics.Record(new PluginDiagnostic { PluginId = "entryprobe", Code = PluginErrors.EntryMissing, Message = "单条条目重载" });
+        IReadOnlyList<PluginDiagnostic> afterEntry = PluginDiagnostics.Snapshot();
+        r.Add("重载：单条条目重载落进来的条目在队尾",
+            afterEntry.Count > 0 && string.Equals(afterEntry[^1].PluginId, "entryprobe", StringComparison.Ordinal),
+            afterEntry.Count == 0 ? "快照为空" : afterEntry[^1].PluginId);
+
+        long beforeString = PluginDiagnostics.TotalRecorded;
+        PluginDiagnostics.Record("stringprobe", PluginErrors.EntryMissing, "串参重载");
+        IReadOnlyList<PluginDiagnostic> afterString = PluginDiagnostics.Snapshot();
+        r.Add("重载：串参重载真的记了一条（累计数 +1 且队尾是它）",
+            PluginDiagnostics.TotalRecorded == beforeString + 1
+            && afterString.Count > 0 && string.Equals(afterString[^1].PluginId, "stringprobe", StringComparison.Ordinal),
+            $"前 {beforeString} / 后 {PluginDiagnostics.TotalRecorded} / 队尾 {afterString[^1].PluginId}");
+    }
+
+    /// <summary>把快照尾部的三条压成一行证据。</summary>
+    /// <param name="snapshot">快照。</param>
+    /// <returns>一行文本。</returns>
+    private static string DescribeTail(IReadOnlyList<PluginDiagnostic> snapshot)
+    {
+        var parts = new List<string>();
+        for (int i = Math.Max(0, snapshot.Count - 3); i < snapshot.Count; i++)
+        {
+            parts.Add(snapshot[i].PluginId + "/" + snapshot[i].Code);
+        }
+
+        return string.Join(" / ", parts);
     }
 }
