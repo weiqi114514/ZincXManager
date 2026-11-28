@@ -1474,8 +1474,8 @@ internal static class PluginRegistry
             _sources.TryGetValue(manifest.Id, out source); // 门禁已过的 id 一定登记过；失败时为 null，按无 lib 处理
         }
 
-        // 包根用包路径（目录形态即目录绝对路径），不是插件 id；zip 形态没有真实目录，BuildLibMap 会回空表
-        IReadOnlyDictionary<string, string> libMap = PluginLoadContext.BuildLibMap(source, manifest.PackagePath);
+        // 字节取自包来源本身：zip 与目录一条路，不需要解包目录
+        IReadOnlyDictionary<string, byte[]> libMap = PluginLoadContext.BuildLibMap(source);
         var loadContext = new PluginLoadContext(manifest.Id, libMap);
         try
         {

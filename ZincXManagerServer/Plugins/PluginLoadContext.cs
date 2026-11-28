@@ -20,10 +20,11 @@ internal sealed class PluginLoadContext : IDisposable
     private readonly string _pluginId; // 插件 id，只用于日志
 
     /// <summary>
-    /// 包内 lib/ 下的 dll：键为不带扩展名的程序集名（OrdinalIgnoreCase），值为绝对路径。
-    /// 空表表示该包没有 lib 库（zip 形态或包内无 lib），Load 一律交回默认上下文。
+    /// 包内 lib/ 下的 dll：键为不带扩展名的程序集名（OrdinalIgnoreCase），值为程序集字节。
+    /// 空表表示该包没有 lib 库，Load 一律交回默认上下文。
+    /// <para>用字节而不是路径：zip 形态没有解包目录，两种形态走同一条加载路径。</para>
     /// </summary>
-    private readonly IReadOnlyDictionary<string, string> _libAssemblies;
+    private readonly IReadOnlyDictionary<string, byte[]> _libAssemblies;
 
     // 只弱引用 ALC：卸载后 IsAlive 才反映真实回收情况，而不是被自己的字段钉住
     private readonly WeakReference _contextRef;
@@ -33,11 +34,11 @@ internal sealed class PluginLoadContext : IDisposable
 
     /// <summary>为一个插件建立装配上下文。</summary>
     /// <param name="pluginId">插件 id，只用于日志与上下文命名。</param>
-    /// <param name="libAssemblies">lib 程序集名→绝对路径映射；键 = 不带扩展名的程序集名，可为 null 或空表。</param>
-    internal PluginLoadContext(string pluginId, IReadOnlyDictionary<string, string>? libAssemblies = null)
+    /// <param name="libAssemblies">lib 程序集名→字节映射；键 = 不带扩展名的程序集名，可为 null 或空表。</param>
+    internal PluginLoadContext(string pluginId, IReadOnlyDictionary<string, byte[]>? libAssemblies = null)
     {
         _pluginId = pluginId ?? throw new ArgumentNullException(nameof(pluginId));
-        _libAssemblies = libAssemblies ?? new Dictionary<string, string>();
+        _libAssemblies = libAssemblies ?? new Dictionary<string, byte[]>();
         var core = new PluginLoadContextCore(_pluginId, _libAssemblies);
         _core = core;
         // trackResurrection：上下文被终结器链短暂复活时仍算存活，避免误判成功
@@ -138,40 +139,26 @@ internal sealed class PluginLoadContext : IDisposable
     }
 
     /// <summary>
-    /// 由包内 lib/ 登记的相对路径构造「程序集名 → 绝对路径」映射，供运行期 Load 按需命中。
-    /// <para>键 = 不带扩展名的程序集名（大小写不敏感，与 Load 的 TryGetValue 一致）；值 = 包根下的绝对路径。</para>
-    /// <para>只有目录形态的包才有真实目录可比对；zip 形态拿不到解包目录，回空表并留一条 Warn，不许把 zip 里的 dll 落成半个路径。</para>
-    /// <para>lib dll 不参与编译引用集，本映射只在运行期被 <see cref="PluginLoadContextCore.Load"/> 命中。</para>
+    /// 由包内 lib/ 登记的 dll 构造「程序集名 → 字节」映射，供运行期 Load 按需命中。
+    /// <para>键 = 不带扩展名的程序集名（大小写不敏感，与 Load 的 TryGetValue 一致）；值 = dll 字节。</para>
+    /// <para>zip 与目录两种形态同一条路径：字节在打开包时已读进内存，不需要解包目录。</para>
+    /// <para>lib dll 只在运行期被 <see cref="PluginLoadContextCore.Load"/> 命中。</para>
     /// </summary>
     /// <param name="source">已打开的包来源；null 表示该 id 没有登记包，按无 lib 处理。</param>
-    /// <param name="packagePath">包根：目录形态是目录绝对路径，zip 形态是 zip 文件路径。</param>
-    /// <returns>程序集名 → 绝对路径；永不为 null。</returns>
-    internal static IReadOnlyDictionary<string, string> BuildLibMap(PluginSource? source, string packagePath)
+    /// <returns>程序集名 → 字节；永不为 null。</returns>
+    internal static IReadOnlyDictionary<string, byte[]> BuildLibMap(PluginSource? source)
     {
-        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); // 程序集名大小写不敏感
+        var map = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase); // 程序集名大小写不敏感
         if (source is null || source.Libraries.Count == 0) return map;
-
-        // zip 形态没有真实目录：登记了 lib/ 也载不动，回空表并让服主看得见原因
-        if (source.Kind != PluginSourceKind.Directory)
-        {
-            Logger.Log(LogLevel.Warning, "lib/*.dll 仅目录形态插件支持运行期加载：" + source.Location);
-            return map;
-        }
-
-        // 包根：调用方给的包路径优先，空串时退回来源登记的目录绝对路径
-        string root = string.IsNullOrEmpty(packagePath) ? source.Location : packagePath;
-        if (string.IsNullOrEmpty(root))
-        {
-            Logger.Log(LogLevel.Warning, "lib/*.dll 仅目录形态插件支持运行期加载：" + source.Location);
-            return map;
-        }
 
         foreach (string relative in source.Libraries)
         {
             string name = Path.GetFileNameWithoutExtension(relative);
             if (name.Length == 0) continue;
+            byte[]? bytes = source.ReadLibrary(relative);
+            if (bytes is null) continue; // 登记了但取不到字节：跳过，让运行期回落到默认上下文
             // 同名多份（lib/A.dll 与 lib/sub/A.dll）只认先登记的那份，后一份不覆盖
-            if (!map.ContainsKey(name)) map[name] = Path.GetFullPath(Path.Combine(root, relative));
+            if (!map.ContainsKey(name)) map[name] = bytes;
         }
 
         return map;
@@ -183,12 +170,12 @@ internal sealed class PluginLoadContext : IDisposable
     /// </summary>
     private sealed class PluginLoadContextCore : AssemblyLoadContext
     {
-        private readonly IReadOnlyDictionary<string, string> _libAssemblies; // 程序集名→绝对路径，空表=没有 lib
+        private readonly IReadOnlyDictionary<string, byte[]> _libAssemblies; // 程序集名→字节，空表=没有 lib
 
         /// <summary>建立一个可回收的插件上下文。</summary>
         /// <param name="pluginId">插件 id，用于上下文名。</param>
-        /// <param name="libAssemblies">lib 程序集映射；键 = 不带扩展名的程序集名。</param>
-        internal PluginLoadContextCore(string pluginId, IReadOnlyDictionary<string, string> libAssemblies)
+        /// <param name="libAssemblies">lib 程序集映射；键 = 不带扩展名的程序集名，值 = dll 字节。</param>
+        internal PluginLoadContextCore(string pluginId, IReadOnlyDictionary<string, byte[]> libAssemblies)
             : base($"plugin:{pluginId}", isCollectible: true)
         {
             _libAssemblies = libAssemblies ?? throw new ArgumentNullException(nameof(libAssemblies));
@@ -197,9 +184,9 @@ internal sealed class PluginLoadContext : IDisposable
         /// <summary>
         /// 依赖解析，三段路由（F 版 §八，顺序固定）：
         /// <para>① 契约程序集名 → null，交回默认上下文，全进程只一份契约类型实例；</para>
-        /// <para>② 包内 lib/ 下的同名 dll → LoadFromAssemblyPath 载自己的份，各 ALC 各自版本互不串；</para>
+        /// <para>② 包内 lib/ 下的同名 dll → 从字节 LoadFromStream，各 ALC 各自版本互不串；</para>
         /// <para>③ 其余 → null，交回默认上下文（TPA 解析）。</para>
-        /// <para>lib dll 不参与编译引用集（PluginCompiler 的引用里没有它们），只在运行期被这里命中。</para>
+        /// <para>用字节而不是路径：zip 与目录两种形态一条路，也就不存在「zip 没有解包目录就载不动」。</para>
         /// </summary>
         /// <param name="assemblyName">请求的程序集名。</param>
         /// <returns>契约与未命中时 null（委托默认上下文）；lib 命中时插件自己的程序集。</returns>
@@ -211,11 +198,12 @@ internal sealed class PluginLoadContext : IDisposable
                 return null;
             }
 
-            // ② lib/ 命中：载入插件包里自己的那份 dll
+            // ② lib/ 命中：从包里那份 dll 的字节载入
             if (assemblyName.Name is not null
-                && _libAssemblies.TryGetValue(assemblyName.Name, out string? path))
+                && _libAssemblies.TryGetValue(assemblyName.Name, out byte[]? image))
             {
-                return LoadFromAssemblyPath(path);
+                using var stream = new MemoryStream(image, writable: false);
+                return LoadFromStream(stream);
             }
 
             // ③ 其余依赖：交回默认上下文

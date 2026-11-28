@@ -551,8 +551,8 @@ public static class PluginSuite
     private static string Describe(DependencyFailure? reason) => reason?.ToString() ?? "没有抛异常";
 
     /// <summary>
-    /// lib/ 运行期路由三段证据：插件自带 lib/A.dll 且 TPA 无同名时命中自己那份；
-    /// 两插件各带同名不同版本同时加载互不串；lib/ 放契约名的假货仍走契约分支（宿主那份）。
+    /// lib/ 运行期路由证据：插件自带 lib/A.dll 且 TPA 无同名时命中自己那份；两个插件各带同名不同版本的
+    /// Demo.dll 同时加载互不串，各调各的；lib/ 放契约名的假货仍走契约分支（宿主那份）；zip 形态同样能载。
     /// <para>测试程序集现场用 Roslyn 在内存编，不往仓库放二进制；lib 文件落临时目录，用例结束即删。</para>
     /// </summary>
     private static void RunLibRoutingCases(SuiteResult r)
@@ -576,61 +576,59 @@ public static class PluginSuite
                     source is not null && !source.Entries.Contains("lib/A.dll"), source is null ? "(null)" : string.Join("|", source.Entries));
                 if (source is null) return;
 
-                IReadOnlyDictionary<string, string> map = PluginLoadContext.BuildLibMap(source, dirOne);
+                r.Add("目录包的 lib/A.dll 字节读进内存",
+                    source.ReadLibrary("lib/A.dll") is byte[] bytes && bytes.Length == libOne.Length,
+                    (source.ReadLibrary("lib/A.dll")?.Length ?? -1) + " vs " + libOne.Length);
+
+                IReadOnlyDictionary<string, byte[]> map = PluginLoadContext.BuildLibMap(source);
                 r.Add("BuildLibMap 的键是不带扩展名的程序集名", map.ContainsKey("A"), string.Join(",", map.Keys));
-                map.TryGetValue("A", out string? libPath);
-                r.Add("BuildLibMap 的值是包根下的绝对路径",
-                    libPath is not null && Path.IsPathFullyQualified(libPath) && File.Exists(libPath), libPath ?? "(null)");
-                if (libPath is null) return;
+                map.TryGetValue("A", out byte[]? libImage);
+                r.Add("BuildLibMap 的值是 dll 字节（不是路径）",
+                    libImage is not null && libImage.Length == libOne.Length, (libImage?.Length ?? -1) + " 字节");
+                if (libImage is null) return;
 
                 var alc = new PluginLoadContext("lib-one", map);
                 Assembly assembly = alc.LoadFromBytes(consumerOne);
                 IZxmPlugin instance = CreateInstance(assembly);
                 instance.Enter(new FakeContext());
-                string? loaded = FindLoadedLocation("A", dirOne);
-                r.Add("A 从插件自己的 lib/A.dll 载入",
-                    loaded is not null && string.Equals(loaded, Path.GetFullPath(libPath), StringComparison.OrdinalIgnoreCase),
-                    loaded ?? "(未载入)");
+                r.Add("A 从插件自己的 lib/A.dll 载入（Location 为空即内存载入）",
+                    FindLoadedByName("A") is Assembly loadedA && string.IsNullOrEmpty(loadedA.Location),
+                    FindLoadedByName("A")?.Location ?? "(未载入)");
             });
 
             r.Add("插件调用 lib/A.dll 里的方法拿到自己那份", outputOne.Contains("lib-who:a-1.0", StringComparison.Ordinal), Tail(outputOne));
 
-            // ---------- ② 两插件各带同名不同版本同时加载 → 互不串 ----------
-            byte[] libThree = CompileAssembly("A", LibSource("3.0.0.0", "a-3.0"));
-            byte[] libFour = CompileAssembly("A", LibSource("4.0.0.0", "a-4.0"));
-            string dirThree = NewPackageDir(root, "three", libThree, "A.dll");
-            string dirFour = NewPackageDir(root, "four", libFour, "A.dll");
-            byte[] consumerThree = CompileAssembly("LibConsumerThree", LibConsumerSource, libThree);
-            byte[] consumerFour = CompileAssembly("LibConsumerFour", LibConsumerSource, libFour);
+            // ---------- ② 两插件各带同名不同版本的 Demo.dll 同时加载 → 各调各的 ----------
+            byte[] demoThree = CompileAssembly("Demo", LibSource("3.0.0.0", "demo-3.0"));
+            byte[] demoFour = CompileAssembly("Demo", LibSource("4.0.0.0", "demo-4.0"));
+            string dirThree = NewPackageDir(root, "three", demoThree, "Demo.dll");
+            string dirFour = NewPackageDir(root, "four", demoFour, "Demo.dll");
+            byte[] consumerThree = CompileAssembly("LibConsumerThree", LibConsumerSource, demoThree);
+            byte[] consumerFour = CompileAssembly("LibConsumerFour", LibConsumerSource, demoFour);
 
             string outputTwo = CaptureConsole(() =>
             {
                 PluginSource? sourceThree = PluginSource.OpenDirectory(dirThree, out string code3, out string detail3);
                 PluginSource? sourceFour = PluginSource.OpenDirectory(dirFour, out string code4, out string detail4);
-                r.Add("两插件包各自登记了自己的 lib/A.dll",
+                r.Add("两插件包各自登记了自己的 lib/Demo.dll",
                     sourceThree is not null && sourceFour is not null && sourceThree.Libraries.Count == 1 && sourceFour.Libraries.Count == 1,
                     code3 + " " + detail3 + " " + code4 + " " + detail4);
                 if (sourceThree is null || sourceFour is null) return;
 
-                var alcThree = new PluginLoadContext("lib-three", PluginLoadContext.BuildLibMap(sourceThree, dirThree));
-                var alcFour = new PluginLoadContext("lib-four", PluginLoadContext.BuildLibMap(sourceFour, dirFour));
+                var alcThree = new PluginLoadContext("lib-three", PluginLoadContext.BuildLibMap(sourceThree));
+                var alcFour = new PluginLoadContext("lib-four", PluginLoadContext.BuildLibMap(sourceFour));
                 IZxmPlugin three = CreateInstance(alcThree.LoadFromBytes(consumerThree));
                 IZxmPlugin four = CreateInstance(alcFour.LoadFromBytes(consumerFour));
                 three.Enter(new FakeContext());
                 four.Enter(new FakeContext());
 
-                string? loadedThree = FindLoadedLocation("A", dirThree);
-                string? loadedFour = FindLoadedLocation("A", dirFour);
-                r.Add("3.0 那份 A 只从三个目录载入", loadedThree is not null, loadedThree ?? "(未载入)");
-                r.Add("4.0 那份 A 只从四个目录载入", loadedFour is not null, loadedFour ?? "(未载入)");
-                r.Add("两份 A 的载入路径不同",
-                    loadedThree is not null && loadedFour is not null
-                    && !string.Equals(loadedThree, loadedFour, StringComparison.OrdinalIgnoreCase),
-                    (loadedThree ?? "(null)") + " vs " + (loadedFour ?? "(null)"));
+                IReadOnlyList<string> versions = FindLoadedVersions("Demo");
+                r.Add("两份 Demo 同名程序集同时载入且版本不同",
+                    versions.Contains("3.0.0.0") && versions.Contains("4.0.0.0"), string.Join(",", versions));
             });
 
-            r.Add("第一插件拿到 3.0 那份 A", outputTwo.Contains("lib-who:a-3.0", StringComparison.Ordinal), Tail(outputTwo));
-            r.Add("第二插件拿到 4.0 那份 A", outputTwo.Contains("lib-who:a-4.0", StringComparison.Ordinal), Tail(outputTwo));
+            r.Add("第一插件拿到 3.0 那份 Demo", outputTwo.Contains("lib-who:demo-3.0", StringComparison.Ordinal), Tail(outputTwo));
+            r.Add("第二插件拿到 4.0 那份 Demo", outputTwo.Contains("lib-who:demo-4.0", StringComparison.Ordinal), Tail(outputTwo));
 
             // ---------- ③ lib/ 放名叫契约程序集的假货 → 仍走契约分支 ----------
             string dirFake = NewPackageDir(root, "fake",
@@ -646,12 +644,12 @@ public static class PluginSuite
                     return;
                 }
 
-                IReadOnlyDictionary<string, string> map = PluginLoadContext.BuildLibMap(source, dirFake);
+                IReadOnlyDictionary<string, byte[]> map = PluginLoadContext.BuildLibMap(source);
                 r.Add("假契约名也被登记进映射（证明真的存在同名 lib）",
                     map.ContainsKey(PluginLoadContext.ContractAssemblyName), string.Join(",", map.Keys));
-                map.TryGetValue(PluginLoadContext.ContractAssemblyName, out string? fakePath);
-                r.Add("假货文件真的在磁盘上（不是空桩）",
-                    fakePath is not null && File.Exists(fakePath), fakePath ?? "(null)");
+                byte[]? fakeImage = map.TryGetValue(PluginLoadContext.ContractAssemblyName, out byte[]? bytes) ? bytes : null;
+                r.Add("映射里存的是假货的字节（不是在磁盘上现读路径）",
+                    fakeImage is not null && fakeImage.Length > 0, (fakeImage?.Length ?? -1) + " 字节");
 
                 var alc = new PluginLoadContext("lib-fake", map);
                 Assembly assembly = alc.LoadFromBytes(consumerOne);
@@ -660,30 +658,23 @@ public static class PluginSuite
                     ReferenceEquals(contract, typeof(IZxmPlugin)),
                     contract?.AssemblyQualification() ?? "null");
 
-                bool fakeLoaded = false; // 假货有没有被 LoadFromAssemblyPath 载进来
-                if (fakePath is not null)
-                {
-                    string fakeFull = Path.GetFullPath(fakePath);
-                    foreach (Assembly loaded in AppDomain.CurrentDomain.GetAssemblies())
-                    {
-                        if (string.IsNullOrEmpty(loaded.Location)) continue;
-                        if (string.Equals(Path.GetFullPath(loaded.Location), fakeFull, StringComparison.OrdinalIgnoreCase))
-                        {
-                            fakeLoaded = true;
-                        }
-                    }
-                }
-
-                r.Add("假契约 dll 一次都没被载入",
-                    !fakeLoaded || fakePath is null, fakeLoaded ? (fakePath ?? "已载入") : string.Empty);
+                // 路由在 Load 里先判契约名再查映射，所以映射里有假货也不会被载入
+                Assembly hostContract = typeof(IZxmPlugin).Assembly;
+                bool fakeContractLoaded = AppDomain.CurrentDomain.GetAssemblies().Any(a =>
+                    string.Equals(a.GetName().Name, PluginLoadContext.ContractAssemblyName, StringComparison.Ordinal)
+                    && !ReferenceEquals(a, hostContract));
+                string zincxAssemblies = string.Join(",", AppDomain.CurrentDomain.GetAssemblies()
+                    .Select(a => a.GetName().Name)
+                    .Where(n => n is not null && n.StartsWith("ZincXManager", StringComparison.Ordinal)));
+                r.Add("假契约所在的程序集一次都没被载入", !fakeContractLoaded, zincxAssemblies);
             });
 
             r.Add("假契约场景不执行插件代码（没有 lib-who 输出）",
                 !outputThree.Contains("lib-who:", StringComparison.Ordinal), Tail(outputThree));
 
-            // ---------- ④ zip 形态没有真实目录 → 回空表 + 一行 Warn ----------
+            // ---------- ④ zip 形态：也是从 ZipArchive 读字节，同样能路由 ----------
             string zip = Path.Combine(root, "libs.zip");
-            CreateZipWithLibrary(zip);
+            CreateZipWithLibrary(zip, libOne);
             string outputZip = CaptureConsole(() =>
             {
                 PluginSource? source = PluginSource.OpenZip(zip, out string code, out string detail);
@@ -691,11 +682,17 @@ public static class PluginSuite
                     source is not null && source.Libraries.Count == 1, code + " " + detail);
                 if (source is null) return;
 
-                IReadOnlyDictionary<string, string> map = PluginLoadContext.BuildLibMap(source, zip);
-                r.Add("zip 形态 BuildLibMap 回空表", map.Count == 0, "键数 " + map.Count);
+                IReadOnlyDictionary<string, byte[]> map = PluginLoadContext.BuildLibMap(source);
+                r.Add("zip 形态 BuildLibMap 拿到字节（不再回空表）", map.ContainsKey("A"), "键数 " + map.Count);
+
+                var alc = new PluginLoadContext("lib-zip", map);
+                Assembly assembly = alc.LoadFromBytes(consumerOne);
+                IZxmPlugin instance = CreateInstance(assembly);
+                instance.Enter(new FakeContext());
             });
-            r.Add("zip 形态留一行 Warn 说明 lib 不支持",
-                outputZip.Contains("lib/*.dll 仅目录形态插件支持运行期加载", StringComparison.Ordinal), Tail(outputZip));
+            r.Add("zip 形态的 lib/A.dll 真的被用上", outputZip.Contains("lib-who:a-1.0", StringComparison.Ordinal), Tail(outputZip));
+            r.Add("zip 形态不再打「仅目录形态支持」的 Warn",
+                !outputZip.Contains("lib/*.dll 仅目录形态插件支持运行期加载", StringComparison.Ordinal), Tail(outputZip));
         }
         finally
         {
@@ -751,8 +748,8 @@ public static class PluginSuite
         return dir;
     }
 
-    /// <summary>建一个 zip 形态的包：清单 + 一个 lib/ 下的 dll。</summary>
-    private static void CreateZipWithLibrary(string path)
+    /// <summary>建一个 zip 形态的包：清单 + 一个 lib/ 下的真 dll（必须是能载入的程序集，现在 zip 的 lib 也会被真的用上）。</summary>
+    private static void CreateZipWithLibrary(string path, byte[] libraryBytes)
     {
         using FileStream stream = File.Create(path);
         using var archive = new ZipArchive(stream, ZipArchiveMode.Create);
@@ -763,23 +760,32 @@ public static class PluginSuite
 
         ZipArchiveEntry entry = archive.CreateEntry("lib/A.dll");
         using Stream entryStream = entry.Open();
-        entryStream.Write(new byte[] { 0x4D, 0x5A }, 0, 2);
+        entryStream.Write(libraryBytes, 0, libraryBytes.Length);
     }
 
-    /// <summary>在已载入的程序集里找指定名字、且文件位于某个目录下的那份，返回其绝对路径。</summary>
-    private static string? FindLoadedLocation(string assemblyName, string directory)
+    /// <summary>按程序集名找已载入的那份（同名多版本可能命中多个，这里只取第一个）。</summary>
+    private static Assembly? FindLoadedByName(string assemblyName)
     {
-        string prefix = Path.GetFullPath(directory);
+        foreach (Assembly loaded in AppDomain.CurrentDomain.GetAssemblies())
+        {
+            if (string.Equals(loaded.GetName().Name, assemblyName, StringComparison.Ordinal)) return loaded;
+        }
+
+        return null;
+    }
+
+    /// <summary>列出当前进程里所有同名程序集的版本号，用来证明两份 Demo.dll 同时在场。</summary>
+    private static IReadOnlyList<string> FindLoadedVersions(string assemblyName)
+    {
+        var versions = new List<string>();
         foreach (Assembly loaded in AppDomain.CurrentDomain.GetAssemblies())
         {
             AssemblyName name = loaded.GetName();
             if (!string.Equals(name.Name, assemblyName, StringComparison.Ordinal)) continue;
-            if (string.IsNullOrEmpty(loaded.Location)) continue;
-            string full = Path.GetFullPath(loaded.Location);
-            if (full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return full;
+            versions.Add(name.Version?.ToString() ?? "(无版本)");
         }
 
-        return null;
+        return versions;
     }
 
     /// <summary>被插件引用的库程序集源码：同一份类型形状，版本与返回值不同，用来证明按包取自己的份。</summary>

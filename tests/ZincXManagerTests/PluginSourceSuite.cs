@@ -242,7 +242,7 @@ public static class PluginSourceSuite
             source is null ? "(null)" : string.Join(" | ", source.Entries));
     }
 
-    /// <summary>lib/ 下的 dll 只登记路径不读内容:进 Libraries、不进 Entries、Present 假、Seen 真、不产 E 码。</summary>
+    /// <summary>lib/ 下的 dll 登记进 Libraries 并读进内存:字节可用、不进 Entries、Present 假、Seen 真、不产 E 码。</summary>
     private static void LibraryRegistration(SuiteResult r, string root)
     {
         Dictionary<string, byte[]> entries = new(StringComparer.Ordinal)
@@ -263,6 +263,9 @@ public static class PluginSourceSuite
             source is not null && !source.Entries.Contains("lib/Newtonsoft.Json.dll"));
         r.AddTrue("lib/ 下的 dll 内容没读(Present 为假)",
             source is not null && !source.Present("lib/Newtonsoft.Json.dll"));
+        r.AddTrue("lib/ 下的 dll 字节进了内存",
+            source is not null && source.ReadLibrary("lib/Newtonsoft.Json.dll") is byte[] bytes && bytes.Length == 2,
+            source is null ? "(null)" : (source.ReadLibrary("lib/Newtonsoft.Json.dll")?.Length ?? -1) + " 字节");
         r.AddTrue("lib/ 下的 dll Seen 为真", source is not null && source.Seen("lib/Newtonsoft.Json.dll"));
         r.AddTrue("根上的 dll 不算库", source is not null && !source.Libraries.Contains("Legacy.dll"));
         r.AddTrue("根上的 dll 也不进 Entries", source is not null && !source.Entries.Contains("Legacy.dll"));
@@ -281,8 +284,8 @@ public static class PluginSourceSuite
     }
 
     /// <summary>
-    /// 库路径一律是包内相对路径（供 BuildLibMap 拼包根）：目录包与 zip 包都不许出现绝对路径或反斜杠，
-    /// 且都只登记、不进 Entries。
+    /// 库路径一律是包内相对路径（BuildLibMap 只认这个键）：目录包与 zip 包都不许出现绝对路径或反斜杠，
+    /// 且 dll 只进 Libraries、不进 Entries。
     /// </summary>
     private static void LibraryPathsStayRelative(SuiteResult r, string root)
     {

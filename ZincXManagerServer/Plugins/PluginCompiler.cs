@@ -229,8 +229,16 @@ internal sealed class PluginCompiler
 
             MetadataReference contract = contractResult.Reference;
 
-            var references = new List<MetadataReference>(FrameworkReferences.Value.Items.Count + 1);
+            var references = new List<MetadataReference>(FrameworkReferences.Value.Items.Count + 1 + source.Libraries.Count);
             references.AddRange(FrameworkReferences.Value.Items);
+            foreach (string relative in source.Libraries)
+            {
+                byte[]? libraryBytes = source.ReadLibrary(relative);
+                if (libraryBytes is null) continue;
+                // lib/ 里的 dll 就是编译依据：插件源码能 using 它们，才谈得上运行期按包加载自己那份
+                references.Add(MetadataReference.CreateFromImage(libraryBytes));
+            }
+
             references.Add(contract);
 
             CSharpCompilation compilation = CSharpCompilation.Create(
@@ -422,6 +430,15 @@ internal sealed class PluginCompiler
         foreach (string decl in injectedDecls)
         {
             builder.Append(decl).Append('\n');
+        }
+
+        builder.Append("--libs--\n");
+        foreach (string relative in source.Libraries)
+        {
+            byte[]? bytes = source.ReadLibrary(relative);
+            // 库内容也进哈希：只写路径会让「同名 dll 换了实现」的包白白命中旧缓存
+            builder.Append(relative).Append('\n')
+                .Append(bytes is null ? "missing" : Convert.ToHexString(SHA256.HashData(bytes))).Append('\n');
         }
 
         builder.Append("--manifest--\n");
@@ -741,7 +758,8 @@ internal sealed class PluginCompiler
                 Logger.Log(LogLevel.Debug, $"[plugin] 契约程序集已就位：{targetPath}（版本 {ReadVersion(targetPath)}）");
             }
 
-            reference = MetadataReference.CreateFromFile(targetPath);
+            // 引用只认字节：落在磁盘上的那份可能被别的进程改写，也不该让编译依赖文件句柄寿命
+            reference = MetadataReference.CreateFromImage(File.ReadAllBytes(targetPath));
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FileNotFoundException)
@@ -817,7 +835,8 @@ internal sealed class PluginCompiler
             {
                 if (File.Exists(path))
                 {
-                    items.Add(MetadataReference.CreateFromFile(path));
+                    // 全量 TPA 走字节而不是 CreateFromFile：180 个程序集的文件句柄没必要一直挂着
+                    items.Add(MetadataReference.CreateFromImage(File.ReadAllBytes(path)));
                 }
                 else
                 {

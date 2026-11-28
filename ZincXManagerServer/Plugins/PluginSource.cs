@@ -26,7 +26,8 @@ internal sealed class PluginSource
 
     private readonly Dictionary<string, byte[]> _files; // 归一化路径 → 内容，全内存
     private readonly List<string> _names; // 按包内顺序的路径，供上层枚举
-    private readonly List<string> _libraries; // lib/ 下的 .dll 路径，只登记不读内容
+    private readonly List<string> _libraries; // lib/ 下的 .dll 路径，供 plugins info 的「包含库」展示
+    private readonly Dictionary<string, byte[]> _libraryBytes; // 归一化路径 → dll 字节，编译引用与运行期加载都从这里取
     private readonly HashSet<string> _seen; // 包内出现过的全部名字（含 lib/ 的 dll、被忽略的扩展名），只回答存在性
 
     private PluginSource(PluginSourceKind kind, string location)
@@ -36,6 +37,7 @@ internal sealed class PluginSource
         _files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         _names = new List<string>();
         _libraries = new List<string>();
+        _libraryBytes = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         _seen = new HashSet<string>(StringComparer.Ordinal);
     }
 
@@ -48,8 +50,19 @@ internal sealed class PluginSource
     /// <summary>全部 .cs / .json 条目路径，按包内出现顺序；lib/ 下的 dll 不在其中。</summary>
     internal IReadOnlyList<string> Entries => _names;
 
-    /// <summary>包内 lib/ 下的 .dll 路径，供 plugins info 的「包含库」展示；这些文件不参与编译、不读内容。</summary>
+    /// <summary>包内 lib/ 下的 .dll 路径，供 plugins info 的「包含库」展示。</summary>
     internal IReadOnlyList<string> Libraries => _libraries;
+
+    /// <summary>按 lib/ 相对路径取 dll 字节；zip 与目录两种形态在打开时已读进内存。</summary>
+    /// <param name="relativePath">包内相对路径，如 <c>lib/A.dll</c>。</param>
+    /// <returns>dll 字节；不存在返回 null。</returns>
+    internal byte[]? ReadLibrary(string relativePath)
+    {
+        return _libraryBytes.TryGetValue(Normalize(relativePath), out byte[]? bytes) ? bytes : null;
+    }
+
+    /// <summary>全部已登记的 lib/ dll。<c>键 = 包内相对路径</c>。</summary>
+    internal IReadOnlyDictionary<string, byte[]> LibraryBytes => _libraryBytes;
 
     /// <summary>打开 zip 包；成功后不再持有文件句柄，调用方可以立刻改名或删除。</summary>
     /// <param name="zipPath">zip 路径。</param>
@@ -114,7 +127,19 @@ internal sealed class PluginSource
             source.NoteSeen(relative); // 存在性先记下，门禁要区分「没有」与「不支持的扩展名」
             if (IsLibrary(relative))
             {
-                source.RegisterLibrary(relative); // lib/ 下的 dll 只登记路径，一个字节都不读
+                // lib 下的 dll 也要读进内存：编译引用集与运行期 LoadFromStream 都只认字节，不认路径
+                byte[] libraryBytes;
+                try
+                {
+                    libraryBytes = File.ReadAllBytes(file);
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    detail = $"读不到 {relative}：{ex.Message}";
+                    return null;
+                }
+
+                source.RegisterLibrary(relative, libraryBytes);
                 continue;
             }
 
@@ -215,7 +240,20 @@ internal sealed class PluginSource
             NoteSeen(name); // 存在性先记下，门禁要区分「没有」与「不支持的扩展名」
             if (IsLibrary(name))
             {
-                RegisterLibrary(name); // lib/ 下的 dll 只登记路径，不读内容
+                // zip 里的 dll 同样读进内存：BuildLibMap 只交字节，不落解包目录
+                byte[] libraryBytes;
+                try
+                {
+                    libraryBytes = ReadEntry(entry);
+                }
+                catch (InvalidDataException ex)
+                {
+                    errorCode = PluginErrors.PackageBroken;
+                    detail = $"{name} 解压失败：{ex.Message}";
+                    return false;
+                }
+
+                RegisterLibrary(name, libraryBytes);
                 continue;
             }
 
@@ -300,11 +338,15 @@ internal sealed class PluginSource
         _seen.Add(Normalize(path));
     }
 
-    /// <summary>登记一个 lib/ 下的 dll 路径；同一路径只记一次。</summary>
-    private void RegisterLibrary(string path)
+    /// <summary>登记一个 lib/ 下的 dll：路径进展示表，字节进加载表；同一路径只记一次（先到者胜）。</summary>
+    /// <param name="path">包内相对路径。</param>
+    /// <param name="bytes">dll 字节。</param>
+    private void RegisterLibrary(string path, byte[] bytes)
     {
         string normalized = Normalize(path);
-        if (!_libraries.Contains(normalized)) _libraries.Add(normalized);
+        if (_libraryBytes.ContainsKey(normalized)) return;
+        _libraryBytes[normalized] = bytes;
+        _libraries.Add(normalized);
     }
 
     private static bool IsConsidered(string path)
@@ -313,7 +355,7 @@ internal sealed class PluginSource
             || path.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>lib/ 下的 .dll 只登记路径、不读内容，也不进参与编译的文件集合。</summary>
+    /// <summary>lib/ 下的 .dll 只登记、不进参与编译的源码文件集合。</summary>
     private static bool IsLibrary(string path)
     {
         return path.StartsWith("lib/", StringComparison.OrdinalIgnoreCase)
