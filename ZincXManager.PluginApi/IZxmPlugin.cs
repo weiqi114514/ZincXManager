@@ -22,7 +22,35 @@ public interface IZxmPlugin
 }
 
 /// <summary>
-/// 插件上下文：宿主注入的唯一入口，v1 提供身份、依赖获取、副作用登记与一行文本输出。
+/// 插件配置视图：一个插件一份文件 <c>Config/&lt;插件 id&gt;.json</c>，宿主整份读进内存，插件读写的就是这一份。
+/// 键与值都走 JSON 文本通道 —— 序列化由插件自己做，宿主只当字符串存、负责落盘。
+/// 有意不给泛型重载：契约面要窄，宿主不必认识插件自己的类型。
+/// </summary>
+public interface IPluginConfig
+{
+    /// <summary>读一个键。</summary>
+    /// <param name="key">键名。</param>
+    /// <returns>该键值的 JSON 文本；键不存在返回 null。</returns>
+    string? Get(string key);
+
+    /// <summary>写一个键，写进去的是文本，宿主不解析。</summary>
+    /// <param name="key">键名。</param>
+    /// <param name="json">值的 JSON 文本；传 null 删除该键。</param>
+    void Set(string key, string? json);
+}
+
+/// <summary>
+/// 插件私有数据目录：宿主保证目录已创建，插件在里面自由读写，宿主不解析、不限制。
+/// </summary>
+public interface IPluginData
+{
+    /// <summary>数据目录的绝对路径，宿主保证已创建。</summary>
+    string Directory { get; }
+}
+
+/// <summary>
+/// 插件上下文：宿主注入的唯一入口，插件拿到的实例永远非 null。
+/// v1 能力面就这四面 —— Self（含 Track）、Log、Config、Data；Require / Service 是依赖取用通道，不另开面。
 /// </summary>
 public interface IPluginContext
 {
@@ -47,6 +75,12 @@ public interface IPluginContext
     /// 除 Require 的原因外，还可能是 ApiMismatch 或 NoProxy。
     /// </exception>
     T Service<T>(string pluginId) where T : class;
+
+    /// <summary>插件配置视图；宿主注入，永远非 null。</summary>
+    IPluginConfig Config { get; }
+
+    /// <summary>插件私有数据目录视图；宿主注入，永远非 null。</summary>
+    IPluginData Data { get; }
 
     /// <summary>
     /// 登记一个可撤销副作用；宿主保证退出时按登记逆序全部 Dispose。

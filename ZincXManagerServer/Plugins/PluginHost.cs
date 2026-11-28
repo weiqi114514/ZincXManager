@@ -42,6 +42,8 @@ internal sealed class PluginHost : IDisposable
     private bool _forced; // 强制关闭已开始：与 Exit 的排他协议分开，因为 Exit 可能永远出不了结论
     private bool? _unloadedCleanly; // 卸载结果，用于幂等返回
     private IPluginService? _service; // Enter 返回的服务
+    private readonly PluginConfigStore _config; // 配置面：只持有字符串与文件路径，退出后访问不会碰到插件类型
+    private readonly PluginDataStore _data; // 数据面：同上，只持有路径与建目录状态
 
     /// <summary>建立一个插件宿主。</summary>
     /// <param name="manifest">已通过门禁的清单。</param>
@@ -68,6 +70,9 @@ internal sealed class PluginHost : IDisposable
         _proxyFactories = proxyFactories ?? new Dictionary<string, Func<IPluginService, object>>(StringComparer.Ordinal);
         // F 版没有 api 世代号：身份只有 id 与显示名两面，契约面由 [assembly: Export] 的命名空间描述
         _identity = new PluginIdentity(manifest.Id, manifest.Name);
+        // 两个 store 都在构造期就备好：Exit 之后命令层仍可能读该插件的配置，收住比空引用便宜
+        _config = PluginConfigStore.For(manifest.Id);
+        _data = PluginDataStore.For(manifest.Id);
         State = new PluginState(manifest.Id, PluginStateKind.Compiling);
     }
 
@@ -557,6 +562,12 @@ internal sealed class PluginHost : IDisposable
 
         /// <inheritdoc />
         public void Track(IDisposable resource) => _host.Track(resource);
+
+        /// <inheritdoc />
+        public IPluginConfig Config => _host._config;
+
+        /// <inheritdoc />
+        public IPluginData Data => _host._data;
 
         /// <inheritdoc />
         public void Log(string message) => _host.WriteLog(message);

@@ -145,7 +145,10 @@ internal sealed class PluginCompiler
             List<(string Path, string Text)> files;
             if (!CollectSources(manifest, source, manifestPath, out files, out PluginCompileResult? collectFailure))
             {
-                return collectFailure!;
+                // 这条老路径不打日志（清单写错位置由 plugins 状态表回答），但失败要进环形缓冲
+                PluginDiagnostics.Record(manifest.Id, collectFailure!.ErrorCode ?? PluginErrors.PackageBroken,
+                    collectFailure.Detail ?? string.Empty);
+                return collectFailure;
             }
 
             // 第 2 步：通道混用。清单声明的源码与包内 lib/ 同名声明互斥
@@ -268,16 +271,16 @@ internal sealed class PluginCompiler
                 $"[plugin:{manifest.Id}] 生成器：诊断 {generatorDiagnostics.Length} 条，产出 " +
                 string.Join("、", generatedCompilation.SyntaxTrees.Select(static t => t.FilePath)
                     .Where(static p => p.EndsWith(".g.cs", StringComparison.Ordinal))));
-            if (CollectGeneratorErrors(manifest.Id, generatorDiagnostics, out string? generatorError))
+            if (CollectGeneratorErrors(manifest.Id, generatorDiagnostics, out string? generatorError, out List<PluginDiagnostic> generatorEntries))
             {
-                return Fail(manifest.Id, PluginErrors.CompileError, generatorError!, stopwatch);
+                return Fail(manifest.Id, PluginErrors.CompileError, generatorError!, stopwatch, generatorEntries);
             }
 
             compilation = (CSharpCompilation)generatedCompilation;
 
-            if (CollectDiagnostics(compilation, token, out string? errorText))
+            if (CollectDiagnostics(manifest.Id, compilation, token, out string? errorText, out List<PluginDiagnostic> errorEntries))
             {
-                return Fail(manifest.Id, PluginErrors.CompileError, errorText!, stopwatch);
+                return Fail(manifest.Id, PluginErrors.CompileError, errorText!, stopwatch, errorEntries);
             }
 
             // 第 6 步的禁用 API 扫描随 F 版整段删除：没有白名单，也就没有要拦的调用
@@ -290,8 +293,13 @@ internal sealed class PluginCompiler
                 var emit = compilation.Emit(output, cancellationToken: token);
                 if (!emit.Success)
                 {
+                    // 文案口径保持原样（原样吃 emit.Diagnostics）；环形缓冲只要错误那几条
                     string text = FormatDiagnostics(emit.Diagnostics);
-                    return Fail(manifest.Id, PluginErrors.CompileError, text, stopwatch);
+                    List<Diagnostic> emitErrors = emit.Diagnostics
+                        .Where(static d => d.Severity == DiagnosticSeverity.Error)
+                        .ToList();
+                    return Fail(manifest.Id, PluginErrors.CompileError, text, stopwatch,
+                        BuildDiagnosticEntries(manifest.Id, PluginErrors.CompileError, emitErrors));
                 }
 
                 assemblyBytes = output.ToArray();
@@ -445,6 +453,8 @@ internal sealed class PluginCompiler
         builder.Append(source.ReadText(manifestPath) ?? string.Empty).Append('\n');
         // 宿主 loader 契约版本；宿主语义变化时缓存必须全失效。T9 复核。
         builder.Append("--loader--\n").Append(PluginGate.LoaderVersion).Append('\n');
+        // 宿主版本：换 ZXMS 版本后旧缓存必须失效，否则劣化写法编出的字节会跟着升级活下来（T9）
+        builder.Append("--host--\n").Append(HostVersion).Append('\n');
         builder.Append("--compiler--\n").Append(CompilerVersion).Append('\n');
 
         byte[] digest = SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString()));
@@ -453,6 +463,31 @@ internal sealed class PluginCompiler
 
     /// <summary>Roslyn 编译器包版本，参与哈希：升级编译器必须让缓存失效。</summary>
     private static string CompilerVersion => typeof(CSharpCompilation).Assembly.GetName().Version?.ToString() ?? "unknown";
+
+    /// <summary>宿主版本，参与哈希：换 ZXMS 版本必须让缓存失效。</summary>
+    /// <remarks>口径与用例席的 ReadSelfVersion 一致：取 InformationalVersion，切掉 SourceLink 追加的 <c>+提交哈希</c>。</remarks>
+    private static readonly Lazy<string> _hostVersion = new(ReadHostVersion, LazyThreadSafetyMode.ExecutionAndPublication);
+
+    /// <summary>宿主版本号（已剥提交哈希）。</summary>
+    internal static string HostVersion => _hostVersion.Value;
+
+    private static string ReadHostVersion()
+    {
+        Assembly assembly = typeof(PluginCompiler).Assembly;
+        string? raw = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            raw = assembly.GetName().Version?.ToString(); // 没写 InformationalVersion 时退回程序集版本
+        }
+
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return "unknown";
+        }
+
+        int plus = raw.IndexOf('+');
+        return plus > 0 ? raw[..plus] : raw;
+    }
 
     private static bool TryReadCache(string cachePath, out byte[]? bytes)
     {
@@ -463,7 +498,7 @@ internal sealed class PluginCompiler
             bytes = File.ReadAllBytes(cachePath);
             return bytes.Length > 0;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
             // 缓存读不动就当没命中，重新编译
             return false;
@@ -477,17 +512,29 @@ internal sealed class PluginCompiler
             Directory.CreateDirectory(cacheDirectory);
             File.WriteAllBytes(cachePath, assemblyBytes);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
-            // 缓存只是加速手段，写不进去不影响本次结果
-            Logger.Log(LogLevel.Warning, $"[plugin] 编译缓存写入失败（不影响加载）：{cachePath} —— {ex.Message}");
+            // 缓存只是加速手段，写不进去不影响本次结果（.cache 只读、或被同名文件占位都走这条）
+            Logger.Log(LogLevel.Warning, $"[plugin] 编译缓存写入失败（不影响加载，本次按未命中处理）：{cachePath} —— {ex.Message}");
         }
     }
 
     /// <summary>诊断转 E130 文案；只列错误，路径用合成名（本来就没有绝对路径，仍做一次防御性清洗）。</summary>
-    private bool CollectDiagnostics(CSharpCompilation compilation, CancellationToken token, out string? errorText)
+    /// <param name="pluginId">插件 id，环形缓冲条目的归属。</param>
+    /// <param name="compilation">已生成的编译。</param>
+    /// <param name="token">取消标记。</param>
+    /// <param name="errorText">错误文案，无错误时为 null。</param>
+    /// <param name="entries">四件套条目，无错误时为空表。</param>
+    /// <returns>有错误则真。</returns>
+    private bool CollectDiagnostics(
+        string pluginId,
+        CSharpCompilation compilation,
+        CancellationToken token,
+        out string? errorText,
+        out List<PluginDiagnostic> entries)
     {
         errorText = null;
+        entries = new List<PluginDiagnostic>();
         var errors = compilation.GetDiagnostics(token)
             .Where(static d => d.Severity == DiagnosticSeverity.Error)
             .OrderBy(static d => d.Location.SourceTree?.FilePath ?? string.Empty, StringComparer.Ordinal)
@@ -496,6 +543,7 @@ internal sealed class PluginCompiler
         if (errors.Count == 0) return false;
 
         errorText = FormatDiagnostics(errors);
+        entries = BuildDiagnosticEntries(pluginId, PluginErrors.CompileError, errors);
         return true;
     }
 
@@ -504,10 +552,16 @@ internal sealed class PluginCompiler
     /// <param name="pluginId">插件 id，用于日志前缀。</param>
     /// <param name="diagnostics">生成器返回的诊断。</param>
     /// <param name="errorText">错误文案。</param>
+    /// <param name="entries">四件套条目。</param>
     /// <returns>有错误则真。</returns>
-    private bool CollectGeneratorErrors(string pluginId, ImmutableArray<Diagnostic> diagnostics, out string? errorText)
+    private bool CollectGeneratorErrors(
+        string pluginId,
+        ImmutableArray<Diagnostic> diagnostics,
+        out string? errorText,
+        out List<PluginDiagnostic> entries)
     {
         errorText = null;
+        entries = new List<PluginDiagnostic>();
         foreach (Diagnostic warning in diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Warning))
         {
             // 警告不阻断编译，但作者必须看得见（例如同一工厂键被两个类请求）
@@ -522,8 +576,71 @@ internal sealed class PluginCompiler
         if (errors.Count == 0) return false;
 
         errorText = FormatDiagnostics(errors);
+        entries = BuildDiagnosticEntries(pluginId, PluginErrors.CompileError, errors);
         return true;
     }
+
+    /// <summary>把 Roslyn 诊断转成 <c>plugins errors</c> 要的四件套。</summary>
+    /// <param name="pluginId">插件 id，条目的归属。</param>
+    /// <param name="code">归到哪个错误码；编译诊断一律 E130。</param>
+    /// <param name="diagnostics">已排序的诊断。</param>
+    /// <returns>条目表，顺序与入参一致。</returns>
+    private List<PluginDiagnostic> BuildDiagnosticEntries(string pluginId, string code, IEnumerable<Diagnostic> diagnostics)
+    {
+        var entries = new List<PluginDiagnostic>();
+        foreach (Diagnostic diagnostic in diagnostics)
+        {
+            entries.Add(BuildDiagnosticEntry(pluginId, code, diagnostic));
+        }
+
+        return entries;
+    }
+
+    /// <summary>单条诊断 → 码 / 包内路径:行:列 / 源码行 / 脱字符。</summary>
+    /// <param name="pluginId">插件 id。</param>
+    /// <param name="code">错误码。</param>
+    /// <param name="diagnostic">Roslyn 诊断。</param>
+    /// <remarks>
+    /// 位置用语法树自带的合成路径（形如 <c>welcome.zip!src/WelcomePlugin.cs</c>），前面补 <c>plugins/</c>，
+    /// 与 01-方案 §11.3 的样张同形；行号列号转 1 基。取不到源码的条目只留码与说明。
+    /// </remarks>
+    private PluginDiagnostic BuildDiagnosticEntry(string pluginId, string code, Diagnostic diagnostic)
+    {
+        string location = string.Empty;
+        string sourceLine = string.Empty;
+        int column = 0;
+
+        Location spot = diagnostic.Location;
+        if (spot.IsInSource && spot.SourceTree is not null)
+        {
+            Microsoft.CodeAnalysis.Text.LinePositionSpan span = spot.GetLineSpan().Span;
+            string file = spot.SourceTree.FilePath;
+            if (file.Length > 0)
+            {
+                location = $"{PackageRootPrefix}{Sanitize(file)}:{span.Start.Line + 1}:{span.Start.Character + 1}";
+            }
+
+            Microsoft.CodeAnalysis.Text.SourceText text = spot.SourceTree.GetText();
+            if (span.Start.Line >= 0 && span.Start.Line < text.Lines.Count)
+            {
+                sourceLine = text.Lines[span.Start.Line].ToString().TrimEnd();
+                column = Math.Max(0, Math.Min(span.Start.Character, sourceLine.Length));
+            }
+        }
+
+        return new PluginDiagnostic
+        {
+            PluginId = pluginId,
+            Code = code,
+            Location = location,
+            SourceLine = sourceLine,
+            Column = column,
+            Message = Sanitize(diagnostic.Id + " " + diagnostic.GetMessage()),
+        };
+    }
+
+    /// <summary>合成路径在文案里的根前缀，与 01-方案 §11.3 的 <c>plugins/welcome.zip!src/…</c> 同形。</summary>
+    private const string PackageRootPrefix = "plugins/";
 
     /// <summary>把诊断列表拼成多行文案：文件(行,列) + 错误码 + 源码行 + 脱字符；超过上限折叠计数。</summary>
     /// <param name="diagnostics">已排序的诊断。</param>
@@ -677,19 +794,33 @@ internal sealed class PluginCompiler
         return false;
     }
 
-    /// <summary>失败统一出口：写一行 Error 日志；插件 id 为空时前缀退化成 [plugin]。</summary>
-    /// <param name="pluginId">插件 id。</param>
+    /// <summary>失败统一出口：写一行 Error 日志，并把失败进环形缓冲（<c>plugins errors</c> 只读那里）。</summary>
+    /// <param name="pluginId">插件 id；为空时前缀退化成 [plugin]。</param>
     /// <param name="code">E1xx 错误码。</param>
     /// <param name="detail">中文说明。</param>
-    internal static void LogFailure(string pluginId, string code, string detail)
+    /// <param name="entries">能拆出源码位置的条目；给空则只记码与说明。</param>
+    internal static void LogFailure(string pluginId, string code, string detail, IReadOnlyList<PluginDiagnostic>? entries = null)
     {
         string prefix = string.IsNullOrEmpty(pluginId) ? "[plugin]" : $"[plugin:{pluginId}]";
         Logger.Log(LogLevel.Error, $"{prefix} 编译失败 {code}：{detail}");
+
+        if (entries is { Count: > 0 })
+        {
+            PluginDiagnostics.Record(entries);
+            return;
+        }
+
+        PluginDiagnostics.Record(pluginId, code, detail);
     }
 
-    private PluginCompileResult Fail(string pluginId, string errorCode, string detail, System.Diagnostics.Stopwatch stopwatch)
+    private PluginCompileResult Fail(
+        string pluginId,
+        string errorCode,
+        string detail,
+        System.Diagnostics.Stopwatch stopwatch,
+        IReadOnlyList<PluginDiagnostic>? entries = null)
     {
-        LogFailure(pluginId, errorCode, detail);
+        LogFailure(pluginId, errorCode, detail, entries);
         return new PluginCompileResult
         {
             Success = false,

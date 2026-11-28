@@ -1776,6 +1776,7 @@ internal static partial class Program
         // 判据取相反面——只要 modules 名单里没把它列成关闭/半加载,就认为启用。
         if (!ModuleRegistry.IsDisabled(ModuleIds.FuncPlugin) && !ModuleRegistry.IsHalf(ModuleIds.FuncPlugin))
         {
+            PluginDataStore.EnsureRoot();   //插件数据根目录:首次自动建,让人一眼看到数据落在哪
             PluginRegistry.Start(config);   //扫插件根目录 + 合法化编译 + 装配
         }
 
@@ -2033,9 +2034,9 @@ internal static partial class Program
             zxmmProvider: () => _zxmmApi,
             serverProvider: () => _server);
 
-        // 配置模式:进入后每一行都交给它,不再当命令分发
-        cmd.LineInterceptor = line => Command.ConfigMode.Handle(line);
-        cmd.IsConfigMode = () => Command.ConfigMode.Active;
+        // 配置模式:进入后每一行都交给它,不再当命令分发;插件配置模式排在前面,两种模式不会同时开着
+        cmd.LineInterceptor = line => Command.ZxmsCommands.HandlePluginConfigLine(line) || Command.ConfigMode.Handle(line);
+        cmd.IsConfigMode = () => Command.ConfigMode.Active || Command.ZxmsCommands.PluginConfigActive;
 
         // 命令归属已关闭模块时的统一拒绝:命令处理器每次分发都先问它一句
         cmd.CommandBlocked = ModuleRegistry.CommandBlocked;

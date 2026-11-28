@@ -11,12 +11,15 @@
    - zip：扩展名 `.zip`（大小写不敏感），`plugin.json` 必须在 zip 根，多套一层目录直接 E101。
    - 目录：`plugins` 下任意子目录都算一个包，`plugin.json` 放该目录根。
 4. 只扫一层：`CollectPackages` 用 `EnumerateFileSystemInfos` 枚举，不递归；名字以 `.` 开头的条目直接跳过。
-5. 包内只收 `.cs` 与 `.json`；`lib/` 下的 `.dll` 不进编译，目录形态由装配上下文按包内路径载入。
+5. 包内容分两条通道：`files[]` 声明的源码（`.cs`，宿主编译）与 `lib/` 下的 `.dll`（自带库，编译引用集与运行期加载都取包内那份字节，zip 与目录两种形态都支持）。两条通道不能混用：把 `lib/` 里的 dll 写进 `files[]` 报 E144。
 6. `files[]` 里的相对路径以 `plugin.json` 所在目录为基准；清单只认包根，所以基准恒等于包根：写 `src/Hello.cs` 就对应包内 `src/Hello.cs`，写错路径报 E101 `清单里声明的 {路径} 不在包内`。
 7. 两个以点开头的目录由宿主自用，别往里放插件：
    - `.cache/`：编译缓存，文件名 `<id>-<源码哈希前8位>.dll`，随时可整个删掉。
    - `.tools/`：宿主把 `ZincXManager.PluginApi.dll` 落在这里供编译引用；不可写时记 `[plugin] plugins/.tools 不可写，改用宿主目录：{原因}` 并回落宿主目录。
-8. `Config/<id>.json`、`Data/plugins/<id>/` **没有任何实现**：`IPluginContext` 只有 `Self`、`Require`、`Service<T>`、`Track`、`Log` 五个成员。
+8. 插件自己的两个落点都在宿主目录下，路径由宿主保证：
+   - `Config/<id>.json`：插件配置。`ctx.Config.Get/Set` 与 `config <id>` 读写同一份文件、同一份内存视图（见 §四）。
+   - `Data/plugins/<id>/`：插件数据目录。`ctx.Data.Directory` 给绝对路径，第一次取时创建。
+   `IPluginContext` 共七个成员：`Self`、`Config`、`Data`、`Log` 四面，加 `Require`、`Service<T>` 依赖通道与 `Track`。
 
 ## 二、开关
 
@@ -54,25 +57,44 @@
 ## 四、看状态
 
 命令全部是裸名：在控制台提示符后直接敲 `plugins`。`CommandHandler.Dispatch` 只做「按空格切分 + 最长前缀匹配」，**没有 `/zxm` 前缀剥离**，敲 `/zxm plugins` 只会得到 `[Command] 未知命令: /zxm 输入 help 查看可用命令`。
-每行输入都会先回显 `[Command] > {原文}`。`PluginRegistry.RegisterCommands` 注册两条：`plugins` 与 `reload`，同级，子命令按空白切分后取第一个词匹配（大小写不敏感）：
+每行输入都会先回显 `[Command] > {原文}`（配置模式下回显 `[ConfigSet] > {原文}`，整行由 `LineInterceptor` 接管，不再当命令分发）。`PluginRegistry.RegisterCommands` 注册两条：`plugins` 与 `reload`，同级，子命令按空白切分后取第一个词匹配（大小写不敏感）：
 
 | 敲什么 | 打出来看到什么 |
 |---|---|
-| `plugins` | 每个插件一行 `[plugin] {id} {版本} {状态文案}`，版本取自清单，未过门禁显示 `-`；没有包时 `[plugin] 没有发现插件`；模块关着时 `[plugin] 插件系统未启用（模块 fn.plugin 关闭）` |
+| `plugins` | 每个插件一行 `[plugin] {id} {版本} {状态文案}`，版本取自清单，未过门禁显示 `-`；清单里 `hotReload` 是 false 的行尾再多一个 ` (不热更)`（读不到清单的插件不加）；没有包时 `[plugin] 没有发现插件`；模块关着时 `[plugin] 插件系统未启用（模块 fn.plugin 关闭）` |
 | `plugins info <id>` | 八项正文，见下 |
-| `plugins mem` | 每个插件一行 `[plugin] {id} 状态={状态文案} 宿主={有\|无} 装配上下文={存活\|已回收}`；没有包时 `[plugin] 没有发现插件` |
-| `plugins errors` | 每个失败插件一行 `[{id}] {码} {中文名}`，Detail 按行拆开、每行缩进两格；没有失败记录时 `[plugin] 没有失败记录` |
+| `plugins mem` | 只列「有宿主」或「装配上下文还活着」的插件：首行 `插件内存`、空行，每行 `  {id}` + 体积（`{id}` 左对齐 12 格；不满足上面两条的插件不列、也不计合计），末行 `合计 {体积}`；有上下文但没宿主的行尾多一句 `⚠ 已关闭但未回收`。全都没有时 `[plugin] 没有占着内存的插件`；没有包时 `[plugin] 没有发现插件`。体积不足 0.05 MB 打 KB（一位小数），否则打 MB（一位小数） |
+| `plugins errors` | 读环形缓冲（最近 20 条），每条四件套：`[{id}] {码} {中文名}`、位置缩两格、源码行缩四格加脱字符、Detail 每行缩两格；超出时末尾补 `（累计 {n} 次失败，这里只列最近 {m} 次）`；没有失败记录时 `[plugin] 没有失败记录` |
 | `reload` | 全量重扫：卸掉全部再重新发现，收尾 `[plugin] 重扫完成：发现 {n} 个包，运行 {m} 个`，再打一遍 `plugins` 列表 |
 | `reload <id>` | 只重编重载一个，先编后卸；任一步失败都记「旧实例继续服役」，成功记 `[plugin] {id} 已重新加载（编译 {n} ms，旧实例{已卸载\|卸载残留}）` |
 | `plugins disable <id>` / `plugins disable <id> -f` | 当场关闭：zip 改名为 `{原名}.dis`，目录形态只记内存态；随后卸宿主、沿 `requires` 级联下游。`-f` 走 `ForceExit()`，跳过作者 `Exit`/`Dispose`/`Track` |
 | `plugins enable <id>` | 装回原名（目录形态清内存标记）→ 重新过门禁 → 编译载入 → 一次拓扑传播拉起等待中的下游 |
-| `config` | **已实现**，进全局配置模式，打出配置项表格（中文名 / 键名 / 当前值 / 类型 / 作用），末尾 `已进入配置模式:输入 <键名\|中文名> <键值> 修改,输入 exitc 退出` |
-| `config <插件ID>` | **当前未实现**，注册时是 `cmd.Register("config", _ => enterConfig(), …)`，参数被忽略，行为与 `config` 完全相同；配置项表里也没有任何插件键 |
+| `config` | 进全局配置模式，打出配置项表格（中文名 / 键名 / 当前值 / 类型 / 作用），末尾 `已进入配置模式:输入 <键名\|中文名> <键值> 修改,输入 exitc 退出` |
+| `config <插件ID>` | 进该插件的配置模式，打出 `插件配置项({id};只能改已有的键,不能增删):` + 键名 / 当前值两列表格，末尾 `已进入插件配置模式:{id},输入 <键名> <键值> 修改,输入 exitc 退出`；id 大小写不敏感，找不到打 `没有这个插件:{id}(输入 plugins 看插件清单)` |
 | `module list` | **已实现**，打印全部模块的编号 / 名称 / 状态 / 说明 |
 | `help plugins` | **已实现**，打印 `命令: plugins` / `用途: 列出插件与状态（info / errors / mem / disable / enable）` / `用法: plugins [info <id> \| errors \| mem \| disable <id> [-f] \| enable <id>]` |
 | `help reload` | **已实现**，打印 `命令: reload` / `用途: 重扫插件目录并全量重算；带 id 只重编重载一个` / `用法: reload [<id>]` |
 
 子命令缺 id 时打用法一行 `[plugin] 用法：plugins [info <id> | errors | mem | disable <id> [-f] | enable <id>]`；id 打错打 `[plugin] 没有这个插件：{id}`，后面紧跟整份列表。
+
+### `config <插件ID>` 的插件配置模式
+
+```
+插件配置项(libdemo;只能改已有的键,不能增删):
+  键名                        当前值
+  ------------------------------------------------------------------------
+  greeting                    hello
+  问候语                      你好
+  interval                    3
+已进入插件配置模式:libdemo,输入 <键名> <键值> 修改,输入 exitc 退出
+```
+
+1. 表格只有两列：键名、当前值。键名按文件里的原始写法显示（中文键就显示中文，宿主不补中文名），顺序照文件里的顺序。
+2. 改一个键：敲 `<键名> <键值>`，值取到行尾（可以带空格）；键名比对忽略大小写。
+3. 文件里没有的键不能新增：`没有这个配置项:{键}(只能改文件里已有的键,不能新增;输入 exitc 退出后可看插件配置表)`。删键要在插件里调 `ctx.Config.Set(key, null)`。
+4. 值按 JSON 解析：能当 JSON 就按 JSON 收（`3` 存成数字），不能就整段当字符串收。写盘是 `Config/<id>.json`，整份重写，先落 `.tmp` 再改名。
+5. `exitc` 退出插件配置模式。模式里敲别的命令会被拦下：`插件配置模式下不能用命令 {命令}:先输入 exitc 退出配置模式,再执行它`。
+6. 文件坏了不挡启动：根不是 JSON 对象或 JSON 语法错时，原文件改名成 `{id}.json.bad`，按空配置起步并记日志。
 
 ### `plugins info <id>` 的八项
 
@@ -199,6 +221,7 @@ QQ 机器人（示例）（qqbot）
 2. **插件卡在「临时禁用」**：先看上游在 `plugins` 列表里是不是 `运行中`。上游是 `未通过检查：E1xx` 或 `编译失败：E1xx` 就先修上游；上游根本没装就补包（E111）。
 3. **缓存什么时候失效、能不能删**：缓存键是 `SHA256(files 内容 + 注入的契约文本 + 清单 + loader 版本 + 编译器版本)`，任一项变了哈希就变、自动未命中。
    没有过期与清理逻辑，`.cache/` 整个删掉是安全的，代价是下次启动重新编译。命中记 `[plugin:qqbot] 编译缓存命中，耗时 {ms} ms`，未命中记 `[plugin:qqbot] 编译完成，{n} 字节，耗时 {ms} ms`。
+   启动时先并发预热：`[plugin] 开始预热：{n} 个包，并发 4`，逐个 `[plugin] {id} 预热完成：cache hit|cache miss，{n} 字节，{ms} ms`，收尾 `[plugin] 预热结束：cache hit {n}，cache miss {n}，编译失败 {n}`；预热只编译不进入，进入顺序仍按依赖拓扑，进入完记 `[plugin] {id} 已进入（{ms} ms）`。
 4. **包坏了怎么查**，按信息量从大到小：
    1) 敲 `plugins`，找那行的 `未通过检查：E1xx` / `编译失败：E1xx`；显示 `-` 表示连清单都没过门。
    2) 日志搜 `[plugin] qqbot 未通过检查：`（带码与详情）和 `[plugin] qqbot 编译失败：`（带码、详情、耗时）。
@@ -207,13 +230,41 @@ QQ 机器人（示例）（qqbot）
    4) 详情里的位置是合成路径：zip 形态 `{id}.zip!{包内路径}`，目录形态 `{id}/!{包内路径}`，本机绝对路径不出现。
 5. **`plugins` 打出「插件系统未启用」**：不是没有插件，是模块 `fn.plugin` 关着或半加载。用 `module list` 确认后 `module on fn.plugin` 再重启。
 
-## 九、未确认
+## 九、边界与未验证项
 
-1. 发布环节：`ZincXManagerServer.csproj:15` 是 `PublishAot=false`，而 `_publish-aot.ps1:275`（Windows）与 `:243`（Linux）已按项目名显式传 `-p:PublishAot=false`，看起来不再压过 csproj。
+下面四条是本轮**没有**跑到的边界，写在这里是为了让人知道边界在哪，不是已知缺陷。
+
+1. 发布环节：`ZincXManagerServer.csproj:15` 是 `PublishAot=false`，`_publish-aot.ps1:277`（Windows）与 `:244`（Linux）已按项目名显式传 `-p:PublishAot=false`。
    AOT 发布后能否正常加载插件，本轮没有实际打包验证，所以「打包后插件列表变空」这一条无法确认或排除。
-2. 插件配置面（`config <插件ID>`、插件自己的配置文件、配置项中文）方案里定了用法，代码零实现，配置项表里连插件键都没有，无法描述真实输出。
-3. `lib/*.dll` 的加载路由已落地，只有目录形态有效：
-   `BuildLibMap` 建「程序集名→绝对路径」，`PluginLoadContextCore.Load` 三段路由——契约程序集名回 `null`（交回默认上下文）、lib 命中走 `LoadFromAssemblyPath`、其余回 `null`。
-   zip 形态拿不到包内真实路径，`BuildLibMap` 记 `lib/*.dll 仅目录形态插件支持运行期加载：{path}` 后回空表，包内 lib 不参与加载。
-   **未验证**：本轮没有实机跑过 lib 命中路径的加载与卸载。
-4. E162 无产码点：`IPluginService.Invoke` 抛异常时如何收住，代码里没有对应分支。
+2. 包内同名多份库（`lib/A.dll` 与 `lib/sub/A.dll`）只认先登记的那份：源码注释如此，未实测。
+3. E162 无产码点：`IPluginService.Invoke` 抛异常时如何收住，代码里没有对应分支。
+4. `plugins mem` 的残留行尾 `⚠ 已关闭但未回收`：`disable` 之后装配上下文已被回收，真机没跑出这一支；
+   排版对着 `PluginRegistry.cs:705` 核对过，没有实测样本。
+
+### 上一轮标为未验证、本轮已补齐的：插件配置模式
+
+目录形态与 zip 形态各跑一遍。原文（`_qa/m2-docs2/site/logs/MLog/ZXMS2026-11-28_14-07-18.log`，目录形态）：
+
+```
+[Command] > config qqbot
+插件配置项(qqbot;只能改已有的键,不能增删):
+  键名                        当前值
+  ------------------------------------------------------------------------
+  群号码                      123456
+  间隔秒数                    5
+已进入插件配置模式:qqbot,输入 <键名> <键值> 修改,输入 exitc 退出
+[ConfigSet] > 群号码 654321
+[plugin:qqbot] 配置项「群号码」已写入 qqbot.json
+群号码 已设置为 654321
+[ConfigSet] > exitc
+已退出插件配置模式,回到正常命令模式
+```
+
+zip 形态同一套（`ZXMS2026-11-28_14-18-13.log`，`config libdemo` → `greeting hi` → `interval 7` 后落盘 `{"greeting": "hi", "问候语": "你好", "interval": 7}`）。
+坏配置改名也跑过（`ZXMS2026-11-28_14-19-58.log`，把 `Config/libdemo.json` 写成 `[1,2,3]` 再起服）：
+
+```
+[Warn] [PluginConfigStore/Main] [plugin:libdemo] 配置文件根节点不是 JSON 对象，原文件已改名成 libdemo.json.bad，按空配置起步
+```
+
+之后插件按空配置起步重写默认值，`Config/` 下同时留下 `libdemo.json` 与 `libdemo.json.bad`。

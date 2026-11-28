@@ -1,8 +1,10 @@
 using System; // 基础类型 / 常用静态方法
 using System.Collections.Generic; // 列表、字典
+using System.Globalization; // CultureInfo：内存体积按不变文化格式化
 using System.IO; // 目录枚举与路径拼接
 using System.Reflection; // Assembly
 using System.Runtime.CompilerServices; // NoInlining
+using System.Threading.Tasks; // Parallel：预热并发编包
 using ZincXManager.PluginApi; // IZxmPlugin、IPluginService
 using ZincXManagerServer.Modules; // ModuleRegistry：插件系统的启用判据
 using ZincXManagerShared.Command; // CommandHandler
@@ -37,6 +39,12 @@ internal static class PluginRegistry
     /// <summary>模块关闭或半加载时的统一提示，与 <see cref="PrintStatus"/> 同一句。</summary>
     private const string DisabledNotice = "[plugin] 插件系统未启用（模块 fn.plugin 关闭）";
 
+    /// <summary>预热并发度（02-修改方案 T9）：4 路并发编「开的」包，编完再逐个 Load。</summary>
+    private const int WarmupWorkers = 4;
+
+    /// <summary>未回收提示，与 01-方案 §11.2 同一句。</summary>
+    private const string ResidueNotice = "⚠ 已关闭但未回收";
+
     private static readonly object _gate = new(); // 保护下面四个集合与 _started
     private static readonly List<PluginHost> _hosts = new(); // 已进入的宿主，按启动顺序
     private static readonly List<string> _startOrder = new(); // 实际进入成功的 id，按启动顺序
@@ -50,6 +58,7 @@ internal static class PluginRegistry
     private static readonly DependencySource _dependencies = new(); // 给宿主用的前置查询口
     private static readonly HashSet<string> _closedInMemory = new(StringComparer.Ordinal); // 目录形态关闭的 id：不能改名，只记内存态
     private static readonly Dictionary<string, PluginLoadContext> _loadContexts = new(StringComparer.Ordinal); // id → 装配上下文，供 plugins mem 报告存活
+    private static readonly Dictionary<string, long> _imageSizes = new(StringComparer.Ordinal); // id → 程序集字节 + 包内 lib 字节，plugins mem 的体积口径
     private static string _root = string.Empty; // plugins 根目录绝对路径
     private static bool _started; // 已启动过：重复 Start 直接忽略
     private static int _lastPackageCount; // 最近一次扫描到多少个包，供 reload 汇报
@@ -217,13 +226,115 @@ internal static class PluginRegistry
         }
 
         PluginCompiler compiler = new(pluginRoot);
+        // Discover → Warmup → Load：先把能编的都并发编好（含写缓存），再按拓扑序逐个 Load。
+        // 预热失败不拦启动，失败结果照样进表，Launch 拿到就按自己的失败路径落状态，不再重复编一次。
+        Dictionary<string, PluginCompileResult> warmed = Warmup(compiler, graph.Order);
         foreach (string id in graph.Order)
         {
-            Launch(compiler, id);
+            Launch(compiler, id, warmed);
         }
 
         Logger.Log(LogLevel.Info, $"[plugin] 本次启动：发现 {packages.Count} 个包，运行 {Hosts.Count} 个，其余见 plugins 命令");
         return true;
+    }
+
+    /// <summary>预热：把「开的」包并发 4 编进内存并落缓存，供 <see cref="Launch"/> 直接复用。</summary>
+    /// <param name="compiler">本次启动共用的编译器。</param>
+    /// <param name="order">依赖图给的拓扑序，被拒的包不在里面。</param>
+    /// <returns>id → 编译结果；只含真编过的包，失败结果也在表里。</returns>
+    /// <remarks>
+    /// 不等编译结果的包有三类：注入面被上游挡住（等 Launch 落等待依赖状态）、清单/包缺项、
+    /// 以及预热期抛异常——这三类都跳过预热，交给 Launch 走原路径，预热绝不影响它们的状态。
+    /// 注入面按「包里还有没有前置」判，不按「前置进没进」判：消费者比生产者先进不了，
+    /// 但注入的是前置包里的契约原文，与前置在不在运行无关，编出来的字节一模一样。
+    /// </remarks>
+    private static Dictionary<string, PluginCompileResult> Warmup(PluginCompiler compiler, IReadOnlyList<string> order)
+    {
+        var warmed = new Dictionary<string, PluginCompileResult>(StringComparer.Ordinal);
+        // 预热期间没有任何宿主进入，只有物理关闭会挡注入面：这一遍就是「开的包全预热」
+        IReadOnlyList<DeclProvider> providers = BuildProviders(hostedOnly: false);
+        List<(PluginManifest Manifest, PluginSource Source, string ManifestPath, DeclInjection Injection)> jobs = new();
+
+        foreach (string id in order)
+        {
+            PluginManifest manifest;
+            PluginSource source;
+            string manifestPath;
+            lock (_gate)
+            {
+                if (!_manifests.TryGetValue(id, out PluginManifest? found) || !_sources.TryGetValue(id, out PluginSource? foundSource))
+                {
+                    continue; // 门禁没过的包不在 order 里；真漏了也由 Launch 自己失败
+                }
+
+                manifest = found;
+                source = foundSource;
+                manifestPath = _gates[id].ManifestPath;
+            }
+
+            DeclInjection injection = DeclContract.Resolve(manifest, providers);
+            if (!injection.Ready)
+            {
+                // 前置被物理关闭：预热不接管，Launch 会照原样落「临时禁用：上游已关闭」
+                Logger.Log(LogLevel.Debug, $"[plugin] {id} 预热跳过（前置已关闭，交给加载阶段判定）：{injection.StatusText}");
+                continue;
+            }
+
+            jobs.Add((manifest, source, manifestPath, injection));
+        }
+
+        if (jobs.Count == 0)
+        {
+            return warmed;
+        }
+
+        Logger.Log(LogLevel.Info, $"[plugin] 开始预热：{jobs.Count} 个包，并发 {WarmupWorkers}");
+        Parallel.ForEach(jobs, new ParallelOptions { MaxDegreeOfParallelism = WarmupWorkers }, job =>
+        {
+            PluginCompileResult compiled;
+            try
+            {
+                compiled = compiler.Compile(job.Manifest, job.Source, job.ManifestPath, job.Injection.DeclTexts, providers, default);
+            }
+            catch (Exception ex)
+            {
+                // 预热只是加速：任何意外都只记一条 Warn，交给 Launch 现编现落状态
+                Logger.Log(LogLevel.Warning,
+                    $"[plugin] {job.Manifest.Id} 预热未完成（不影响启动，交给加载阶段现编）：{ex.GetType().Name}：{ex.Message}");
+                return;
+            }
+
+            lock (warmed)
+            {
+                warmed[job.Manifest.Id] = compiled;
+            }
+
+            Logger.Log(LogLevel.Info, compiled.Success
+                ? $"[plugin] {job.Manifest.Id} 预热完成：{(compiled.CacheHit ? "cache hit" : "cache miss")}，{compiled.AssemblyBytes?.Length ?? 0} 字节，{compiled.ElapsedMilliseconds} ms"
+                : $"[plugin] {job.Manifest.Id} 预热失败：{compiled.ErrorCode}（不影响启动，稍后落状态）");
+        });
+
+        int hit = 0;
+        int miss = 0;
+        int failed = 0;
+        foreach (PluginCompileResult compiled in warmed.Values)
+        {
+            if (!compiled.Success)
+            {
+                failed++;
+            }
+            else if (compiled.CacheHit)
+            {
+                hit++;
+            }
+            else
+            {
+                miss++;
+            }
+        }
+
+        Logger.Log(LogLevel.Info, $"[plugin] 预热结束：cache hit {hit}，cache miss {miss}，编译失败 {failed}");
+        return warmed;
     }
 
     /// <summary>停止并卸载全部插件：逆序退出，置空静态集合；单个失败不影响其它。</summary>
@@ -246,6 +357,7 @@ internal static class PluginRegistry
                     {
                         host.State.Kind = PluginStateKind.Residue;
                         host.State.Detail = "退出后内存未释放";
+                        PluginDiagnostics.Record(host.Id, PluginErrors.UnloadResidue, host.State.Detail);
                     }
                 }
                 catch (Exception ex)
@@ -253,6 +365,7 @@ internal static class PluginRegistry
                     host.State.Kind = PluginStateKind.Residue;
                     host.State.Detail = ex.Message;
                     Logger.Log(LogLevel.Error, $"[plugin] {host.Id} 退出时抛异常：{ex.Message}");
+                    PluginDiagnostics.Record(host.Id, PluginErrors.UnloadResidue, ex.Message);
                 }
             }
 
@@ -266,6 +379,7 @@ internal static class PluginRegistry
             _declNamespaces.Clear();
             _closedInMemory.Clear();
             _loadContexts.Clear();
+            _imageSizes.Clear(); // 体积跟着装配上下文走：一起清，免得重扫后拿旧包的字节数算合计
             _lastPackageCount = 0;
             _started = false;
         }
@@ -545,9 +659,10 @@ internal static class PluginRegistry
         PrintStatus();
     }
 
-    /// <summary>plugins mem：每个插件一行，如实回答宿主还在不在、装配上下文回收了没。</summary>
+    /// <summary>plugins mem：只列还占着内存的插件；已关闭且已回收的不列也不计入合计。</summary>
     /// <remarks>
     /// 装配上下文的存活只能看弱引用：宿主自己要卸载时才会 Unload，已经被移出注册表的宿主也还得回答这个。
+    /// 体积口径是「程序集字节 + 包内 lib 字节」，不是托管堆实占：后者在进程里量不到，这里不假装知道。
     /// </remarks>
     private static void PrintMemory()
     {
@@ -564,22 +679,52 @@ internal static class PluginRegistry
             return;
         }
 
-        List<string> lines = new(states.Count);
+        List<string> rows = new(states.Count);
+        long total = 0;
         foreach (PluginState state in states)
         {
             bool hosted;
             bool alive;
+            long bytes;
             lock (_gate)
             {
                 hosted = TryFindHostLocked(state.Id) is not null;
                 alive = _loadContexts.TryGetValue(state.Id, out PluginLoadContext? context) && context.IsAlive;
+                _imageSizes.TryGetValue(state.Id, out bytes);
             }
 
-            lines.Add($"[plugin] {state.Id} 状态={state.Describe()} 宿主={(hosted ? "有" : "无")}"
-                + $" 装配上下文={(alive ? "存活" : "已回收")}");
+            bool running = hosted && state.Kind == PluginStateKind.Running;
+            if (!running && !alive)
+            {
+                continue; // 没宿主也没留着装配上下文：已经回收干净，不列也不计合计
+            }
+
+            total += bytes;
+            rows.Add(running
+                ? $"  {state.Id,-12} {FormatSize(bytes)}"
+                : $"  {state.Id,-12} {FormatSize(bytes)}   {ResidueNotice}");
         }
 
+        if (rows.Count == 0)
+        {
+            Logger.Log(LogLevel.Info, "[plugin] 没有占着内存的插件");
+            return;
+        }
+
+        List<string> lines = new(rows.Count + 3) { "插件内存", string.Empty };
+        lines.AddRange(rows);
+        lines.Add($"合计 {FormatSize(total)}");
         Logger.Log(LogLevel.Info, string.Join('\n', lines), LogLayout.NewLine);
+    }
+
+    /// <summary>体积文案：整 MB 一位小数；不足 0.1 MB 时退到 KB，不打出「0.0 MB」这种没信息量的行。</summary>
+    /// <param name="bytes">字节数。</param>
+    private static string FormatSize(long bytes)
+    {
+        double megabytes = bytes / 1024d / 1024d;
+        return megabytes < 0.05d
+            ? string.Create(CultureInfo.InvariantCulture, $"{bytes / 1024d:0.#} KB")
+            : string.Create(CultureInfo.InvariantCulture, $"{megabytes:0.0} MB");
     }
 
     /// <summary><c>plugins info &lt;id&gt;</c>：只八项，不显示状态、包路径、入口类与 files 清单。</summary>
@@ -692,7 +837,10 @@ internal static class PluginRegistry
     }
 
     /// <summary><c>plugins errors</c>：最近失败的四件套，码 + 中文名 + 位置 + 源码行 + 脱字符。</summary>
-    /// <remarks>位置与源码行由编译期诊断直接带在 Detail 里，这里只做缩进，不重新拼。</remarks>
+    /// <remarks>
+    /// 读的是环形缓冲，不是状态表：失败过的插件可能已经修好或已经被移出状态表，但现场还得看得到那次失败。
+    /// 只留最近 <see cref="PluginDiagnostics.Capacity"/> 条，超了就在这里说明累计次数，不假装看到了全部。
+    /// </remarks>
     private static void PrintErrors()
     {
         if (PluginSystemOff())
@@ -701,35 +849,23 @@ internal static class PluginRegistry
             return;
         }
 
-        List<string> lines = new(); // 只收有错误码且有位置的三类终态
-        foreach (PluginState state in States)
-        {
-            if (state.ErrorCode is null)
-            {
-                continue;
-            }
-
-            if (state.Kind is not (PluginStateKind.Rejected or PluginStateKind.CompileFailed or PluginStateKind.Residue))
-            {
-                continue;
-            }
-
-            lines.Add($"[{state.Id}] {state.ErrorCode} {PluginErrors.Describe(state.ErrorCode)}");
-            if (string.IsNullOrEmpty(state.Detail))
-            {
-                continue;
-            }
-
-            foreach (string detailLine in state.Detail.Split('\n'))
-            {
-                lines.Add("  " + detailLine.TrimEnd('\r'));
-            }
-        }
-
-        if (lines.Count == 0)
+        IReadOnlyList<PluginDiagnostic> entries = PluginDiagnostics.Snapshot();
+        if (entries.Count == 0)
         {
             Logger.Log(LogLevel.Info, "[plugin] 没有失败记录");
             return;
+        }
+
+        List<string> lines = new(entries.Count * 4);
+        foreach (PluginDiagnostic entry in entries)
+        {
+            entry.AppendLines(lines);
+        }
+
+        long recorded = PluginDiagnostics.TotalRecorded;
+        if (recorded > entries.Count)
+        {
+            lines.Add($"（累计 {recorded} 次失败，这里只列最近 {entries.Count} 次）");
         }
 
         Logger.Log(LogLevel.Info, string.Join('\n', lines), LogLayout.NewLine);
@@ -1138,6 +1274,11 @@ internal static class PluginRegistry
                 freed = false;
             }
 
+            if (!freed)
+            {
+                PluginDiagnostics.Record(host.Id, PluginErrors.UnloadResidue, "退出后内存未释放");
+            }
+
             results.Add((host.Id, freed));
         }
 
@@ -1171,9 +1312,17 @@ internal static class PluginRegistry
     {
         lock (_gate)
         {
-            if (_closedInMemory.Contains(id)) return true;
+            return IsClosedLocked(id, source);
         }
+    }
 
+    /// <summary>锁内版本的关闭判定。调用方必须已持 <c>_gate</c>。</summary>
+    /// <param name="id">插件 id。</param>
+    /// <param name="source">已登记的包来源。</param>
+    /// <returns>已关闭返回 true。</returns>
+    private static bool IsClosedLocked(string id, PluginSource source)
+    {
+        if (_closedInMemory.Contains(id)) return true;
         if (source.Kind != PluginSourceKind.Zip) return false;
         return !File.Exists(source.Location) && File.Exists(source.Location + DisabledSuffix);
     }
@@ -1378,7 +1527,10 @@ internal static class PluginRegistry
     }
 
     /// <summary>编译并启动一个插件；任一步失败都落成对应状态，不抛出。</summary>
-    private static void Launch(PluginCompiler compiler, string id)
+    /// <param name="compiler">本次启动共用的编译器。</param>
+    /// <param name="id">插件 id。</param>
+    /// <param name="warmed">预热结果；命中就直接用它的字节，不再编第二次。</param>
+    private static void Launch(PluginCompiler compiler, string id, IReadOnlyDictionary<string, PluginCompileResult>? warmed = null)
     {
         PluginManifest manifest;
         PluginSource source;
@@ -1403,7 +1555,16 @@ internal static class PluginRegistry
             return;
         }
 
-        PluginCompileResult compiled = compiler.Compile(manifest, source, manifestPath, injection.DeclTexts, BuildProviders(), default);
+        PluginCompileResult compiled;
+        if (warmed is not null && warmed.TryGetValue(id, out PluginCompileResult? prepared))
+        {
+            compiled = prepared; // 预热已经把字节和缓存都备好，这里只落状态
+        }
+        else
+        {
+            compiled = compiler.Compile(manifest, source, manifestPath, injection.DeclTexts, BuildProviders(), default);
+        }
+
         if (!compiled.Success)
         {
             AddState(new PluginState(id, PluginStateKind.CompileFailed)
@@ -1438,6 +1599,7 @@ internal static class PluginRegistry
             AddState(host.State);
             LookupState(id).Kind = PluginStateKind.CompileFailed;
             Logger.Log(LogLevel.Error, $"[plugin] {id} 进入失败：{errorCode} {detail}");
+            PluginDiagnostics.Record(id, errorCode, detail); // 这条不走 PluginCompiler.LogFailure，得自己进环形缓冲
             lock (_gate)
             {
                 _hosts.Add(host); // 交给 Stop 统一 Exit，避免装配上下文泄漏
@@ -1510,9 +1672,16 @@ internal static class PluginRegistry
             detail = string.Empty;
 
             // 记一份装配上下文：宿主自己不暴露 ALC，而 plugins mem 要如实回答「装了没回收」，只有这里拿得到
+            long imageBytes = assemblyBytes.Length;
+            foreach (byte[] library in libMap.Values)
+            {
+                imageBytes += library.Length; // 包内 lib 也压在插件自己的装配上下文里，算进体积
+            }
+
             lock (_gate)
             {
                 _loadContexts[manifest.Id] = loadContext;
+                _imageSizes[manifest.Id] = imageBytes;
             }
 
             return new PluginHost(manifest, loadContext, instance, _dependencies, ReadProxyFactories(assembly));
@@ -1706,14 +1875,27 @@ internal static class PluginRegistry
     }
 
     /// <summary>按当前运行状态构造前置 decl 提供者。</summary>
-    private static List<DeclProvider> BuildProviders()
+    /// <param name="hostedOnly">
+    /// true = 只有已经进入的宿主才算开放（加载期的口径）；
+    /// false = 包还在就算开放，用于预热：这时还没有任何宿主进入，但契约原文已经读到了。
+    /// </param>
+    private static List<DeclProvider> BuildProviders(bool hostedOnly = true)
     {
         List<DeclProvider> providers = new();
         lock (_gate)
         {
             foreach ((string id, List<string> texts) in _declTexts)
             {
-                bool open = _hosts.Exists(host => string.Equals(host.Id, id, StringComparison.Ordinal));
+                bool open;
+                if (hostedOnly)
+                {
+                    open = _hosts.Exists(host => string.Equals(host.Id, id, StringComparison.Ordinal));
+                }
+                else
+                {
+                    open = !_sources.TryGetValue(id, out PluginSource? source) || !IsClosedLocked(id, source);
+                }
+
                 IReadOnlyList<string> declared = _declared.TryGetValue(id, out List<string>? names)
                     ? names
                     : Array.Empty<string>(); // 没记过的老条目退回空集：只影响 E160 的友好文案，不影响加载
@@ -1729,6 +1911,7 @@ internal static class PluginRegistry
     {
         AddState(new PluginState(id, PluginStateKind.Rejected) { ErrorCode = errorCode, Detail = detail });
         Logger.Log(LogLevel.Warning, $"[plugin] {id} 未通过检查：{errorCode} {detail}");
+        PluginDiagnostics.Record(id, errorCode, detail); // 门禁/依赖拒收不进编译管线，得自己进环形缓冲
     }
 
     /// <summary>把「缺前置 / 版本不符」落成等待依赖：这类不改包、不落盘，补齐前置下次启动就自动恢复。</summary>
@@ -1798,7 +1981,8 @@ internal static class PluginRegistry
         for (int i = 0; i < states.Count; i++)
         {
             PluginState state = states[i];
-            lines[i] = $"[plugin] {state.Id} {VersionOf(state.Id)} {state.Describe()}";
+            lines[i] = $"[plugin] {state.Id} {VersionOf(state.Id)} {state.Describe()}"
+                + (HotReloadOf(state.Id) ? string.Empty : " (不热更)");
         }
 
         Logger.Log(LogLevel.Info, string.Join('\n', lines), LogLayout.NewLine);
@@ -1811,6 +1995,16 @@ internal static class PluginRegistry
         lock (_gate)
         {
             return _manifests.TryGetValue(id, out PluginManifest? manifest) ? manifest.Version : "-";
+        }
+    }
+
+    /// <summary>这个插件允许不许热重载：清单缺省是允许，读不到清单也按允许算。</summary>
+    /// <remarks>列表上标一句「(不热更)」，服主才不用靠 reload 报错才知道。</remarks>
+    private static bool HotReloadOf(string id)
+    {
+        lock (_gate)
+        {
+            return !_manifests.TryGetValue(id, out PluginManifest? manifest) || manifest.HotReload;
         }
     }
 

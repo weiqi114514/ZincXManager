@@ -1156,6 +1156,26 @@ public static class PluginSuite
         public void Track(IDisposable resource) => resource.Dispose();
 
         public void Log(string message) => Logger.Log(LogLevel.Info, "[plugin:hello] " + (message ?? "(null)"));
+
+        public IPluginConfig Config { get; } = new PlaceholderConfig();
+
+        public IPluginData Data { get; } = new PlaceholderData();
+
+        /// <summary>占位配置：只存在内存里，不落盘。</summary>
+        private sealed class PlaceholderConfig : IPluginConfig
+        {
+            private readonly Dictionary<string, string?> _values = new(StringComparer.Ordinal);
+
+            public string? Get(string key) => _values.TryGetValue(key, out string? value) ? value : null;
+
+            public void Set(string key, string? json) => _values[key] = json;
+        }
+
+        /// <summary>占位数据目录：给一个稳定路径，断言里不真写文件。</summary>
+        private sealed class PlaceholderData : IPluginData
+        {
+            public string Directory { get; } = Path.Combine(Path.GetTempPath(), "zxm-fake-data", "hello");
+        }
     }
 }
 

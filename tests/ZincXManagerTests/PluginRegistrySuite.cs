@@ -48,6 +48,7 @@ public static class PluginRegistrySuite
             HotReloadGate(r, root, marker);
             DisableCascadeAndEnable(r, root, marker);
             DisableForceAndMemory(r, root, marker);
+            WarmupCacheAndStorage(r, root);
         }
         catch (Exception ex)
         {
@@ -576,17 +577,15 @@ public static class PluginRegistrySuite
             "返回 " + started + " / " + DescribeAll());
 
         string memOutput = RunCommand("plugins", "mem");
-        r.Add("mem：运行中那一行逐字「[plugin] forcedone 状态=运行中 宿主=有 装配上下文=存活」",
-            memOutput.Contains("[plugin] forcedone 状态=运行中 宿主=有 装配上下文=存活", StringComparison.Ordinal),
+        string memRow = MemRow(memOutput, "forcedone");
+        r.Add("mem：运行中的插件一行「  <id> <体积>」，不带未回收提示",
+            memRow.Length > 0 && !memRow.Contains("未回收", StringComparison.Ordinal),
             Tail(memOutput));
-        r.Add("mem：每个插件各一行（三条都在）",
-            memOutput.Contains("[plugin] memtarget 状态=", StringComparison.Ordinal)
-            && memOutput.Contains("[plugin] dirclosed 状态=", StringComparison.Ordinal), Tail(memOutput));
-        r.Add("mem：行尾只有存活/已回收两种写法",
-            LineStartingWith(memOutput, "[plugin] forcedone") is string line
-            && (line.EndsWith("装配上下文=存活", StringComparison.Ordinal) || line.EndsWith("装配上下文=已回收", StringComparison.Ordinal)),
-            LineStartingWith(memOutput, "[plugin] forcedone"));
-        r.Note("[实测] mem " + LineStartingWith(memOutput, "[plugin] forcedone"));
+        r.Add("mem：体积列写成 KB 或 MB（不是旧的 状态= / 宿主= 逐行）",
+            MemSizeLike(memRow), memRow);
+        r.Add("mem：收尾有合计行",
+            LineStartingWith(memOutput, "合计 ").Length > 3, Tail(memOutput));
+        r.Note("[实测] mem " + memRow);
 
         string forceOutput = RunCommand("plugins", "disable", "forcedone", "-f");
         r.Add("-f：包改名为 forcedone.zip.dis",
@@ -608,9 +607,10 @@ public static class PluginRegistrySuite
             FindState("memtarget")?.Kind == PluginStateKind.Running && PluginRegistry.Hosts.Count == 2, DescribeAll());
 
         string memAfter = RunCommand("plugins", "mem");
-        r.Add("mem：关闭后那一行是 宿主=无",
-            LineStartingWith(memAfter, "[plugin] forcedone").Contains(" 宿主=无 ", StringComparison.Ordinal),
-            LineStartingWith(memAfter, "[plugin] forcedone"));
+        string memRowAfter = MemRow(memAfter, "forcedone");
+        r.Add("mem：关闭后那一行要么已回收不列，要么带「已关闭但未回收」",
+            memRowAfter.Length == 0 || memRowAfter.Contains("已关闭但未回收", StringComparison.Ordinal),
+            memRowAfter.Length == 0 ? "(已回收，未列出)" : memRowAfter);
         r.Note("[实测] mem 关闭后 " + LineStartingWith(memAfter, "[plugin] forcedone"));
         r.Note("[实测] -f " + Tail(forceOutput));
 
@@ -656,6 +656,28 @@ public static class PluginRegistrySuite
             ?? throw new InvalidOperationException("CommandHandler 里找不到私有方法 Dispatch");
         return CaptureConsole(() => dispatch.Invoke(handler, new object[] { parts }));
     }
+
+    /// <summary>取 plugins mem 里某个插件那一行（行首 id + 空格）；没有返回空串。</summary>
+    /// <param name="text">控制台全文。</param>
+    /// <param name="id">插件 id。</param>
+    /// <returns>去掉行首缩进后的整行。</returns>
+    private static string MemRow(string text, string id)
+    {
+        foreach (string raw in text.Split('\n'))
+        {
+            string trimmed = raw.TrimEnd('\r').TrimStart();
+            if (trimmed.StartsWith(id + " ", StringComparison.Ordinal)) return trimmed;
+        }
+
+        return string.Empty;
+    }
+
+    /// <summary>体积列只该出现 KB 或 MB，不该退回旧的 状态= / 宿主= 逐行排版。</summary>
+    /// <param name="row">mem 的一行。</param>
+    /// <returns>是否像一行体积。</returns>
+    private static bool MemSizeLike(string row) =>
+        (row.Contains(" KB", StringComparison.Ordinal) || row.Contains(" MB", StringComparison.Ordinal))
+        && !row.Contains("状态=", StringComparison.Ordinal);
 
     /// <summary>取第一条以给定前缀开头的行；没有返回空串。</summary>
     /// <param name="text">控制台全文。</param>
@@ -1073,6 +1095,170 @@ public static class PluginRegistrySuite
         }
 
         return count;
+    }
+
+    /// <summary>T9 预热与编译缓存 + T12 新排版与环形缓冲 + T12b/T12c 两个存储面。</summary>
+    /// <param name="r">本套件结果。</param>
+    /// <param name="root">本轮临时根目录。</param>
+    /// <remarks>
+    /// 这五项都不需要真机：缓存文件落在插件根自己的 .cache，存储面读的是 Config/ 与 Data/plugins，
+    /// 路径口径由 PluginPaths 一处定义，测试直接对着这三个位置核。
+    /// </remarks>
+    private static void WarmupCacheAndStorage(SuiteResult r, string root)
+    {
+        string warmRoot = Path.Combine(root, "warmup-root");
+        WritePlugin(warmRoot, "warmone", "warmone", requires: null, version: "1.0.0", hotReload: true);
+        WritePlugin(warmRoot, "warmtwo", "warmtwo", requires: null, version: "1.0.0", hotReload: true);
+        WritePlugin(warmRoot, "warmoff", "warmoff", requires: null, version: "1.0.0", hotReload: false);
+
+        // 预热：首启 cache miss，缓存文件真的落盘
+        string firstRun = CaptureConsole(() => PluginRegistry.StartAt(warmRoot));
+        r.Add("预热：日志有「开始预热：3 个包，并发 4」",
+            firstRun.Contains("开始预热：3 个包，并发 4", StringComparison.Ordinal), Tail(firstRun));
+        r.Add("预热：首启全是 cache miss",
+            firstRun.Contains("warmone 预热完成：cache miss", StringComparison.Ordinal)
+            && firstRun.Contains("预热结束：cache hit 0，cache miss 3", StringComparison.Ordinal), Tail(firstRun));
+        string cacheDirectory = Path.Combine(warmRoot, ".cache");
+        string[] cachedFiles = Directory.Exists(cacheDirectory) ? Directory.GetFiles(cacheDirectory, "*.dll") : Array.Empty<string>();
+        r.Add("预热：.cache 里三个包各落一个 dll", cachedFiles.Length == 3,
+            "实际 " + cachedFiles.Length + " 个：" + string.Join(" / ", Array.ConvertAll(cachedFiles, Path.GetFileName)));
+        r.Add("预热：缓存文件名是 <id>-<8位>.dll",
+            cachedFiles.Length == 3 && Array.TrueForAll(cachedFiles, path =>
+            {
+                string name = Path.GetFileNameWithoutExtension(path);
+                int dash = name.LastIndexOf('-');
+                return dash > 0 && name.Length - dash - 1 == 8;
+            }), string.Join(" / ", Array.ConvertAll(cachedFiles, Path.GetFileName)));
+        r.Add("预热：预热结束后三个都运行中", PluginRegistry.Hosts.Count == 3 && AllRunning(), DescribeAll());
+
+        // 列表：hotReload=false 的行尾带 (不热更)
+        string listOutput = RunCommand("plugins");
+        string offRow = PluginLine(listOutput, "warmoff");
+        r.Add("列表：hotReload 为 false 的行尾带「(不热更)」",
+            offRow.Contains("(不热更)", StringComparison.Ordinal), offRow.Length == 0 ? Tail(listOutput) : offRow);
+        r.Add("列表：hotReload 为 true 的行不带「(不热更)」",
+            !PluginLine(listOutput, "warmone").Contains("(不热更)", StringComparison.Ordinal),
+            PluginLine(listOutput, "warmone"));
+
+        // 二启：缓存命中
+        PluginRegistry.Stop();
+        string secondRun = CaptureConsole(() => PluginRegistry.StartAt(warmRoot));
+        r.Add("预热：二启日志是 cache hit 3 / miss 0",
+            secondRun.Contains("预热结束：cache hit 3，cache miss 0", StringComparison.Ordinal), Tail(secondRun));
+        r.Add("预热：二启每包都报 cache hit",
+            secondRun.Contains("预热完成：cache hit", StringComparison.Ordinal), Tail(secondRun));
+        PluginRegistry.Stop();
+
+        // errors：真实编译失败的条目带四件套（码 + 位置 + 源码行 + 脱字符）
+        string brokenRoot = Path.Combine(root, "diag-root");
+        WritePlugin(brokenRoot, "diagone", "diagone", requires: null, version: "1.0.0");
+        string compilesBefore = File.ReadAllText(Path.Combine(brokenRoot, "diagone", "Plugin.cs"));
+        File.WriteAllText(Path.Combine(brokenRoot, "diagone", "Plugin.cs"),
+            compilesBefore.Replace("return null;", "return 不存在的名字;", StringComparison.Ordinal),
+            new UTF8Encoding(false));
+
+        PluginRegistry.StartAt(brokenRoot);
+        string brokenErrors = RunCommand("plugins", "errors");
+        r.Add("errors：编译失败条目带码与中文名", brokenErrors.Contains("E130 编译失败", StringComparison.Ordinal), Tail(brokenErrors));
+        r.Add("errors：带包内路径:行:列",
+            ErrorLocationLine(brokenErrors).Contains("Plugin.cs:", StringComparison.Ordinal), ErrorLocationLine(brokenErrors));
+        r.Add("errors：带源码行与脱字符",
+            brokenErrors.Contains("不存在的名字", StringComparison.Ordinal)
+            && brokenErrors.Contains("^", StringComparison.Ordinal), Tail(brokenErrors));
+
+        // errors：环形缓冲只留最近 20 条（直接打 Record，测缓冲本身，不依赖某个编译点重复触发）
+        // 命令只在插件系统起来时可读，所以这一组放在 Stop() 之前
+        for (int i = 0; i < 22; i++)
+        {
+            PluginDiagnostics.Record(new PluginDiagnostic
+            {
+                PluginId = "fifoprobe",
+                Code = PluginErrors.CompileError,
+                Message = "第 " + (i + 1) + " 次",
+            });
+        }
+
+        IReadOnlyList<PluginDiagnostic> snapshot = PluginDiagnostics.Snapshot();
+        r.Add("errors：快照最多留 20 条",
+            snapshot.Count == PluginDiagnostics.Capacity,
+            "实际 " + snapshot.Count + " / 容量 " + PluginDiagnostics.Capacity);
+        r.Add("errors：留下的是最后 20 条（队首第 3 次、队尾第 22 次）",
+            snapshot.Count == PluginDiagnostics.Capacity
+            && snapshot[0].Message == "第 3 次" && snapshot[snapshot.Count - 1].Message == "第 22 次",
+            snapshot.Count == 0 ? "快照为空" : snapshot[0].Message + " → " + snapshot[snapshot.Count - 1].Message);
+        r.Add("errors：累计条数大于快照条数（旧记录被丢）",
+            PluginDiagnostics.TotalRecorded > snapshot.Count,
+            "累计 " + PluginDiagnostics.TotalRecorded + " / 快照 " + snapshot.Count);
+
+        string fullErrors = RunCommand("plugins", "errors");
+        r.Add("errors：满之后输出带「这里只列最近 20 次」",
+            fullErrors.Contains("这里只列最近 20 次", StringComparison.Ordinal), Tail(fullErrors));
+        PluginRegistry.Stop();
+
+        // T12c 数据面：路径口径 Data/plugins/<id>
+        PluginDataStore dataStore = PluginDataStore.For("qqbot");
+        r.Add("数据面：Directory 等于 Data/plugins/<id>",
+            string.Equals(dataStore.Directory, PluginPaths.DataDirectory("qqbot"), StringComparison.Ordinal),
+            dataStore.Directory);
+        PluginDataStore badData = PluginDataStore.For("..");
+        r.Add("数据面：非法 id 返回空路径且不可用", !badData.IsUsable && badData.Directory.Length == 0, badData.Reason);
+
+        // T12b 配置面：写读往返、只改已有键、非法 JSON 按字符串收
+        string configId = "cfgprobe" + Guid.NewGuid().ToString("N")[..6];
+        string configPath = PluginPaths.ConfigFile(configId);
+        Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
+        File.WriteAllText(configPath, """{ "端口": 9000 }""", new UTF8Encoding(false));
+        PluginConfigStore configStore = PluginConfigStore.For(configId);
+        r.Add("配置面：读得到已有的键", string.Equals(configStore.Get("端口"), "9000", StringComparison.Ordinal),
+            configStore.Get("端口") ?? "null");
+        configStore.Set("端口", "9090");
+        r.Add("配置面：能改写已有键",
+            string.Equals(configStore.Get("端口"), "9090", StringComparison.Ordinal), configStore.Get("端口") ?? "null");
+        r.Add("配置面：改完落盘成 JSON", File.Exists(configPath)
+            && File.ReadAllText(configPath, Encoding.UTF8).Contains("9090", StringComparison.Ordinal),
+            File.Exists(configPath) ? File.ReadAllText(configPath, Encoding.UTF8) : "文件不存在");
+        r.Add("配置面：.tmp 中间文件不残留", !File.Exists(configPath + ".tmp"), "存在 .tmp");
+        configStore.Set("新键", "值");
+        r.Add("配置面：新键被拒（只能改已有的键）",
+            !string.Equals(configStore.Get("新键"), "值", StringComparison.Ordinal), configStore.Get("新键") ?? "null");
+        configStore.Set("端口", null);
+        r.Add("配置面：Set(key, null) 删掉这个键", configStore.Get("端口") is null, configStore.Get("端口") ?? "null");
+
+        PluginConfigStore badConfig = PluginConfigStore.For("../etc");
+        r.Add("配置面：id 含路径分隔符时不可用（不许跳出 Config 目录）",
+            !badConfig.IsUsable && badConfig.FilePath.Length == 0, badConfig.Reason);
+    }
+
+    /// <summary>取插件列表里某个插件那一行（行首是 <c>[plugin] &lt;id&gt;</c>）；没有返回空串。</summary>
+    /// <param name="text">控制台全文。</param>
+    /// <param name="id">插件 id。</param>
+    /// <returns>整行文本。</returns>
+    private static string PluginLine(string text, string id)
+    {
+        foreach (string raw in text.Split('\n'))
+        {
+            string line = raw.TrimEnd('\r').TrimStart();
+            if (line.StartsWith("[plugin] " + id + " ", StringComparison.Ordinal)) return line;
+        }
+
+        return string.Empty;
+    }
+
+    /// <summary>取 errors 输出里第一条缩进两格的位置行（包内路径:行:列）。</summary>
+    /// <param name="text">控制台全文。</param>
+    /// <returns>整行文本；没有返回空串。</returns>
+    private static string ErrorLocationLine(string text)
+    {
+        foreach (string raw in text.Split('\n'))
+        {
+            string line = raw.TrimEnd('\r');
+            if (line.StartsWith("  ", StringComparison.Ordinal) && line.Contains("Plugin.cs:", StringComparison.Ordinal))
+            {
+                return line.Trim();
+            }
+        }
+
+        return string.Empty;
     }
 
     private static void TryDelete(string directory)

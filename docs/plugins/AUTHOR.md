@@ -110,7 +110,6 @@ public interface IQqBot
 id 是 `qqbot`、命名空间是 `QqBot` 可以通过，第一段比较不区分大小写。
 导出命名空间里只许放五种东西：`interface`、`enum`、`sealed` 纯数据 `class`、`sealed` 纯数据 `record`、`delegate`；越界的都报 E160（实现类、未 `sealed` 的类、`record struct`、方法、有构造体的类）。
 `interface` 里能跨插件调用的成员只有方法（返回 `void` / `bool` / `string` / `int`，参数最多 2 个且都是 `string`）与只读属性（返回 `bool` / `string` / `int`）。
-接口成员能跨插件用的只有方法（返回 `void` / `bool` / `string` / `int`，参数最多 2 个且都是 `string`）与只读属性（返回 `bool` / `string` / `int`）。
 事件在**门 4 就被拒**，报 E160：「导出命名空间 QqBot 里的 IQqBot.Received 是事件，跨插件不支持。跨插件只有单向调用通道，没有反向回调；请改成方法（提供方收回调、消费者自己轮询），例如 Send 与 LastMessage」；跨插件只有 `Invoke` 一条单向字符串通道，前置无法反向回调消费者，`Action<T>` 之类的委托也传不过去。带 `set` 的属性同样是 E160，轮不到生成器。
 其余越界成员由生成器兜底报错并落 E130：泛型或静态方法 → ZXMGEN021/ZXMGEN027，参数不是 2 个 string → ZXMGEN022，返回类型不在白名单 → ZXMGEN023/ZXMGEN024。规矩是门 4 放行的每种成员生成器都必须能生成，生成器生成不了的门 4 必须拒。
 
@@ -188,15 +187,45 @@ public sealed class WelcomePlugin : IZxmPlugin
 
 ## 六、能做什么、不能做什么
 
-`IPluginContext` 一共五个成员，没有第六个：
+`IPluginContext` 一共七个成员：
 
 | 成员 | 用途 |
 |---|---|
 | `Self` | 读本插件身份 `PluginIdentity`，属性 `Id`、`DisplayName` |
 | `Require(id)` | 取前置 `IPluginService`，未声明或不可用时抛异常，永不返回 null |
 | `Service<T>(id)` | 取前置强类型代理，调用方类上必须有 `[ZxmProxy(id)]` |
+| `Config` | 本插件配置 `IPluginConfig`：`Get(key)` / `Set(key, json)`，落在 `Config/<id>.json` |
+| `Data` | 本插件数据目录 `IPluginData`：`Directory` 给绝对路径，第一次取时创建 |
 | `Track(resource)` | 登记可撤销副作用，退出时逆序 `Dispose` |
 | `Log(message)` | 写一行日志，宿主加 `[plugin:<id>]` 前缀并截断到 500 字 |
+
+### 配置与数据
+
+```csharp
+using ZincXManager.PluginApi; // 提供 IZxmPlugin、IPluginContext、IPluginService、IPluginConfig
+namespace HelloApp;
+public sealed class HelloPlugin : IZxmPlugin
+{
+    private IPluginConfig? _config; // 一次拿住，退出时置空
+    public IPluginService? Enter(IPluginContext ctx)
+    {
+        _config = ctx.Config;
+        string? greeting = _config.Get("greeting");   // 键不存在返回 null
+        _config.Set("greeting", "\"你好\"");           // 值是 JSON 文本：字符串要自己带引号
+        ctx.Log("旧值：" + (greeting ?? "还没有"));
+        ctx.Log("数据目录：" + ctx.Data.Directory);    // <ZXMS 目录>/Data/plugins/<id>/
+        return null;
+    }
+    public void Exit() => _config = null;
+}
+```
+
+1. 键名随插件定，中文也行；值走 JSON 文本通道，序列化由插件自己做（`System.Text.Json` 可直接用）。控制台里敲的值走同一通道：能当 JSON 解析就按 JSON 存（敲 `654321`，文件里是数字 `654321`），否则整段当字符串存。
+2. `Set(key, null)` 删除该键。键不存在时 `Get` 返回 `null`，没有默认值概念。
+3. 只有本插件写过的键才存在。控制台 `config <id>` 能看能改已有键，不能新增，也不能删。
+4. 文件位置 `<ZXMS 目录>/Config/<id>.json`，整份读进内存、整份重写（先落 `.tmp` 再改名）。同一进程里插件看到的与控制台 `config <id>` 看到的是同一份。
+5. 文件坏了不挡启动：根不是 JSON 对象或 JSON 语法错，原文件改名成 `<id>.json.bad`，按空配置起步，日志说明原因。
+6. `ctx.Data.Directory` 是数据目录的绝对路径，宿主保证已创建；放数据库文件、缓存、导出物都在这。
 
 不能做的：不要取玩家、卡片、命令、网络、事件（v1 没有这些能力面）；不要写 `Main` 方法和顶层语句（命中就是 E143）；不要一个包放两个 `IZxmPlugin` 实现（E142）；不要用 `async` / `Task` 跨宿主边界（`Invoke` 是同步调用，挂起的续体会钉住装配上下文）；不要在导出命名空间里放实现类（E160）；不要把领域类型跨插件传，跨边界只过 `string`。
 
@@ -230,7 +259,7 @@ public sealed class WelcomePlugin : IZxmPlugin
 | E163 | `EnterFailed` | `Enter` 抛非依赖类异常；载入期构造抛错 | 把 `Enter` 里的初始化包进 try，或 `Track` 资源 |
 | E164 | `UnloadResidue` | 退出后装配上下文未回收 | 检查是否把宿主对象或静态字段留住；重启 ZXMS 彻底卸载 |
 
-状态怎么读：`plugins` 每行是 `[plugin] <id> <version> <状态>`，状态取「运行中」「待编译」「已关闭」「已关闭（强制）」「编译失败：EXXX」「未通过检查：EXXX」「卸载残留（内存未释放，重启后彻底卸载）」「临时禁用：缺前置 x / 上游已关闭 x / 前置版本不符 / 上游编译失败 x（E130）」。
+状态怎么读：`plugins` 每行是 `[plugin] <id> <version> <状态>`，状态取「运行中」「待编译」「已关闭」「已关闭（强制）」「编译失败：EXXX」「未通过检查：EXXX」「卸载残留（内存未释放，重启后彻底卸载）」「临时禁用：缺前置 x / 上游已关闭 x / 前置版本不符 / 上游编译失败 x（E130）」。清单里 `hotReload` 写 false 的插件，行尾多一个 ` (不热更)`——`reload <id>` 与 `plugins enable` 会拒它，`plugins disable` 不受限。
 模块开关 `fn.plugin` 关闭时，`plugins` 只输出「插件系统未启用（模块 fn.plugin 关闭）」。
 手写改包名不是开关：发现阶段只认 `.zip` 与目录，其它后缀的包直接不出现。
 
@@ -241,7 +270,7 @@ public sealed class WelcomePlugin : IZxmPlugin
 3. 同 id 多份：按路径排序，排在前面的先占 id；后到的 zip 若输给目录，记 `[plugin] {id}：已忽略同名 zip 包（改用目录）`，其余情况报 E103「id 已被占用」。
 4. 关闭 zip 插件：`plugins disable <id>`，包改名为 `hello.zip.dis`，当场停宿主、沿 `requires` 级联下游；重启后仍是关闭态。`plugins enable <id>` 装回原名。
 5. 关闭目录插件：`plugins disable <id>`，改不了名，只记内存态；重启后恢复加载。手写改名不是开关，改后缀只会让包不被发现。
-6. `lib/*.dll` 不进编译文件集，由装配上下文按包内路径载入；只对目录形态生效。把 `.dll` 写进 `files[]` 反而报 E144。
+6. `lib/*.dll` 是自带库通道：编译时连同全量 TPA 一起进引用集，源码可以直接 `using`；运行期按包内那份字节载入，宿主没有同名程序集时命中包内这份。zip 与目录两种形态都支持。把 `.dll` 写进 `files[]` 反而报 E144。
 7. 其它扩展名（`.bak`、`~$`）当不存在；`plugin.json` 与 `.cs` 之外的文件不参与编译。
 8. 包体不设大小上限；编译缓存落在 `plugins/.cache/<id>-<哈希前 8 位>.dll`。
 
@@ -250,8 +279,8 @@ public sealed class WelcomePlugin : IZxmPlugin
 1. `IZxmPlugin.cs` 的 `Exit` 注释写「退出：宿主撤销完所有 Track 资源后调用一次」，实现里是先 `Exit()` 再 `Dispose()` 再清 `Track`；本文按实现写。
 2. `ctx.Service<T>` 的代理工厂表已接线：`PluginRegistry.CreateHost` 用 `ReadProxyFactories` 反射读 `ZincXManager.PluginApi.Generated.PluginBootstrap.ProxyFactories`，`GeneratorSuite` 与真机各验一遍。
 3. E162 目前只有常量定义，没有任何产码点；表里那条是设计意图。
-4. `lib/*.dll` 的加载路由已落地：`PluginLoadContext.BuildLibMap` 在建宿主时按包内路径建「程序集名 → 绝对路径」表，`Load` 命中就用 `LoadFromAssemblyPath`。zip 形态没有真实目录，lib 只对目录形态生效。
-5. `reload`、`plugins info <id>`、`plugins mem`、`plugins errors`、`plugins disable/enable`、`config <插件ID>`：除 `config <插件ID>` 外都已实现。`reload` 全量重扫、`reload <id>` 先编后卸、失败时旧实例继续服役；`hotReload` 为 `false` 的包不许 `reload <id>` 与 `plugins enable`，但 `plugins disable` 照样能关。
-6. `IPluginContext` 没有 `Config` 与 `Data`；方案文档里的这两面还没写进接口。
-7. `PluginIdentity` 只剩 `Id` 与 `DisplayName`（清单里没有 `provides.api` 这个概念）。
-8. 契约 `interface` 里写事件会被门 4 拒（E160）；`03-示例包` 的 `qqbot` 契约已改成 `Send` + `LastMessage`，可直接当前置。
+4. `config <插件ID>` 的交互部分已真机跑通（目录形态与 zip 形态各一次）：表格打印、`<键名> <键值>` 写盘、`exitc` 退出、`config LIBDEMO` 大小写不敏感、`config <不存在的 id>` 报错都有实测记录；坏文件改名 `.bad` 也已真机跑过（把 `Config/libdemo.json` 写成 `[1,2,3]` 起服，日志打 `配置文件根节点不是 JSON 对象，原文件已改名成 libdemo.json.bad，按空配置起步`）。
+5. `lib/*.dll` 两形态都已实测命中包内那份；包内同名多份（`lib/A.dll` 与 `lib/sub/A.dll`）只认先登记的那份，只有源码注释这么说，未实测。
+6. `PluginIdentity` 只剩 `Id` 与 `DisplayName`（F 版没有 api 世代号这个概念）。
+7. 契约 `interface` 里写事件会被门 4 拒（E160）；`03-示例包` 的 `qqbot` 契约已改成 `Send` + `LastMessage`，可直接当前置。
+8. 命令与清单的其它条目都已实现：`reload`、`reload <id>`、`plugins info <id>`、`plugins mem`、`plugins errors`、`plugins disable/enable`、`config`、`config <插件ID>`；`hotReload` 为 `false` 的包不许 `reload <id>` 与 `plugins enable`，但 `plugins disable` 照样能关。清单字段与拒收文案以 `CONTRACT.md` 第八节为准。

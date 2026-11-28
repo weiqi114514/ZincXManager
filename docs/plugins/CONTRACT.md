@@ -18,7 +18,7 @@
 适用范围：
 
 - 本契约只描述源码插件：包内 `.cs` 由宿主现场编译成内存程序集。
-- 包内 `lib/` 下的 `.dll` 不进编译文件集（`PluginSource.IsLibrary`）；目录形态由装配上下文按包内路径载入，zip 形态不加载。
+- 包内 `lib/` 下的 `.dll` 是自带库通道：字节进编译引用集（源码可 `using`），运行期由装配上下文按包内字节 `LoadFromStream` 载入，zip 与目录两种形态都支持（`PluginSource.IsLibrary` / `PluginLoadContext.BuildLibMap`）。
 - 不在本版范围：权限、沙箱、签名、限速、禁用 API 扫描、包体积上限、编译超时、decl 数量与体积限额；能力面（玩家 / 卡片 / 命令 / 网络 / 事件）。
   这些不是「以后补」，是裁决明确不做（`PluginGate` 类注释、`PluginCompiler` 类注释、裁决 64）。
 
@@ -43,7 +43,7 @@ C1  唯一配置开关是 `fn.plugin`，判据 `!ModuleRegistry.IsDisabled(Modul
 C2  包发现按需重扫：启动时与每次 `reload` 都枚举一次 `plugins/` 一级条目，跳过以 `.` 开头的名字（`.cache`、`.tools`）；没有监听或轮询文件变化的路径。
     没有手写后缀约定，没有 FileSystemWatcher。发现阶段只认 `.zip` 与目录；开关由 `plugins disable` / `plugins enable` 执行，zip 形态改包名（`.dis` 是产物，不是作者要记的约定），目录形态只记内存态。
 C3  绝不持有文件句柄：zip 用 `ZipFile.OpenRead` 加 `using` 一次读完即关；目录在打开时整读进内存（`PluginSource.OpenZip` / `OpenDirectory`）。
-C4  全进程只有一份契约类型：`PluginLoadContextCore.Load` 对契约程序集名回 `null`，委托默认上下文；包内 `lib/` 命中时走 `LoadFromAssemblyPath`，其余一律 `null`。
+C4  全进程只有一份契约类型：`PluginLoadContextCore.Load` 对契约程序集名回 `null`，委托默认上下文；包内 `lib/` 命中时按包内字节 `LoadFromStream` 载入自己那份，其余一律 `null`。
 C5  零执行：门禁、契约形态检查、编译全部先于加载；没有「加载后再校验」的路径（`PluginRegistry.StartAt` 的顺序）。
 C6  每个插件一个可回收装配上下文（`new AssemblyLoadContext("plugin:<id>", isCollectible: true)`）。
 C7  卸载残留如实显示：`Unload` 后 `IsAlive` 仍为真就落 `Residue` 状态，不假装成功。
@@ -79,11 +79,24 @@ public interface IZxmPlugin
     void Exit();
 }
 
+public interface IPluginConfig
+{
+    string? Get(string key);
+    void Set(string key, string? json);
+}
+
+public interface IPluginData
+{
+    string Directory { get; }
+}
+
 public interface IPluginContext
 {
     PluginIdentity Self { get; }
     IPluginService Require(string pluginId);
     T Service<T>(string pluginId) where T : class;
+    IPluginConfig Config { get; }
+    IPluginData Data { get; }
     void Track(IDisposable resource);
     void Log(string message);
 }
@@ -101,8 +114,7 @@ public readonly struct PluginIdentity
 {
     public string Id { get; }
     public string DisplayName { get; }
-    public int ApiVersion { get; }
-    public PluginIdentity(string id, string displayName, int apiVersion);
+    public PluginIdentity(string id, string displayName);
 }
 ```
 
@@ -174,9 +186,8 @@ public sealed class PluginDependencyException : Exception
 
 ### Self
 
-- `PluginIdentity` 三个值由宿主从清单填入：`Id` = 清单 `id`，`DisplayName` = 清单 `name`，`ApiVersion` = `0`（`PluginHost` 构造函数恒传 0）。
-- `ApiVersion` 是兼容位。契约面由 `[assembly: Export]` 的命名空间描述，没有 api 世代号。
-- `PluginIdentity` 的 `ApiVersion` 注释仍写「清单里的 provides.api」，与实际取值不符，属过时注释。
+- `PluginIdentity` 两个值由宿主从清单填入：`Id` = 清单 `id`，`DisplayName` = 清单 `name`（`PluginHost` 构造身份时传这两项）。
+- 契约面由 `[assembly: Export]` 的命名空间描述，没有 api 世代号，身份里也没有版本位。
 
 ### Require(string pluginId)
 
@@ -210,6 +221,20 @@ public sealed class PluginDependencyException : Exception
 - 整行形如 `[plugin:{插件id}] {内容}`，`null` 记为 `(null)`。
 - 含前缀超过 `PluginHost.LogMaxChars`（500）字符时，截断并追加 `…`。
 - 一律走 `Logger.Log(LogLevel.Info, ...)`，不打对话框、不碰控制台。
+
+### Config（`IPluginConfig`）
+
+- 一个插件一份文件 `Config/<插件 id>.json`，落在宿主目录下（`PluginPaths.ConfigFile`），宿主整份读进内存；同一进程里插件与控制台 `config <id>` 看到同一份（`PluginConfigStore.Stores`）。
+- `Get(key)`：键不存在或配置面不可用时回 `null`，没有默认值。
+- `Set(key, json)`：`json` 是 JSON 文本，宿主不解释语义——能当 JSON 解析就按 JSON 收，否则整段当字符串收；传 `null` 删除该键；键为空只记日志不写入。
+- 写盘整份重写：先写 `<id>.json.tmp`，再改名覆盖；文件不是 JSON 对象或语法错时，原文件改名成 `<id>.json.bad`，按空配置起步。
+- 文件读不出、写不进都只记日志，不抛给插件、不挡启动。
+
+### Data（`IPluginData`）
+
+- `Directory` 是 `Data/plugins/<插件 id>/` 的绝对路径，第一次取值时 `CreateDirectory`；建目录失败只记一条日志，仍把路径给出去。
+- 宿主启动时确保 `Data/plugins` 存在，新建时记 `[plugin] 已创建插件数据目录 {绝对路径}`。
+- 目录里放什么由插件决定，宿主不扫描、不清理。
 
 ### [ZxmPlugin]
 
@@ -487,7 +512,7 @@ E160 的文案：
 | 4 | 查缓存 `plugins/.cache/<id>-<hash8>.dll`，命中直接回字节 | — |
 | 5 | 每文件一棵语法树，路径用合成名；注入的 decl 每份过 `FilterForExport` | — |
 | 5.5 | 程序形态检查：顶层语句或 `Main` | E143 |
-| 6 | 建 `CSharpCompilation`：`plugin.{id}`、Release、确定性、`allowUnsafe: false`；引用 = 全量 TPA + 契约程序集 | E130（契约程序集不可用） |
+| 6 | 建 `CSharpCompilation`：`plugin.{id}`、Release、确定性、`allowUnsafe: false`；引用 = 全量 TPA + 契约程序集 + 包内 `lib/*.dll` 的字节 | E130（契约程序集不可用） |
 | 6.1 | 驱动三个源生成器 | E130（生成器 Error 折成编译失败） |
 | 6.x | 取编译诊断 | E130 |
 | 7 | Emit 到内存 | E130 |
@@ -500,6 +525,7 @@ E160 的文案：
 - 诊断文案最多列 5 条，超出折叠成一行 `…另有 {n} 条错误未列出`。
 - 诊断里的插件根目录替换成 `<plugins>`。
 - 框架引用集取运行时全量 TPA（`TRUSTED_PLATFORM_ASSEMBLIES`），没有白名单；缺项点名后跳过，不阻断编译。
+- 包内 `lib/` 下的 `.dll` 按字节加进同一份引用集（`MetadataReference.CreateFromImage`），所以插件源码能直接 `using` 自带库；路径与源码通道分开登记，`files[]` 里写 `.dll` 会在第 2 步报 E144。
 - 契约程序集先落到 `plugins/.tools/ZincXManager.PluginApi.dll`，写不进去回落宿主目录；两处都失败才报 E130。
 - 没有限额、没有编译超时、没有禁用 API 扫描。
 
@@ -560,17 +586,17 @@ E160 的文案：
 
 | 命令 | 行为 |
 |---|---|
-| `plugins` | 每个插件一行：`[plugin] {id} {版本} {状态文案}`；版本取自清单，未过门禁显示 `-` |
+| `plugins` | 每个插件一行：`[plugin] {id} {版本} {状态文案}`；版本取自清单，未过门禁显示 `-`；`hotReload` 为 false 的行尾追加 ` (不热更)`，读不到清单的不加 |
 | `plugins info <id>` | 八项正文：首行 `{清单 name}（{id}）`，`简介` / `版本` / `加载器版本` / `热重载`，随后 `前置` / `后置` / `包含库` 三段；空段打 `无` |
-| `plugins mem` | 每个插件一行：`[plugin] {id} 状态={状态文案} 宿主={有\|无} 装配上下文={存活\|已回收}` |
-| `plugins errors` | 每个失败插件一行 `[{id}] {码} {中文名}`，Detail 按行拆、每行缩进两格；只收 `Rejected` / `CompileFailed` / `Residue` |
+| `plugins mem` | 只列「有宿主」或「装配上下文还活着」的插件：首行 `插件内存`、空行，每行 `  {id}` + 体积，末行 `合计 {体积}`；非运行中（有上下文但没宿主）的行尾多一句 `⚠ 已关闭但未回收`（`ResidueNotice`，`PluginRegistry.cs:46`）；全都没有时 `[plugin] 没有占着内存的插件` |
+| `plugins errors` | 读环形缓冲（最近 20 条），每条四件套：`[{id}] {码} {中文名}`、位置缩两格、源码行缩四格加脱字符、Detail 按行拆每行缩两格；超 20 条时末尾补一句 `（累计 {n} 次失败，这里只列最近 {m} 次）` |
 | `plugins disable <id>` | 关：zip 改名为 `{原名}.dis`，目录形态记内存态；卸宿主并沿 `requires` 级联下游 |
 | `plugins disable <id> -f` | 同上，宿主走 `ForceExit()`：跳过 `Exit` / `Dispose` / `Track` |
 | `plugins enable <id>` | 开：装回原名、清内存标记、重新过门禁载入，再一次拓扑传播拉起等待中的下游 |
 | `reload` | 全量重扫：`Stop()` 后重新发现并加载，收尾 `[plugin] 重扫完成：发现 {n} 个包，运行 {m} 个` |
 | `reload <id>` | 只重编重载一个，先编后卸；失败一律「旧实例继续服役」 |
-| `config` | 全局配置模式，参数被忽略 |
-| `config <插件ID>` | **当前未实现**，行为与 `config` 相同 |
+| `config` | 全局配置模式 |
+| `config <插件ID>` | 插件配置模式：表格 `插件配置项({id};只能改已有的键,不能增删):` + 键名 / 当前值两列，模式内 `<键名> <键值>` 改值（值取到行尾）、`exitc` 退出；id 大小写不敏感，找不到打 `没有这个插件:{id}(输入 plugins 看插件清单)` |
 
 加载器版本取清单 `loader` 数组，整数 N 映射成 `N.0`，多个用 ` / ` 连接。后置段条目尾巴可能带 ` (已禁用)`：该下游状态是 `Stopped`、`StoppedForced`、`WaitingDeps`、`Rejected`、`CompileFailed` 之一就加。
 
@@ -613,12 +639,12 @@ E160 的文案：
 
 | 项 | 状态 |
 |---|---|
-| `hotReload` 的 `true` / `false` 分支 | 运行期有三处消费者：`ReloadOne` 拒 `reload <id>`、`EnablePlugin` 拒 `plugins enable`、`PrintInfo` 打出 `热重载` 允许 / 不允许；`plugins disable` 不受限 |
+| `hotReload` 的 `true` / `false` 分支 | 运行期有四处消费者：`ReloadOne` 拒 `reload <id>`、`EnablePlugin` 拒 `plugins enable`、`PrintInfo` 打出 `热重载` 允许 / 不允许、`PrintStatus` 在行尾标 ` (不热更)`（`HotReloadOf` 读不到清单时按允许算，不标）；`plugins disable` 不受限 |
 | 文件名开关 | 发现阶段只认 `.zip` 与目录；`.dis` 是 `plugins disable` 的产物，`plugins enable` 负责装回 |
 | `PluginRegistry.Stop()` | 由 `reload`（`ReloadAll`）调用；全量重扫走这条路径 |
 | `E161` / 消费者 `using` 校验 | 由 `PluginCompiler` 第 5.1 步调用 `DeclContract.CheckConsumerUsings` |
 | `E162` | 常量已定义，产品代码里没有使用点 |
-| `config <插件ID>` | 未实现，参数被忽略，行为与 `config` 相同 |
+| `config <插件ID>` | 已接线：`ZxmsCommands.EnterPluginConfig` 按 id 进插件配置模式；配置模式下的整行由 `CommandHandler.LineInterceptor` 接管（`Program.cs` 接线），不再当命令分发 |
 
 ## 十六、错误码表
 
@@ -676,17 +702,28 @@ E160 的文案：
 | 2026-11-22 | 新增 `[ZxmPlugin]` 标记特性 | 兼容 | 入口发现用；无参数、不授予能力、不影响 Enter/Exit |
 | 2026-11-22 | `ZxmServiceAttribute.PluginId` / `ZxmProxyAttribute.PluginId` 只读属性与公开构造 | 实现必需 | 第六节代码块按签名书写；成员语义不变 |
 | 2026-11-22 | 两个特性标 `Inherited = false`（`ZxmProxyAttribute` 另带 `AllowMultiple = true`） | 语义澄清 | 派生类不继承服务/代理声明，避免跨类型串味 |
-| 2026-11-25 | F 版：删 Api 与 provides，改 export 标记 + 4 门 + 21 码表 | 破坏 | 见下 |
+| 2026-11-25 | F 版：删 Api 与旧声明字段，改 export 标记 + 4 门 + 21 码表 | 破坏 | 见下 |
+| 2026-11-28 | `IPluginContext` 增 `Config` 与 `Data`；新增 `IPluginConfig` / `IPluginData` | 兼容 | 接口由宿主实现，插件只消费；见下 |
+| 2026-11-28 | `PluginIdentity` 去掉 api 世代号字段与三参构造 | 破坏 | 兼容位随 api 世代号一起删；见下 |
+| 2026-11-28 | `lib/*.dll` 进编译引用集，运行期按包内字节加载（zip 与目录都支持） | 兼容 | 见下 |
+| 2026-11-28 | `config <插件ID>` 从「参数被忽略」改为进插件配置模式 | 兼容 | 见下 |
 
 F 版删掉的内容，逐条列出以便回溯：
 
-- `provides.api` / `provides.decl` / `api 世代号`：契约面改由 `[assembly: Export]` 的命名空间描述；`requires[]` 只留 `{id, version}`，`version` 比前置自身版本。
+- 旧清单的 `api` / `decl` 声明字段与 api 世代号：契约面改由 `[assembly: Export]` 的命名空间描述；`requires[]` 只留 `{id, version}`，`version` 比前置自身版本。
 - `ZxmServiceAttribute.Api` 成员：已不存在。
-- 八道门 → 四道门；门 6 限额、门 7 files 路径复查、门 8 provides 一致全部删除。
+- 八道门 → 四道门；门 6 限额、门 7 files 路径复查、门 8 声明一致全部删除。
 - 错误码 E105（包不安全）、E120（decl 非法）、E121（decl 超限）、E131（超行数）、E132（超时）、E133（通道混用，已并入 E144）、E150–E156（禁用 API 七码）全部删除。
 - `Enter` 失败的错误码从 E161 改为 E163；E161 改义为「用了未声明命名空间」。E144 改义为通道混用。E145 改义为双向校验。
 - 卸载顺序改为「先 `Exit` 再 `Dispose` 再逆序 Track」，删掉「清空本插件注册的全部命令名」一步。
 - 删掉「`HasProgramShape` 禁 Main」的旧说法，改为 E143 的两种文案。
+
+2026-11-28 的变更，逐条：
+
+- `IPluginContext` 加 `Config`（`IPluginConfig`）与 `Data`（`IPluginData`）：插件有自己的一份配置文件 `Config/<id>.json` 与数据目录 `Data/plugins/<id>/`，语义见第七节。
+- `PluginIdentity` 去掉 api 世代号字段：F 版没有 api 世代号，兼容位没有取值来源（`PluginIdentity.cs` 只有 `Id` 与 `DisplayName`）。
+- `lib/*.dll`：从「不进编译文件集、只对目录形态生效」改为「字节进编译引用集（源码可 `using`）+ 运行期 `LoadFromStream` 按包内字节加载」，zip 与目录统一（`PluginCompiler` 第 6 步、`PluginLoadContext.BuildLibMap`）。
+- `config <插件ID>`：按 id 进插件配置模式，模式内的行由 `CommandHandler.LineInterceptor` 接管。
 
 ## 十九、一句话
 
