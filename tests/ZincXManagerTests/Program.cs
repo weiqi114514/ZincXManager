@@ -769,9 +769,35 @@ if (SuiteFilter.Want()) {
     var aotMs = Path.Combine(pack, "2-子服务端 ZXMS");
     var aotCli = Path.Combine(pack, "3-客户端 ZXMC");
     var aotLic = Path.Combine(pack, "4-许可证工具 ZXMTL");
+    var publish = Path.GetFullPath(Path.Combine(DebugMs, "..", "..", "..", "..", "publish"));
+
+    static string? ReadProductVersion(string path)
+    {
+        var version = File.Exists(path) ? FileVersionInfo.GetVersionInfo(path).ProductVersion : null;
+        return string.IsNullOrWhiteSpace(version) ? null : version;
+    }
 
     try
     {
+        foreach (var (publishFolder, packFolder, executable) in new[]
+        {
+            ("ZXMOS-win-x64", aotOs, "ZincXManagerOServer.exe"),
+            ("ZXMS-win-x64", aotMs, "ZincXManagerServer.exe"),
+            ("ZXMC-win-x64", aotCli, "ZincXManagerClient.exe"),
+            ("ZXMTL-win-x64", aotLic, "ZincXManagerLicTool.exe"),
+            ("Tests-win-x64", Path.Combine(pack, "5-全量测试 ZincXManagerTests"), "ZincXManagerTests.exe"),
+        })
+        {
+            var packVersion = ReadProductVersion(Path.Combine(packFolder, executable));
+            var publishVersion = ReadProductVersion(Path.Combine(publish, publishFolder, executable));
+            var versions = $"pack：{packVersion ?? "缺失"}；publish：{publishVersion ?? "缺失"}。";
+            if (packVersion is null || publishVersion is null)
+                throw new InvalidOperationException($"{executable} 缺少文件或版本。{versions}补齐产物后重跑套件 9。");
+            if (!string.Equals(packVersion, publishVersion, StringComparison.Ordinal))
+                throw new InvalidOperationException($"{executable} 版本不一致。{versions}从 publish 同步到 pack 后重跑套件 9。");
+            r.Add($"{executable} 版本一致", true, versions);
+        }
+
         // 先清掉上次跑剩的客户端 / 服务端:它们会占着单实例互斥和端口
         foreach (var proc in Process.GetProcessesByName("ZincXManagerClient").Concat(Process.GetProcessesByName("ZincXManagerOServer")))
         {
@@ -784,11 +810,22 @@ if (SuiteFilter.Want()) {
 
         r.Add("AOT 包四个目录都在",
             Directory.Exists(aotOs) && Directory.Exists(aotMs) && Directory.Exists(aotCli) && Directory.Exists(aotLic));
+        // 按 NTFS 名字序取第一个 exe 会误测 ZincXManagerChat.exe（106.6 MB）。
+        var serverExeExists = File.Exists(Path.Combine(aotMs, "ZincXManagerServer.exe"));
+        var serverDllExists = File.Exists(Path.Combine(aotMs, "ZincXManagerServer.dll"));
+        var serverDllCount = Directory.GetFiles(aotMs, "*.dll", SearchOption.TopDirectoryOnly).Length;
+        var serverLibExists = Directory.Exists(Path.Combine(aotMs, "lib"));
+        // 实测 195（2026-11-29，非单文件 R2R win-x64），按 9 折留版本间余量。
+        const int minServerDllCount = 175;
+        r.Add("子服务端采用非单文件平铺布局",
+            serverExeExists && serverDllExists && serverDllCount >= minServerDllCount && !serverLibExists,
+            $"主 exe：{(serverExeExists ? "存在" : "缺失")}；主 DLL：{(serverDllExists ? "存在" : "缺失")}；" +
+            $"顶层 DLL：{serverDllCount}（至少 {minServerDllCount}）；lib 目录：{(serverLibExists ? "存在" : "不存在")}");
+
         // 客户端带 2~3 个原生渲染库(SkiaSharp 之类)是正常的,其余端必须是干净单文件
-        // 子服务端例外:契约程序集是 ExcludeFromSingleFile,必须落在 exe 旁边供插件编译期引用
         foreach (var (name, p, allowDll) in new[]
         {
-            ("官方服务端", aotOs, 0), ("子服务端", aotMs, 1), ("客户端", aotCli, 3), ("许可证工具", aotLic, 0),
+            ("官方服务端", aotOs, 0), ("客户端", aotCli, 3), ("许可证工具", aotLic, 0),
         })
         {
             var exe = Directory.GetFiles(p, "*.exe").FirstOrDefault();
