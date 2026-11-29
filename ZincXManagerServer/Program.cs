@@ -2041,6 +2041,7 @@ internal static partial class Program
         // 命令归属已关闭模块时的统一拒绝:命令处理器每次分发都先问它一句
         cmd.CommandBlocked = ModuleRegistry.CommandBlocked;
 
+        cmd.Register("exit", _ => ExitServer(), "退出程序", "exit");
         cmd.Start();
         Logger.Log(LogLevel.Info, "启动成功");
 
@@ -2052,6 +2053,27 @@ internal static partial class Program
         {
             // 进程退出前让装配过的模块各自收尾(聊天宿主进程 / 长连接),别留到被系统强杀
             ModuleRegistry.UnloadAll();
+        }
+    }
+
+    private static void ExitServer()
+    {
+        Logger.Log(LogLevel.Info, "[Command] 收到退出命令，正在退出...");
+        try
+        {
+            // 作者回调与 ALC 回收均可能阻塞，不能让退出命令无限等待。
+            if (!Task.Run(PluginRegistry.Stop).Wait(TimeSpan.FromSeconds(5)))
+            {
+                Logger.Log(LogLevel.Warning, "[plugin] 插件退出超过 5 秒，继续关闭 ZXMS");
+            }
+        }
+        catch (AggregateException ex)
+        {
+            Logger.Log(LogLevel.Error, $"[plugin] 插件退出失败，继续关闭 ZXMS：{ex.GetBaseException().Message}");
+        }
+        finally
+        {
+            Environment.Exit(0);
         }
     }
 
