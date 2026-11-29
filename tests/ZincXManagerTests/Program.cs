@@ -810,17 +810,22 @@ if (SuiteFilter.Want()) {
 
         r.Add("AOT 包四个目录都在",
             Directory.Exists(aotOs) && Directory.Exists(aotMs) && Directory.Exists(aotCli) && Directory.Exists(aotLic));
-        // 按 NTFS 名字序取第一个 exe 会误测 ZincXManagerChat.exe（106.6 MB）。
+        // ZXMS 是「单文件 exe + lib\ 引用库」：插件编译要的框架程序集从 lib\ 取，
+        // 根目录只该留契约程序集一份 dll（它在 ExcludeFromSingleFile 里，必须挨着 exe）。
         var serverExeExists = File.Exists(Path.Combine(aotMs, "ZincXManagerServer.exe"));
-        var serverDllExists = File.Exists(Path.Combine(aotMs, "ZincXManagerServer.dll"));
-        var serverDllCount = Directory.GetFiles(aotMs, "*.dll", SearchOption.TopDirectoryOnly).Length;
-        var serverLibExists = Directory.Exists(Path.Combine(aotMs, "lib"));
-        // 实测 195（2026-11-29，非单文件 R2R win-x64），按 9 折留版本间余量。
-        const int minServerDllCount = 175;
-        r.Add("子服务端采用非单文件平铺布局",
-            serverExeExists && serverDllExists && serverDllCount >= minServerDllCount && !serverLibExists,
-            $"主 exe：{(serverExeExists ? "存在" : "缺失")}；主 DLL：{(serverDllExists ? "存在" : "缺失")}；" +
-            $"顶层 DLL：{serverDllCount}（至少 {minServerDllCount}）；lib 目录：{(serverLibExists ? "存在" : "不存在")}");
+        var serverRootDlls = Directory.GetFiles(aotMs, "*.dll", SearchOption.TopDirectoryOnly);
+        var contractAtRoot = serverRootDlls.Length == 1
+            && string.Equals(Path.GetFileName(serverRootDlls[0]), "ZincXManager.PluginApi.dll", StringComparison.OrdinalIgnoreCase);
+        var serverLibPath = Path.Combine(aotMs, "lib");
+        var serverLibDllCount = Directory.Exists(serverLibPath)
+            ? Directory.GetFiles(serverLibPath, "*.dll", SearchOption.TopDirectoryOnly).Length
+            : 0;
+        // 实测 179（2026-11-29，单文件 + 精简 lib / r2r 镜像已剔），按 175 留版本间余量。
+        const int minServerLibDllCount = 175;
+        r.Add("子服务端是单文件 exe + lib 引用库",
+            serverExeExists && contractAtRoot && serverLibDllCount >= minServerLibDllCount,
+            $"主 exe：{(serverExeExists ? "存在" : "缺失")}；顶层 DLL：{serverRootDlls.Length}（只该有契约程序集）；" +
+            $"lib DLL：{serverLibDllCount}（至少 {minServerLibDllCount}）");
 
         // 客户端带 2~3 个原生渲染库(SkiaSharp 之类)是正常的,其余端必须是干净单文件
         foreach (var (name, p, allowDll) in new[]
