@@ -223,6 +223,8 @@ if (-not $SkipLinux) {
         param($pairs, $outDir, $distro, $force)
         foreach ($lp in $pairs) {
             $name = $lp.Name; $project = $lp.Project; $hash = $lp.Hash
+            # 旧的平铺产物可能已有相同源码指纹。
+            if ($name -eq 'ZXMS') { $hash += '|single-file-lib' }
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
             $target = Join-Path $outDir "$name-linux-x64"
             $stamp = Join-Path $target '.buildhash'
@@ -243,7 +245,69 @@ if (-not $SkipLinux) {
 
             # B 方案:ZXMS 走 R2R,ZXMC 仍 AOT(理由同 Windows 分支)
             $aotFlag = if ($name -eq 'ZXMS') { 'false' } else { 'true' }
-            wsl -d $distro -- bash -lc "dotnet publish '$wslProj' -c Release -f net10.0 -r linux-x64 -p:PublishAot=$aotFlag --artifacts-path '$arc' -o '$wslOut' --nologo" *> $log
+            if ($name -eq 'ZXMS') {
+                $linuxPublish = @'
+set -euo pipefail
+project=$1
+artifacts=$2
+out=$3
+publish_args=("$project" -c Release -f net10.0 -r linux-x64 "-p:PublishAot=$4"
+    -p:PublishSingleFile=true --artifacts-path "$artifacts" --nologo
+    "-p:RestoreSources=$(dirname "$(dirname "$project")")/_qa/lib-layout/feed")
+timeout -k 5s 595s dotnet publish "${publish_args[@]}" -o "$out"
+
+# 解包副本不能替代正式产物，否则插件目录会随 AppContext.BaseDirectory 移到解包目录。
+work=$(mktemp -d /tmp/zxm-lib-extract.XXXXXXXX)
+probe_pid=
+cleanup() {
+    if [[ -n $probe_pid ]]; then
+        kill -TERM "$probe_pid" 2>/dev/null || true
+        wait "$probe_pid" 2>/dev/null || true
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+timeout -k 5s 595s dotnet publish "${publish_args[@]}" -p:IncludeAllContentForSelfExtract=true -o "$work/probe"
+cd "$work/probe"
+printf '%s\n' 'name=lib-probe' 'configver=2' 'connectOS=0' 'linkname=0' \
+    "czport=$((21500 + RANDOM % 400))" 'chatenabled=0' 'machine.require=1' > config.ini
+DOTNET_BUNDLE_EXTRACT_BASE_DIR="$work/bundle" ZXM_NO_SINGLE_INSTANCE=1 \
+    timeout -k 3s 120s ./ZincXManagerServer </dev/null > "$work/probe.out" 2> "$work/probe.err" &
+probe_pid=$!
+
+# 宿主先解包到临时目录，再原子改名。必须在宿主退出前复制正式目录。
+shopt -s nullglob
+mkdir "$out/lib"
+for (( attempt=0; attempt<300; attempt++ )); do
+    for candidate in "$work/bundle/ZincXManagerServer/"*/; do
+        name=${candidate%/}
+        name=${name##*/}
+        if [[ $name =~ ^[[:xdigit:]]{4}$ || $name == *.tmp ]]; then continue; fi
+        dlls=("$candidate"*.dll)
+        if ((${#dlls[@]})); then
+            cp -- "${dlls[@]}" "$out/lib/"
+            break 2
+        fi
+    done
+    if ! kill -0 "$probe_pid" 2>/dev/null; then break; fi
+    sleep 0.4
+done
+rm -f -- "$out/lib/"*.r2r.dll
+references=("$out/lib/"*.dll)
+if ((${#references[@]} < 170)); then
+    tail -n 10 "$work/probe.out" "$work/probe.err" >&2
+    printf 'lib 装配后 DLL 数异常：%s\n' "${#references[@]}" >&2
+    exit 1
+fi
+rm -f -- "$out/"*.pdb "$out/"*.xml
+printf 'lib/ %s 个 DLL\n' "${#references[@]}"
+'@
+                wsl -d $distro --exec bash -c $linuxPublish -- $wslProj $arc $wslOut $aotFlag *> $log
+            } else {
+                wsl -d $distro -- bash -lc "dotnet publish '$wslProj' -c Release -f net10.0 -r linux-x64 -p:PublishAot=$aotFlag --artifacts-path '$arc' -o '$wslOut' --nologo" *> $log
+            }
             if ($LASTEXITCODE -ne 0) {
                 Get-Content $log -Tail 12 | ForEach-Object { Write-Host $_ -ForegroundColor Red }
                 throw "$name linux publish 失败(日志:$log)"
@@ -251,7 +315,7 @@ if (-not $SkipLinux) {
             Remove-Item $log -Force -ErrorAction SilentlyContinue
             Get-ChildItem $target -Filter *.dbg -File -ErrorAction SilentlyContinue | Remove-Item -Force
             $hash | Set-Content $stamp -Encoding ASCII
-            $size = [math]::Round((Get-ChildItem $target -File | Measure-Object Length -Sum).Sum / 1MB, 1)
+            $size = [math]::Round((Get-ChildItem $target -File -Recurse:($name -eq 'ZXMS') | Measure-Object Length -Sum).Sum / 1MB, 1)
             Write-Host ("    {0,-6} {1,5:N1}s  {2} MB (linux)" -f $name, $sw.Elapsed.TotalSeconds, $size) -ForegroundColor DarkGray
         }
     }
@@ -276,7 +340,11 @@ $winProjects | ForEach-Object -Parallel {
     # csproj 里 ZXMS 写的是 PublishAot=false,但命令行会压过 csproj,所以必须按项目显式传。
     # Tests 同 ZXMS:它要跑同一条插件编译管线与 ALC,且引用了 netstandard2.0 生成器(AOT 报 NETSDK1207)。
     $aotFlag = if ($_.Name -in @('ZXMS', 'Tests')) { 'false' } else { 'true' }
-    dotnet publish $_.Project -c Release -f net10.0 -r win-x64 -p:PublishAot=$aotFlag --artifacts-path $arc -o $target --nologo *> $log
+    # ZXMS 出单文件 exe:插件编译要的框架引用由同目录 lib\ 提供。csproj 那条 PublishSingleFile 不同会话改过,
+    # 命令行显式传才稳(命令行压过 csproj)。
+    # 数组要包一层 @(:if 块的单元素输出会被拆成标量,再 @ 展开就会逐字符拆开)
+    $sfArgs = @(if ($_.Name -eq 'ZXMS') { '-p:PublishSingleFile=true' })
+    dotnet publish $_.Project -c Release -f net10.0 -r win-x64 -p:PublishAot=$aotFlag @sfArgs --artifacts-path $arc -o $target --nologo *> $log
     if ($LASTEXITCODE -ne 0) {
         Get-Content $log -Tail 12 | ForEach-Object { Write-Host $_ -ForegroundColor Red }
         throw "$($_.Name) publish 失败(日志:$log)"
@@ -310,6 +378,100 @@ if ((Test-Path $chatProject) -and ($winNames -contains 'ZXMS') -and (Test-Path $
     Info "ZincXManagerChat.exe  $chatSize MB"
 } else {
     Step "2.5/7 跳过聊天后端"
+}
+
+# ---------------- 2.6/7 ZXMS lib 装配 ----------------
+# 单文件下 TPA 指向 exe 内部,File.Exists 全 false,Roslyn 拿不到框架程序集,插件全报 CS0518。
+# lib\ 里的 dll 只给 Roslyn 当引用库,不参与运行时加载(宿主仍从 exe 内的 bundle 加载)。
+# 解包必须另发一份带 IncludeAllContentForSelfExtract 的副本、跑一次:正式 exe 不能带那个开关,
+# 带了解包开关运行期会把 AppContext.BaseDirectory 搬到 %TEMP%\,plugins\ 与 logs\ 全跑偏。
+if (($winNames -contains 'ZXMS') -and (Test-Path $zxmsWin)) {
+    Step "2.6/7 ZXMS lib 装配(从单文件 exe 解包取 Roslyn 引用库)"
+    $sfArc = Join-Path $out '_arc_ZXMS_sfx'
+    $sfOut = Join-Path $out '_zxms_sfx'
+    $bundleRoot = Join-Path $out '_zxms_bundle'
+    foreach ($d in @($sfArc, $sfOut, $bundleRoot)) {
+        if (Test-Path $d) { Remove-Item $d -Recurse -Force }
+    }
+    New-Item -ItemType Directory -Path $sfOut -Force | Out-Null
+    $sfLog = Join-Path $out '_log_ZXMS_sfx.txt'
+    $sfProj = Join-Path $root 'ZincXManagerServer\ZincXManagerServer.csproj'
+    dotnet publish $sfProj -c Release -f net10.0 -r win-x64 -p:PublishAot=false -p:PublishSingleFile=true `
+        -p:IncludeAllContentForSelfExtract=true --artifacts-path $sfArc -o $sfOut --nologo *> $sfLog
+    if ($LASTEXITCODE -ne 0) {
+        Get-Content $sfLog -Tail 20 | Out-Host
+        throw 'ZXMS 解包副本 publish 失败'
+    }
+    Remove-Item $sfLog -Force -ErrorAction SilentlyContinue
+
+    # 解包只要程序起来一次;缺 connectOS=0 会停在「输入1/0」等 stdin,看起来起来了其实没解包
+    $probePort = 21000 + (Get-Random -Minimum 500 -Maximum 900)
+    $cfgPath = Join-Path $sfOut 'config.ini'
+    [IO.File]::WriteAllLines($cfgPath, @(
+        'name=lib-probe'
+        'connectOS=0'
+        'configver=2'
+        'officialcheck=0'
+        "czport=$probePort"
+        'machine.require=1'
+    ))
+    $probeExe = Join-Path $sfOut 'ZincXManagerServer.exe'
+    if (-not (Test-Path $probeExe)) { throw "解包副本产物缺失:$probeExe" }
+
+    $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = $bundleRoot
+    $probe = $null
+    $libDir = Join-Path $zxmsWin 'lib'
+    $probeOut = Join-Path $sfOut '_probe.out'
+    $probeErr = Join-Path $sfOut '_probe.err'
+    if (Test-Path $libDir) { Remove-Item $libDir -Recurse -Force }
+    New-Item -ItemType Directory -Path $libDir -Force | Out-Null
+    try {
+        $probe = Start-Process -FilePath $probeExe -WorkingDirectory $sfOut -PassThru -WindowStyle Hidden `
+            -RedirectStandardOutput $probeOut -RedirectStandardError $probeErr
+        # 宿主先在 4 位十六进制的临时目录里解包,解完再改名成正式随机名;临时名不能拿来拷
+        $deadline = (Get-Date).AddSeconds(120)
+        $copied = 0
+        while ((Get-Date) -lt $deadline) {
+            $cands = @(Get-ChildItem $bundleRoot -Directory -ErrorAction SilentlyContinue |
+                ForEach-Object { Get-ChildItem $_.FullName -Directory -ErrorAction SilentlyContinue } |
+                Where-Object { $_.Name -notmatch '^[0-9a-f]{4}$' -and $_.Name -notlike '*.tmp' })
+            foreach ($cand in $cands) {
+                $src = @(Get-ChildItem $cand.FullName -File -Filter '*.dll' -ErrorAction SilentlyContinue)
+                if ($src.Count -lt 150) { continue }
+                try {
+                    $src | Copy-Item -Destination $libDir -Force -ErrorAction Stop
+                } catch {
+                    # 解包目录可能正在改名/被清,下一轮重找
+                }
+                $copied = @(Get-ChildItem $libDir -File -Filter '*.dll' -ErrorAction SilentlyContinue).Count
+                if ($copied -ge 150) { break }
+            }
+            if ($copied -ge 150) { break }
+            Start-Sleep -Milliseconds 400
+        }
+        if ($copied -lt 150) {
+            $alive = if ($probe.HasExited) { "已退出,退出码 $($probe.ExitCode)" } else { '还在跑' }
+            $dump = @(Get-ChildItem $bundleRoot -Directory -Recurse -ErrorAction SilentlyContinue |
+                ForEach-Object { "$($_.FullName)  dll=$((Get-ChildItem $_.FullName -File -Filter '*.dll' -ErrorAction SilentlyContinue).Count)" })
+            if (Test-Path $probeErr) { try { Get-Content $probeErr -Tail 10 | Out-Host } catch { } }
+            throw "解包取 dll 失败(拿到 $copied 个);宿主$alive;目录:`n$($dump -join "`n")"
+        }
+    } finally {
+        if ($probe -and -not $probe.HasExited) { Stop-Process -Id $probe.Id -Force -ErrorAction SilentlyContinue }
+        Remove-Item Env:\DOTNET_BUNDLE_EXTRACT_BASE_DIR -ErrorAction SilentlyContinue
+    }
+
+    # 复合 R2R 镜像(RTR0)在 bundle 里是独立条目,R2R 原生代码已跟着宿主 dll 走;删掉省 100 MB 以上,
+    # 实测插件照样编译通过
+    Get-ChildItem $libDir -Filter '*.r2r.dll' -File | Remove-Item -Force
+    # 根目录只留 exe + 契约程序集(契约是 ExcludeFromSingleFile,单文件下必须在 exe 旁边)
+    Get-ChildItem $zxmsWin -File -Filter '*.pdb' | Remove-Item -Force -ErrorAction SilentlyContinue
+    Remove-Item (Join-Path $zxmsWin 'ZincXManager.PluginApi.xml') -Force -ErrorAction SilentlyContinue
+    $libCount = (Get-ChildItem $libDir -Filter '*.dll' -File).Count
+    if ($libCount -lt 170) { throw "lib 装配后 dll 数异常:$libCount" }
+    $libMb = [math]::Round((Get-ChildItem $libDir -File | Measure-Object Length -Sum).Sum / 1MB, 1)
+    Info "lib\ $libCount 个 dll  $libMb MB"
+    Remove-Item $sfArc, $sfOut, $bundleRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 # ---------------- 3/7 等 Linux job ----------------
@@ -464,9 +626,20 @@ if (-not $SkipInstaller) {
         if (-not (Test-Path $src)) { Warn "跳过 $name zip(源目录缺失:$src)"; continue }
         $zip = Join-Path $pkgDir $zipName
         if (Test-Path $zip) { Remove-Item $zip -Force }
-        $files = Get-ChildItem $src -File | Where-Object { $_.Extension -ne '.pdb' }
+        # lib\ 必须整目录进包:ZXMS 单文件形态下插件编译靠它。直接喂子目录里的文件给
+        # Compress-Archive 会被摊平到包根,所以先拼一个暂存目录再整包压。
+        $zipStage = Join-Path $out "stage\zip-$name"
+        if (Test-Path $zipStage) { Remove-Item $zipStage -Recurse -Force }
+        New-Item -ItemType Directory -Path $zipStage -Force | Out-Null
+        Get-ChildItem $src -File | Where-Object { $_.Extension -ne '.pdb' } | Copy-Item -Destination $zipStage -Force
+        $srcLib = Join-Path $src 'lib'
+        if (Test-Path $srcLib) {
+            Copy-Item $srcLib -Destination $zipStage -Recurse -Force
+        }
+        $files = Get-ChildItem $zipStage -File
         if (-not $files) { Warn "跳过 $name zip(源目录为空)"; continue }
-        Compress-Archive -Path $files.FullName -DestinationPath $zip -CompressionLevel Optimal
+        Compress-Archive -Path (Join-Path $zipStage '*') -DestinationPath $zip -CompressionLevel Optimal
+        Remove-Item $zipStage -Recurse -Force -ErrorAction SilentlyContinue
         $script:generatedPackages.Add($zip)
         Info $zipName
     }
@@ -638,7 +811,23 @@ foreach ($name in $map.Keys) {
     if (-not (Test-Path $src)) { Warn "$($map[$name]) 源目录缺失:$src"; continue }
     $dst = Join-Path $Desktop $map[$name]
     New-Item -ItemType Directory -Path $dst -Force | Out-Null
-    Get-ChildItem $src -File -Include *.exe, *.dll, *.pdb, *.MD -Recurse | Copy-Item -Destination $dst -Force
+    # 只拷顶层 + lib\ 整目录:老写法 -Recurse 会把 lib 里的 dll 摊回根目录,单文件形态就废了
+    if ($name -eq 'ZXMS') {
+        # 换形态后根目录不该再有平铺 dll / pdb;清掉旧形态同步留下的残留(契约程序集必须留)
+        Get-ChildItem $dst -File -Filter '*.dll' |
+            Where-Object { $_.Name -ne 'ZincXManager.PluginApi.dll' } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+        Get-ChildItem $dst -File -Filter '*.pdb' | Remove-Item -Force -ErrorAction SilentlyContinue
+        Remove-Item (Join-Path $dst 'ZincXManager.PluginApi.xml') -Force -ErrorAction SilentlyContinue
+    }
+    Get-ChildItem $src -File | Where-Object { $_.Extension -in '.exe', '.dll', '.pdb', '.MD' } | Copy-Item -Destination $dst -Force
+    $srcLib = Join-Path $src 'lib'
+    if (Test-Path $srcLib) {
+        $dstLib = Join-Path $dst 'lib'
+        if (Test-Path $dstLib) { Remove-Item $dstLib -Recurse -Force }
+        New-Item -ItemType Directory -Path $dstLib -Force | Out-Null
+        Get-ChildItem $srcLib -File | Copy-Item -Destination $dstLib -Force
+    }
     Info $map[$name]
 }
 
