@@ -497,7 +497,30 @@ internal sealed class PluginHost : IDisposable
                 $"前置插件 {pluginId} 尚未提供可用服务：{upstream.Describe()}");
         }
 
-        return service;
+        return new ObservedService(pluginId, service);
+    }
+
+    /// <summary>为裸调用与生成代理记录前置服务异常，不改变调用结果。</summary>
+    private sealed class ObservedService(string pluginId, IPluginService service) : IPluginService
+    {
+        /// <inheritdoc />
+        public string PluginId => service.PluginId;
+
+        /// <inheritdoc />
+        public string Invoke(string method, string argsJson)
+        {
+            try
+            {
+                return service.Invoke(method, argsJson);
+            }
+            catch (Exception ex)
+            {
+                string detail = $"Invoke {method} 失败：{ex.GetType().FullName}: {ex.Message}";
+                PluginDiagnostics.Record(pluginId, PluginErrors.InvokeFailed, detail);
+                Logger.Log(LogLevel.Error, $"[plugin:{pluginId}] {PluginErrors.InvokeFailed} {detail}");
+                throw;
+            }
+        }
     }
 
     /// <summary>取前置的强类型代理；调用方类上没有 [ZxmProxy] 时抛 NoProxy。</summary>
