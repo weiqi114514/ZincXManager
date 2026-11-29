@@ -58,6 +58,9 @@ internal sealed class PluginCompiler
 
     private static int _frameworkSetBuilds; // 引用集真实构建次数，用例据此证明 Lazy 只建一次
 
+    /// <summary>插件契约程序集文件名，与 PluginLoadContext 认的名字一致。</summary>
+    private const string ContractFileName = "ZincXManager.PluginApi.dll";
+
     /// <summary>框架引用集构建次数；Lazy 生效时全程只增一次。</summary>
     internal static int FrameworkSetBuilds => Volatile.Read(ref _frameworkSetBuilds);
 
@@ -839,7 +842,6 @@ internal sealed class PluginCompiler
     /// </summary>
     private static ContractReferenceResult EnsureContractReference(string pluginRoot)
     {
-        const string ContractFileName = "ZincXManager.PluginApi.dll"; // 与 PluginLoadContext 的契约名一致
         string sourcePath = Path.Combine(AppContext.BaseDirectory, ContractFileName);
         if (!File.Exists(sourcePath))
         {
@@ -952,6 +954,49 @@ internal sealed class PluginCompiler
 
         var items = new List<MetadataReference>();
         var missing = new List<string>();
+
+        // 单文件发布下 TPA 指向 exe 内部的虚拟路径，File.Exists 一律 false，插件会全报 CS0518。
+        // 发布流程（_publish-aot.ps1 的 2.6/7）把框架程序集从同一个 exe 解包出来放进 lib\，这里优先用它；
+        // 开发态与非单文件发布没有 lib\，退回全量 TPA。
+        string libDirectory = Path.Combine(AppContext.BaseDirectory, "lib");
+        string[] libPaths = Directory.Exists(libDirectory)
+            ? Directory.GetFiles(libDirectory, "*.dll", SearchOption.TopDirectoryOnly)
+            : Array.Empty<string>();
+        if (libPaths.Length > 0)
+        {
+            foreach (string libPath in libPaths)
+            {
+                try
+                {
+                    items.Add(MetadataReference.CreateFromImage(File.ReadAllBytes(libPath)));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException)
+                {
+                    missing.Add(libPath);
+                    Logger.Log(LogLevel.Warning, $"[plugin] 框架程序集不可用，已跳过：{libPath} —— {ex.Message}");
+                }
+            }
+
+            // 契约程序集被 ExcludeFromSingleFile 留在 exe 同目录，不在 lib\ 里；编译插件必须引它
+            string contractPath = Path.Combine(AppContext.BaseDirectory, ContractFileName);
+            if (File.Exists(contractPath))
+            {
+                items.Add(MetadataReference.CreateFromImage(File.ReadAllBytes(contractPath)));
+            }
+            else
+            {
+                missing.Add(contractPath);
+            }
+
+            if (missing.Count > 0)
+            {
+                Logger.Log(LogLevel.Warning, $"[plugin] 框架引用集缺以下项，已跳过：{string.Join("、", missing)}");
+            }
+
+            Logger.Log(LogLevel.Debug, $"[plugin] 框架引用集就绪：{items.Count} 项（lib 目录，共 {libPaths.Length} 条）");
+            return new FrameworkReferenceSet(items, missing);
+        }
+
         if (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is not string tpa || tpa.Length == 0)
         {
             missing.Add("TRUSTED_PLATFORM_ASSEMBLIES");
