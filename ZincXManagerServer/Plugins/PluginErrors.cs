@@ -61,6 +61,10 @@ internal static class PluginErrors
     /// <remarks>运行期 NoProxy 走 <c>DependencyFailure</c> 枚举（PluginHost.cs），加载期走本码。</remarks>
     internal const string ProxyMismatch = "E145";
 
+    /// <summary>入口方法里有不会退出的循环：加载即占死主线程，整台服务端失去响应。</summary>
+    /// <remarks>静态启发式判定，命中的包不编译也不加载；<c>plugins enable &lt;id&gt; -f</c> 是唯一放行方式。</remarks>
+    internal const string DeadLoop = "E146";
+
     // ── E16x 契约与运行 ───────────────────────────────────────────
     /// <summary>契约形态违规：导出命名空间里放了实现类，或消费者用了未导出的命名空间。</summary>
     /// <remarks>与 E122 的分界：E122 管标记本身（缺标记、命名空间不存在、第一段不等于 id），E160 管标记之后的内容形态。</remarks>
@@ -109,6 +113,7 @@ internal static class PluginErrors
             EntryNotConstructible => "入口类不能实例化",
             ChannelMixed => "源码与 lib 同名冲突",
             ProxyMismatch => "服务标记与实现不一致",
+            DeadLoop => "源码里有不会退出的循环",
             ContractShape => "契约形态违规",
             UsingUndeclared => "用了未声明的命名空间",
             InvokeFailed => "调用抛异常",

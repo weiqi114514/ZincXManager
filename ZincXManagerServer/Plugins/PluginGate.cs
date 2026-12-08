@@ -99,7 +99,8 @@ internal static class PluginGate
     /// <summary>从包路径走完四道门。</summary>
     /// <param name="packagePath">zip 文件或解包目录。</param>
     /// <param name="reservedIds">已占用的 id：内置模块 id 与已发现的插件 id，可为 null。</param>
-    internal static PluginGateResult Check(string packagePath, IReadOnlyCollection<string>? reservedIds)
+    /// <param name="skipDeadLoop">是否完全跳过死循环扫描。</param>
+    internal static PluginGateResult Check(string packagePath, IReadOnlyCollection<string>? reservedIds, bool skipDeadLoop = false)
     {
         var failed = new PluginGateResult();
         PluginSource? source = OpenSource(packagePath, failed);
@@ -110,19 +111,21 @@ internal static class PluginGate
             return failed;
         }
 
-        return Evaluate(Snapshot(source, manifestPath), reservedIds, source);
+        return Evaluate(Snapshot(source, manifestPath), reservedIds, source, skipDeadLoop);
     }
 
     /// <summary>对已拍好的视图跑第 2–4 道门；单测用它直接构造包，不依赖文件系统。</summary>
     /// <param name="view">包快照。</param>
     /// <param name="reservedIds">已占用的 id，可为 null。</param>
     /// <param name="source">真实包来源，可为 null。</param>
-    internal static PluginGateResult Evaluate(PluginPackageView view, IReadOnlyCollection<string>? reservedIds, PluginSource? source = null)
+    /// <param name="skipDeadLoop">是否完全跳过死循环扫描。</param>
+    internal static PluginGateResult Evaluate(PluginPackageView view, IReadOnlyCollection<string>? reservedIds, PluginSource? source = null, bool skipDeadLoop = false)
     {
         var result = new PluginGateResult { ManifestPath = view.ManifestPath, Source = source };
         if (!GateManifest(view, result)) return result;
         if (!GateIdentity(result, reservedIds)) return result;
         if (!GateContract(view, result)) return result;
+        if (result.Passed && !skipDeadLoop && !GateDeadLoop(view, result)) return result;
         if (result.Passed && source is not null) result.Manifest!.PackagePath = source.Location;
         return result;
     }
@@ -232,6 +235,16 @@ internal static class PluginGate
         }
 
         return true;
+    }
+
+    /// <summary>在编译缓存可命中前检查死循环，并收集扫描警告。</summary>
+    private static bool GateDeadLoop(PluginPackageView view, PluginGateResult result)
+    {
+        string? detail = PluginDeadLoopScan.Scan(view, result.Manifest!.Id, out IReadOnlyList<string> warnings);
+        result.Warnings.AddRange(warnings);
+        if (detail is null) return true;
+        result.Fail(PluginErrors.DeadLoop, detail);
+        return false;
     }
 
     /// <summary>
