@@ -469,7 +469,7 @@ public partial class OobeViewModel : ViewModelBase, IDisposable
         var version = ZincXManagerClient.Services.UpdateService.CurrentVersion;
         var payload = register
             ? $"{UserName.Trim()}|{hash}|{MachineCode.ValueForLogin}|{nonce}|{proof}|{version}"
-            : $"{UserName.Trim()}|{hash}|{Level}|{side}|{MachineCode.ValueForLogin}||{nonce}|{proof}|{version}";
+            : $"{UserName.Trim()}|{hash}|{Level}|{side}|{MachineCode.ValueForLogin}||{nonce}|{proof}|{version}|0";
 
         if (!await _connect.SendAsync(type, payload))
         {
@@ -503,7 +503,7 @@ public partial class OobeViewModel : ViewModelBase, IDisposable
 
         // 登录和注册成功都写记录(与登录窗口共用同一份 config 键),不然引导里勾的免登录到下次启动就没作用;
         // 等级取回执里解析出的那一段(OnAccountReply 已写进 ClientSession),注册固定 Player 也走这里
-        LoginRecord.Save(UserName.Trim(), hash, ClientSession.Level, Remember, SavePassword);
+        LoginRecord.Save(UserName.Trim(), hash, ClientSession.Level, side, IsAdminAccount, Remember, SavePassword);
 
         // 顺手把凭据缓存进会话:断线重连要用它自动重登,登录窗口那条路本来就会写,引导这条路以前漏了
         ClientSession.LoginHash = hash;

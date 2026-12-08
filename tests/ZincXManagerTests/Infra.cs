@@ -1,4 +1,5 @@
 using System.Diagnostics;  // 进程 / 调试
+using System.Linq;  // Where / TakeLast：失败取证挑关键行
 using System.Net.Sockets;  // TCP 套接字
 using System.Text;  // 文本编码与 StringBuilder
 using ZincXManagerShared.Network;  // 共享库
@@ -129,6 +130,43 @@ public sealed class Svc : IDisposable
             Thread.Sleep(200);
         }
         return false;
+    }
+
+    /// <summary>
+    /// 失败取证：先给「关键行」（<c>[Error]</c> / <c>[Fatal]</c> / 异常 / 没有监听 / 拒绝 / 超时，最多 10 行），
+    /// 再给日志尾部（最多 20 行）。只在断言失败时调用。
+    /// </summary>
+    /// <param name="svc">被观测的进程。</param>
+    /// <param name="count">调用方要求的尾部行数；小于 1 时按 20 算，超过 20 仍给 20（失败详情不刷屏）。</param>
+    /// <returns>两段用 <c> ‖ </c> 隔开的取证文本；挑不出关键行时只给尾部。</returns>
+    /// <remarks>
+    /// 关键行单独挑出来放前面：尾部往往只剩模块加载与无关日志，启动失败的真因会滑出窗口
+    /// （套件 23 的 Svc 没监听时尾部只剩两行没用的话）。
+    /// </remarks>
+    public static string LastLines(Svc svc, int count)
+    {
+        const int TailLimit = 20;
+        const int KeyLimit = 10;
+        string[] lines = svc.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var tail = lines.TakeLast(count < 1 ? TailLimit : Math.Min(count, TailLimit))
+            .Select(line => line.Trim())
+            .Where(line => line.Length > 0)
+            .ToArray();
+        var keys = lines.Select(line => line.Trim())
+            .Where(line => line.Contains("[Error]", StringComparison.Ordinal)
+                || line.Contains("[Fatal]", StringComparison.Ordinal)
+                || line.Contains("Exception", StringComparison.Ordinal)
+                || line.Contains("没有监听", StringComparison.Ordinal)
+                || line.Contains("拒绝", StringComparison.Ordinal)
+                || line.Contains("超时", StringComparison.Ordinal))
+            .TakeLast(KeyLimit)
+            .ToArray();
+        if (keys.Length == 0)
+        {
+            return string.Join(" | ", tail);
+        }
+
+        return "关键行: " + string.Join(" | ", keys) + " ‖ 尾部: " + string.Join(" | ", tail);
     }
 
     /// <summary>结束进程并释放句柄。</summary>
@@ -416,7 +454,11 @@ public sealed class Probe : IDisposable
     }
 
     /// <summary>登录:带 nonce/proof 走挑战-响应,返回是否回 ok|。<paramref name="version"/> 非空时按新客户端带上版本段。</summary>
-    public async Task<bool> LoginAsync(string user, string pass, string machine, string level, string side, int timeoutMs = 8000, string version = "")
+    /// <param name="autoLogin">第 10 段:true = 免登录重放(服务端据此做同机校验)。为 false 时不发这一段,保持老客户端形态。</param>
+    /// <remarks>
+    /// 现在的 ZXMC 手输密码也会发 |0;这里默认不发,是为了让既有套件保持原来的载荷形态不变。
+    /// </remarks>
+    public async Task<bool> LoginAsync(string user, string pass, string machine, string level, string side, int timeoutMs = 8000, string version = "", bool autoLogin = false)
     {
         var hash = PasswordHash.Hash(user, pass);
         var nonce = LoginProof.NewNonce();
@@ -424,15 +466,53 @@ public sealed class Probe : IDisposable
         var payload = $"{user}|{hash}|{level}|{side}|{machine}||{nonce}|{proof}";
 
         // 第 9 段是客户端版本:老客户端没有这一段,服务端当"版本未知"
-        if (version.Length > 0)
+        // 要发第 10 段时必须先占住第 9 段,否则 auto 会滑到第 9 段位置
+        if (version.Length > 0 || autoLogin)
         {
             payload += "|" + version;
+        }
+
+        // 第 10 段是"这次是不是免登录重放":服务端据此决定要不要做同机校验
+        if (autoLogin)
+        {
+            payload += "|1";
         }
 
         await SendAsync(2, Protocol.AccountLogin, Encoding.UTF8.GetBytes(payload));
         var ack = await WaitAsync(Protocol.AccountLoginAck, timeoutMs);
         LastAck = ack;
         return ack?.StartsWith("ok|") == true;
+    }
+
+    /// <summary>把队列里某种类型的包全丢掉(不读网络)。发新请求前清掉上一轮的旧回执。</summary>
+    public void DrainQueued(ushort type)
+    {
+        lock (_lock) { _got.RemoveAll(g => g.Type == type); }
+    }
+
+    /// <summary>
+    /// 同一条连接上再登录一次,<b>只读这条请求的回执</b>。
+    /// <para>与 <see cref="LoginAsync"/> 的区别:那条走 <see cref="WaitAsync"/>,两者都先看缓存队列。
+    /// 同一连接连着测两次登录(比如被拒后手输密码能不能进)时,缓存里还躺着上一条 err,
+    /// 不清掉就会立刻把旧结论返回来。所以这里发请求前先 <see cref="DrainQueued"/>。</para>
+    /// </summary>
+    /// <returns>服务端这次的回执原文;超时返回 null。</returns>
+    public async Task<string?> LoginAgainAsync(string user, string pass, string machine, string level, string side, int timeoutMs = 8000, string version = "")
+    {
+        var hash = PasswordHash.Hash(user, pass);
+        var nonce = LoginProof.NewNonce();
+        var proof = LoginProof.Compute(hash, nonce);
+        var payload = $"{user}|{hash}|{level}|{side}|{machine}||{nonce}|{proof}";
+        if (version.Length > 0)
+        {
+            payload += "|" + version;
+        }
+
+        DrainQueued(Protocol.AccountLoginAck);
+        await SendAsync(2, Protocol.AccountLogin, Encoding.UTF8.GetBytes(payload));
+        var ack = await TakeAsync(Protocol.AccountLoginAck, timeoutMs);
+        LastAck = ack;
+        return ack;
     }
 
     /// <summary>结束进程并释放句柄。</summary>

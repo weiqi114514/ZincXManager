@@ -1,4 +1,5 @@
 using System;  // 基础类型 / 常用静态方法
+using ZincXManagerShared.Account;  // LoginRecordRule 老配置反推规则
 
 namespace ZincXManagerClient;
 
@@ -28,6 +29,14 @@ internal static class LoginRecord
         }
     }
 
+    /// <summary>上次登录是不是管理账号(老配置没有 lastadmin 时按 lastlevel 反推)。</summary>
+    public static bool IsAdminAccount
+        => LoginRecordRule.IsAdmin(Level, ClientConfig.GetOrEmpty("lastadmin"));
+
+    /// <summary>上次登录的管理账号属于哪一端(zxms / zxmos);老配置判不出时返回空串。</summary>
+    public static string Side
+        => LoginRecordRule.Side(Level, ClientConfig.GetOrEmpty("lastside"));
+
     /// <summary>是否勾了"7 天内免登录"。</summary>
     public static bool Remember => ClientConfig.GetOrEmpty("remember") == "1";
 
@@ -51,10 +60,14 @@ internal static class LoginRecord
         => Remember && SavePassword && User.Length > 0 && Hash.Length > 0 && DaysLeft() > 0;
 
     /// <summary>登录成功后写记录。</summary>
-    public static void Save(string user, string hash, string level, bool remember, bool savePassword)
+    public static void Save(string user, string hash, string level, string side,
+        bool isAdmin, bool remember, bool savePassword)
     {
         ClientConfig.Set("lastuser", user);
         ClientConfig.Set("lastlevel", level);
+        // 端与管理标记只在勾了免登录时有意义,没勾就留空。
+        ClientConfig.Set("lastside", remember ? side : "");
+        ClientConfig.Set("lastadmin", remember ? (isAdmin ? "1" : "0") : "");
         ClientConfig.Set("remember", remember ? "1" : "0");
         ClientConfig.Set("savepassword", savePassword ? "1" : "0");
         ClientConfig.Set("lasthash", savePassword ? hash : "");
@@ -67,5 +80,9 @@ internal static class LoginRecord
         ClientConfig.Set("lasthash", "");
         ClientConfig.Set("remember", "0");
         ClientConfig.Set("savepassword", "0");
+        // 等级 / 端 / 管理标记一起清:留着的话退出登录后登录窗会带着管理等级和勾选出现
+        ClientConfig.Set("lastlevel", "");
+        ClientConfig.Set("lastside", "");
+        ClientConfig.Set("lastadmin", "");
     }
 }

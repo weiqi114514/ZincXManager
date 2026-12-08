@@ -38,9 +38,14 @@ public partial class LoginViewModel : ViewModelBase, IDisposable
         _connect.PacketReceived += OnPacket;
         _connect.AccountReply += OnAccountReply;
 
-        // 有记录就把账号、等级、两个勾选填上
-        UserName = LoginRecord.User;
+        // 先恢复"哪一端""是不是管理账号",再恢复等级和账号名:Levels 由前两项算出来。
+        // 顺序反了就只能读到只有 Player 的旧表,管理等级会被冲掉,免登录照样失败
+        var recordSide = LoginRecord.Side;   // 老配置判不出端时是空串
+        AdminSideIndex = recordSide == "zxmos" ? 1 : 0;
+        IsAdminAccount = LoginRecord.IsAdminAccount;
         Level = LoginRecord.Level;
+        UserName = LoginRecord.User;   // 必须最后:它的 setter 会读 Levels 决定要不要回填等级
+
         Remember = LoginRecord.Remember || LoginRecord.User.Length == 0;
         SavePassword = LoginRecord.SavePassword || LoginRecord.User.Length == 0;
 
@@ -97,6 +102,11 @@ public partial class LoginViewModel : ViewModelBase, IDisposable
     /// <para>不能按 "err|" 开头判:OnAccountReply 已经把前缀剥掉、换成 "失败:" 了,这里只认记号本身。</para>
     private static bool IsUpdateRequired(string text)
         => text.Contains(Protocol.UpdateRequiredMarker, StringComparison.Ordinal);
+
+    /// <summary>服务端这条回执是不是「同机校验没过」(换机 / 换出口 IP / 拿不到真实 IP)。</summary>
+    /// <para>按服务端 <c>AutoLoginGuard</c> 的三条文案里的共同记号判,不按整句比对。</para>
+    private static bool IsSameMachineDenied(string text)
+        => text.Contains("免登录不可用", StringComparison.Ordinal);
 
     // ---------- 头像 ----------
     [ObservableProperty]
@@ -241,20 +251,30 @@ public partial class LoginViewModel : ViewModelBase, IDisposable
     /// <summary>用记住的密文免登录(7 天内的记录)。</summary>
     public Task<bool> AutoLoginAsync()
     {
-        // 上次登录的是管理账号时不能静默顶用:那张登录窗没勾「登录管理账号」,
-        // 拿管理等级去登录只会被服务端按官方账号处理然后失败。让用户自己勾一次。
-        if (Array.IndexOf(Levels, LoginRecord.Level) < 0)
+        // 判定依据换成记录本身:免登录时登录窗根本没打开,窗口上的勾选是默认值,不能拿它算
+        var level = LoginRecord.Level;
+        var isAdmin = LoginRecord.IsAdminAccount;
+        // 老配置判不出端(空串)时按客户端原规则兜底:玩家官方优先,管理账号看连接方式与下拉
+        var side = LoginRecord.Side is { Length: > 0 } recorded
+            ? recorded
+            : AccountLevels.SideFor(Mode, isAdmin, AdminSide);
+        var adminSideForTable = side == "zxmos" ? "ZXMOS" : "ZXMS";
+
+        if (Array.IndexOf(AccountLevels.For(Mode, isAdmin, adminSideForTable), level) < 0)
         {
-            Message = $"上次登录的是管理账号({LoginRecord.Level}),请勾选「登录管理账号」后手动登录";
+            // 记录自相矛盾(等级被手改成不存在的值)时仍然退回手动登录
+            Message = $"上次登录的是管理账号({level}),请勾选「登录管理账号」后手动登录";
             return Task.FromResult(false);
         }
 
         Message = "正在用记住的账号登录…";
-        return LoginCoreAsync(LoginRecord.User, LoginRecord.Hash, LoginRecord.Level, register: false, saveRecord: false);
+        return LoginCoreAsync(LoginRecord.User, LoginRecord.Hash, level,
+            register: false, saveRecord: false, autoLogin: true, sideOverride: side);
     }
 
     /// <summary>真正走一次登录:发 6000 登录包,等 6001 回执。</summary>
-    private async Task<bool> LoginCoreAsync(string user, string hash, string level, bool register, bool saveRecord)
+    private async Task<bool> LoginCoreAsync(string user, string hash, string level, bool register,
+        bool saveRecord, bool autoLogin = false, string sideOverride = "")
     {
         if (IsBusy)
         {
@@ -283,16 +303,17 @@ public partial class LoginViewModel : ViewModelBase, IDisposable
 
         var type = register ? Protocol.AccountRegister : Protocol.AccountLogin;
         // 登录载荷第 4 段是"这条请求归哪一端"(zxms / zxmos);注册永远是玩家账号,交给 ZXMS 决定
-        var side = AccountLevels.SideFor(Mode, IsAdminAccount, AdminSide);
+        var side = sideOverride.Length > 0 ? sideOverride : AccountLevels.SideFor(Mode, IsAdminAccount, AdminSide);
         // 注册也要带机器码:服务端在注册阶段就能按机器码拦(注册载荷 = 名称|密文|机器码)
         // 登录附带挑战-响应:nonce 每次不同,proof = SHA256(密文 : nonce);密文本身仅用于转发给 ZXMOS(整包已加密)
         var nonce = ZincXManagerShared.Account.LoginProof.NewNonce();
         var proof = ZincXManagerShared.Account.LoginProof.Compute(hash, nonce);
         // 最后一段是本端版本号:服务端开了强制更新时会拿它判断要不要拒登录 / 踢下线
         var version = ZincXManagerClient.Services.UpdateService.CurrentVersion;
+        // 第 10 段是"这次是不是免登录重放",服务端据此决定要不要做同机校验
         var payload = register
             ? $"{user}|{hash}|{MachineCode.ValueForLogin}|{nonce}|{proof}|{version}"
-            : $"{user}|{hash}|{level}|{side}|{MachineCode.ValueForLogin}||{nonce}|{proof}|{version}";
+            : $"{user}|{hash}|{level}|{side}|{MachineCode.ValueForLogin}||{nonce}|{proof}|{version}|{(autoLogin ? "1" : "0")}";
 
         bool sent;   // 登录包发出去了没;写包抛异常由下面的 catch 接住
         try
@@ -331,8 +352,13 @@ public partial class LoginViewModel : ViewModelBase, IDisposable
 
         if (!ok)
         {
-            // 被封禁 / 密码错误 / 账号不存在:都弹窗告诉用户;
-            // 服务端开了强制更新时标题改成「需要更新客户端」,别让人以为是账号问题
+            // 免登录被服务端以「同机校验」拒掉时,这条记录再重放也是同样结果:
+            // 清掉它,下次启动走正常登录窗,别让用户每次开机都撞一次失败弹窗
+            if (autoLogin && IsSameMachineDenied(text))
+            {
+                LoginRecord.Clear();
+            }
+
             Fail(IsUpdateRequired(text) ? "需要更新客户端" : register ? "注册失败" : "登录失败", Clean(text));
             return false;
         }
@@ -346,7 +372,7 @@ public partial class LoginViewModel : ViewModelBase, IDisposable
 
         if (saveRecord)
         {
-            LoginRecord.Save(user, hash, level, Remember, SavePassword);
+            LoginRecord.Save(user, hash, level, side, IsAdminAccount, Remember, SavePassword);
         }
 
         // 登录成功:向服务端要一次最新头像
