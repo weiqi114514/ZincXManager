@@ -2,7 +2,8 @@ using System;  // 基础类型 / 常用静态方法
 using System.Collections.Generic;  // 泛型集合
 using System.Linq;  // LINQ 查询
 using ZincXManagerServer.Modules;  // ModuleRegistry:模块开关
-using ZincXManagerShared.Logging;  // 共享库
+using ZincXManagerShared.Config;  // ZxmConfigEntry / ZxmConfigSyntax / ZxmValueKind
+using ZincXManagerShared.Logging;  // LogLevel / Logger
 using ZincXManagerShared.Modules;  // ModuleCatalog:模块清单
 
 namespace ZincXManagerServer.Command;
@@ -24,45 +25,90 @@ internal static class ConfigMode
     {
         public string Key { get; init; } = "";
         public string Cn { get; init; } = "";
-        public string Description { get; init; } = "";
+        public string Note { get; init; } = "";
         public string Type { get; init; } = "";
+
+        /// <summary>配置文件中的范围原文。</summary>
+        public string Range { get; init; } = "";
+
+        /// <summary>文件范围合法时优先使用，否则使用代码范围。</summary>
+        public string EffectiveRange { get; init; } = "";
         public bool ReadOnly { get; init; }
+        public string Group { get; init; } = "";
+        public int Line { get; init; }
 
         /// <summary>允许把值设成空串(只对「留空 = 用默认」这类项有意义)。</summary>
         public bool AllowEmpty { get; init; }
     }
 
-    // 该端可配置项的清单(配置模式表格用它)。
-    internal static readonly Item[] Items =
-    [
-        new() { Key = "name",          Cn = "服务端名称",   Description = "玩家看到的名称(linkname=1 时跟账号名)", Type = "文本 1-32 字符" },
-        new() { Key = "linkname",      Cn = "名称联动",     Description = "1 = 名称与官方账号名一致,0 = 分开设置",   Type = "1/0" },
-        new() { Key = "connectOS",     Cn = "连接官方端",   Description = "启动时是否连 ZXMOS",                     Type = "1/0" },
-        new() { Key = "czport",        Cn = "客户端端口",   Description = "ZXMC/ZXMM 接入端口(重启生效)",           Type = "1-65535" },
-        new() { Key = "ozip",          Cn = "官方端地址",   Description = "ZXMOS 的 IP 或域名",                     Type = "IP 或域名" },
-        new() { Key = "ozport",        Cn = "官方端端口",   Description = "ZXMOS 的端口",                           Type = "1-65535" },
-        new() { Key = "osuser",        Cn = "官方账号名",   Description = "本端在 ZXMOS 上注册的账号(改名请用 osuser)", Type = "文本 2-32 字符" },
-        new() { Key = "squarename",    Cn = "广场名称",     Description = "客户端「服务器广场」卡片上显示的名字",     Type = "文本 1-24 字符" },
-        new() { Key = "msgdays",       Cn = "消息保留天数", Description = "下发给客户端:本地留多久",                Type = "1-365" },
-        new() { Key = "srvmsgdays",    Cn = "存档保留天数", Description = "本服存档留多久(补发用)",                 Type = "1-365" },
-        new() { Key = "backgetcount",  Cn = "返回查询条数", Description = "msg backget 最多查几条玩家返回记录",     Type = "1-1000" },
-        new() { Key = "packetrate",    Cn = "包速率上限",   Description = "每连接每秒最多几个包,超出的直接丢(0=不限)", Type = "0-10000" },
-        new() { Key = "loginrate",     Cn = "登录失败上限", Description = "同一 IP 5 分钟内最多失败几次登录/注册(0=不限)", Type = "0-10000" },
-        new() { Key = "officialcheck", Cn = "对端校验",     Description = "1 = 对端不是官方就断开,0 = 只警告",       Type = "1/0" },
-        new() { Key = "forceupdate",   Cn = "强制更新",     Description = "1 = 旧版 ZXMC 拒绝登录并踢下线,0 = 不检查", Type = "1/0" },
-        new() { Key = "minversion",    Cn = "最低版本",     Description = "强制更新的门槛版本,留空 = 跟本端版本一致",   Type = "版本号如 b0.3.2a", AllowEmpty = true },
-        new() { Key = "machine.require", Cn = "机器码必填", Description = "1 = 取不到主板序列号就拒绝登录/注册;0 = 允许登录但不记录机器码,机器码封禁对这类账号无效", Type = "1/0" },
-        new() { Key = "bindmax",       Cn = "绑定上限",     Description = "一个 ZXM 账号最多绑几个 MC 玩家",          Type = "0-1000,0=不限" },
-        new() { Key = "persistdays",   Cn = "免确认天数",   Description = "同玩家同 IP 在这几天内进服不用再确认,0 = 不限期", Type = "0-3650" },
-        new() { Key = "confirmalways", Cn = "每次都要确认", Description = "1 = 不看持久登录表,每次进服都弹窗;开启时清空已记的免确认", Type = "1/0" },
-        new() { Key = "data-separation", Cn = "多服数据分离", Description = "1 = 按 MC 服分目录存数据,0 = 全部共享;改完要重启", Type = "1/0" },
-        new() { Key = "data-separation-list", Cn = "分离数据键", Description = "逗号分隔的键号,见 countdataseparationkey.ini,如 4 = bind;改完要重启", Type = "如 4,1", AllowEmpty = true },
-        new() { Key = "modules", Cn = "模块开关", Description = "禁用名单,逗号分隔;项后加 :half = 半加载(只留服务端命令,客户端全隐藏);none = 全开;改完要重启", Type = "如 wd.bind:half", AllowEmpty = true },
-        new() { Key = "ozname",        Cn = "官方端名称",   Description = "ZXMOS 下发的名称(只读)",                 Type = "只读",       ReadOnly = true },
-        new() { Key = "servercode",    Cn = "服务端码",     Description = "本实例的身份证(只读)",                   Type = "只读",       ReadOnly = true },
-        new() { Key = "oshash",        Cn = "官方账号密文", Description = "本端在 ZXMOS 上的账号密文(下次连接生效)",  Type = "64 位十六进制" },
-        new() { Key = "configver",     Cn = "配置版本",     Description = "配置文件结构版本(只读)",                 Type = "只读",       ReadOnly = true },
-    ];
+    private static readonly Dictionary<string, bool> AllowEmptyKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["minversion"] = true,
+        ["data-separation-list"] = true,
+        ["modules"] = true,
+    };
+
+    private static readonly Dictionary<string, bool> ReadOnlyKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["ozname"] = true,
+        ["servercode"] = true,
+        ["configver"] = true,
+    };
+
+    private static readonly HashSet<string> SensitiveKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "oshash",
+        "chatsecret",
+        "zxmmtoken",
+    };
+
+    private static List<Item>? _items;
+    private static string _stamp = "";
+
+    /// <summary>从当前 config.ini 构建配置项快照；调用方启动时预热，交互期间不扫描文件。</summary>
+    internal static IReadOnlyList<Item> Items
+    {
+        get
+        {
+            if (_items is not null && _stamp.Length > 0)
+            {
+                return _items;
+            }
+
+            var entries = Program.ModuleConfig?.MapGetAll() ?? Array.Empty<ZxmConfigEntry>();
+            _stamp = CreateStamp(entries);
+            _items = entries.Select(entry =>
+            {
+                var range = ZxmConfigSyntax.ParseRange(entry.RangeText) is not null
+                    ? entry.RangeText
+                    : Program.ConfigRange(entry.Key);
+                return new Item
+                {
+                    Key = entry.Key,
+                    Cn = string.IsNullOrEmpty(entry.Cn) ? entry.Key : entry.Cn,
+                    Note = entry.Note,
+                    Type = range.Length == 0 ? "" : ZxmConfigSyntax.RenderType(range, entry.Kind),
+                    Range = entry.RangeText,
+                    EffectiveRange = range,
+                    ReadOnly = entry.Kind == ZxmValueKind.ReadOnly || ReadOnlyKeys.ContainsKey(entry.Key),
+                    Group = entry.Group,
+                    Line = entry.Line,
+                    AllowEmpty = AllowEmptyKeys.ContainsKey(entry.Key),
+                };
+            }).ToList();
+
+            return _items;
+        }
+    }
+
+    private static string CreateStamp(IReadOnlyList<ZxmConfigEntry> entries)
+        => $"{entries.Count}:{(entries.Count > 0 ? entries[0].GetHashCode() : 0)}";
+
+    /// <summary>使配置快照失效；下次读取时按当前文件重建。</summary>
+    internal static void Invalidate()
+    {
+        _stamp = "";
+    }
 
     /// <summary>正常命令模式里的命令词:配置模式下输入这些要明确拒绝,而不是当成配置项。</summary>
     private static readonly string[] Commands =
@@ -104,6 +150,16 @@ internal static class ConfigMode
         }
 
         var text = line.Trim();
+        if (text.Length > 0 && text[0] == '#')
+        {
+            return false;
+        }
+
+        if (text.Length > 1 && text[0] == '[' && text[^1] == ']')
+        {
+            return false;
+        }
+
         if (text.Length == 0)
         {
             return true;
@@ -121,7 +177,7 @@ internal static class ConfigMode
         var value = parts.Length > 1 ? string.Join(' ', parts[1..]) : "";
 
         // 配置项优先(config 模式下 msgdays 之类既是命令又是配置项,按配置项处理)
-        var item = Array.Find(Items, i =>
+        var item = Items.FirstOrDefault(i =>
             i.Key.Equals(name, StringComparison.OrdinalIgnoreCase) ||
             i.Cn.Equals(name, StringComparison.OrdinalIgnoreCase));
 
@@ -154,10 +210,31 @@ internal static class ConfigMode
             return true;
         }
 
+        if (ModuleCatalog.Find(item.Group) is not null && (ModuleRegistry.IsDisabled(item.Group) || ModuleRegistry.IsHalf(item.Group)))
+        {
+            Logger.Log(LogLevel.Warning, $"分组 {item.Group} 的模块没开启，改不了；开启并重启后再试");
+            return true;
+        }
+
+        if (item.Range.Length > 0 && ZxmConfigSyntax.ParseRange(item.Range) is null)
+        {
+            var fallback = item.EffectiveRange;
+            var fallbackText = fallback.Length == 0 ? "交回业务校验" : $"按代码兜底 {fallback.TrimStart('%')} 校验";
+            Logger.Log(LogLevel.Warning, $"[配置] {item.Key} 的范围「{item.Range}」写错了，{fallbackText}");
+        }
+
+        var rangeError = ZxmConfigSyntax.ValidateRange(item.EffectiveRange, value, item.Cn.Length > 0 ? item.Cn : item.Key);
+        if (rangeError.Length > 0)
+        {
+            Logger.Log(LogLevel.Warning, $"{item.Key}({item.Cn})设置失败:{rangeError}");
+            return true;
+        }
+
         // 模块开关不在 Program 的配置表里:整份禁用名单归模块层管(module on/off 写的也是这一项)
         if (item.Key.Equals(ModuleRegistry.KeyModules, StringComparison.OrdinalIgnoreCase))
         {
             SetModules(value);
+            Invalidate();
             return true;
         }
 
@@ -168,7 +245,8 @@ internal static class ConfigMode
             return true;
         }
 
-        var shown = Program.ConfigValue(item.Key);   //设置后的值
+        Invalidate();
+        var shown = SensitiveKeys.Contains(item.Key) ? "******" : Program.ConfigValue(item.Key);
         Logger.Log(LogLevel.Info, $"{item.Key}({item.Cn})已设置为 {(shown.Length > 0 ? shown : "空")}");
         return true;
     }
@@ -188,17 +266,60 @@ internal static class ConfigMode
         return pad > 0 ? s + new string(' ', pad) : s;
     }
 
-    /// <summary>把三列排成对齐的表格文本。</summary>
-    private static string BuildTable()
+    /// <summary>按配置文件分组渲染配置项；可选参数只输出指定组。</summary>
+    /// <param name="groupOnly">只显示的组名；忽略大小写，空串表示未命名组。</param>
+    internal static string BuildTable(string? groupOnly = null)
     {
-        var lines = new List<string> { "配置项(只能改这些,不能增删):" };
-        lines.Add($"  {Pad("中文名", 16)}{Pad("键名", 17)}{Pad("当前值", 34)}{Pad("类型", 18)}作用");
-        lines.Add("  " + new string('-', 103));
+        var items = Items;
+        var groups = items
+            .GroupBy(item => string.IsNullOrEmpty(item.Group) ? "zxms" : item.Group, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(group => group.Key.Equals("zxms", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+            .ThenBy(group => group.Min(item => item.Line))
+            .ToList();
 
-        foreach (var item in Items)
+        if (groupOnly is not null)
         {
-            var value = CurrentValue(item);   //当前值
-            lines.Add($"  {Pad(item.Cn, 16)}{Pad(item.Key, 17)}{Pad(value, 34)}{Pad(item.Type, 18)}{item.Description}");
+            groups = groups.Where(group => group.Key.Equals(groupOnly, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (groups.Count == 0)
+            {
+                return $"没有这个分组:{groupOnly}（#list 看全部）";
+            }
+        }
+
+        var lines = new List<string> { "配置项(只能改这些,不能增删):" };
+        var shownGroups = 0;   //实际打出来的组数,决定「只查一组但该组被模块关掉」要不要提示
+        foreach (var group in groups)
+        {
+            //模块没开启就不显示该分组。判据只能读 modules 的关闭/半加载名单:
+            //没有服务端模块类的编号(如 fn.plugin 由 PluginRegistry 直接管)永远进不了 _loadedById,
+            //拿 IsLoaded 判会把它的分组永久藏掉;这类编号只在被显式关掉时才藏。
+            if (ModuleCatalog.Find(group.Key) is not null && (ModuleRegistry.IsDisabled(group.Key) || ModuleRegistry.IsHalf(group.Key)))
+            {
+                continue;
+            }
+
+            shownGroups++;
+            if (lines.Count > 1)
+            {
+                lines.Add("");
+            }
+
+            lines.Add($"---{group.Key}---");
+            lines.Add($"  {Pad("中文名", 16)}{Pad("键名", 17)}{Pad("当前值", 34)}{Pad("类型", 18)}说明");
+            lines.Add("  " + new string('-', 103));
+
+            foreach (var item in group.OrderBy(item => item.Line))
+            {
+                var value = SensitiveKeys.Contains(item.Key) ? "******" : CurrentValue(item);
+                lines.Add($"  {Pad(item.Cn, 16)}{Pad(item.Key, 17)}{Pad(value, 34)}{Pad(item.Type, 18)}{item.Note}");
+            }
+
+            lines.Add($"---{group.Key}-END---");
+        }
+
+        if (groupOnly is not null && shownGroups == 0)
+        {
+            return $"分组 {groupOnly} 的模块没开启,现在不显示:#list 看全部";
         }
 
         return string.Join(Environment.NewLine, lines);

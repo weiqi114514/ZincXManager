@@ -321,7 +321,7 @@
             <TextBox Classes="field" Text="{Binding CzPort}" HorizontalAlignment="Center" Width="320"/>
           </StackPanel>
 
-          <!-- OOS:填官方服务端 ozip / ozport(默认 zxm.zincms.top:25000) -->
+          <!-- OOS:填官方服务端 ozip / ozport(默认 zincms.top:25000) -->
           <StackPanel Spacing="6" IsVisible="{Binding IsOosMode}">
             <TextBlock Classes="label" Text="官方服务端 IP" HorizontalAlignment="Center" Margin="0,8,0,0"/>
             <TextBox Classes="field" Text="{Binding OzIp}" HorizontalAlignment="Center" Width="320"/>

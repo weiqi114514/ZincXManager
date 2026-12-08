@@ -42,6 +42,8 @@ public static class PluginRegistrySuite
             GraphRejectsInMemory(r);
             CycleEndToEnd(r, root);
             ReservedIdCollision(r, root, marker);
+            BuiltinIdCollision(r, root);
+            OpenCloseConflict(r, root);
             WaitingDeps(r, root, marker);
             ProductionProxyWiring(r, root, marker);
             ReloadAllRescans(r, root, marker);
@@ -275,7 +277,7 @@ public static class PluginRegistrySuite
         PluginRegistry.Stop();
     }
 
-    /// <summary>⑧ 同 id 两个包：目录序在前的通过，后一个被拒 E103「id 已被占用」。</summary>
+    /// <summary>⑧ 同 id 两个包（按 manifest id 判，2026-12-05 定案）：一份都不进，E103 点名两个路径。</summary>
     private static void ReservedIdCollision(SuiteResult r, string root, string marker)
     {
         string pluginRoot = Path.Combine(root, "dup-root");
@@ -289,21 +291,90 @@ public static class PluginRegistrySuite
             r.Add("id 占用：StartAt 返回 true", started, "返回 " + started);
         });
 
-        r.Add("id 占用：只进入 1 个插件", PluginRegistry.Hosts.Count == 1, "实际 " + PluginRegistry.Hosts.Count);
-        r.Add("id 占用：第二个包的拒收写了 E103 日志",
-            output.Contains("[plugin] same 未通过检查：E103", StringComparison.Ordinal), Tail(output));
-        r.Add("id 占用：拒收文案是「id 已被占用：same」",
-            output.Contains("id 已被占用：same", StringComparison.Ordinal), Tail(output));
-        r.Add("id 占用：启动顺序里只有一条 same",
-            PluginRegistry.StartOrder.Count == 1 && string.Equals(PluginRegistry.StartOrder[0], "same", StringComparison.Ordinal),
-            "实际 " + string.Join(" → ", PluginRegistry.StartOrder));
-
-        // 状态表按 id 去重只留最后一次写入：先拒收、后进入，最终只剩 Running 一条
         PluginState? state = FindState("same");
-        r.Add("id 占用：状态表按 id 去重，最终只留进入后的 Running 一条",
-            state is not null && state.Kind == PluginStateKind.Running && PluginRegistry.States.Count == 1,
-            (state?.Kind.ToString() ?? "null") + " / 状态条数 " + PluginRegistry.States.Count);
-        r.Note("[实测] id 占用拒收只留在日志里，状态表被进入覆盖（见产品侧问题清单）；日志 " + Tail(output));
+        r.Add("id 占用：一份都不进（Host 为 0）", PluginRegistry.Hosts.Count == 0, "实际 " + PluginRegistry.Hosts.Count);
+        r.Add("id 占用：错误码是 E103", state is not null && state.ErrorCode == PluginErrors.IdInvalid,
+            state?.ErrorCode ?? "null");
+        r.Add("id 占用：状态是 Rejected", state is not null && state.Kind == PluginStateKind.Rejected,
+            state?.Kind.ToString() ?? "null");
+        r.Add("id 占用：文案点名两个包路径",
+            state is not null && (state.Detail ?? string.Empty).Contains("dup_one", StringComparison.Ordinal)
+                && (state.Detail ?? string.Empty).Contains("dup_two", StringComparison.Ordinal),
+            state?.Detail ?? "null");
+        r.Add("id 占用：启动顺序里没有 same",
+            !PluginRegistry.StartOrder.Contains("same"), "实际 " + string.Join(" → ", PluginRegistry.StartOrder));
+        r.Add("id 占用：日志含「未通过检查：E103」",
+            output.Contains("[plugin] same 未通过检查：E103", StringComparison.Ordinal), Tail(output));
+        r.Note("[实测] id 占用 " + (state?.Describe() ?? "null") + " / " + (state?.Detail ?? "null"));
+
+        PluginRegistry.Stop();
+    }
+
+    /// <summary>⑧b 撞内置模块编号（01-方案 §4 门 3）：id=chat 必须报 E103，不进宿主。</summary>
+    private static void BuiltinIdCollision(SuiteResult r, string root)
+    {
+        string pluginRoot = Path.Combine(root, "builtin-root");
+        WritePlugin(pluginRoot, "chat", "chat", requires: null, version: "1.0.0");
+
+        string output = CaptureConsole(() =>
+        {
+            bool started = PluginRegistry.StartAt(pluginRoot);
+            r.Add("撞内置 id：StartAt 返回 true", started, "返回 " + started);
+        });
+
+        PluginState? state = FindState("chat");
+        r.Add("撞内置 id：Host 数为 0（没有进入）", PluginRegistry.Hosts.Count == 0, "实际 " + PluginRegistry.Hosts.Count);
+        r.Add("撞内置 id：错误码是 E103", state is not null && state.ErrorCode == PluginErrors.IdInvalid,
+            state?.ErrorCode ?? "null");
+        r.Add("撞内置 id：状态是 Rejected", state is not null && state.Kind == PluginStateKind.Rejected,
+            state?.Kind.ToString() ?? "null");
+        r.Add("撞内置 id：日志含「未通过检查：E103」",
+            output.Contains("[plugin] chat 未通过检查：E103", StringComparison.Ordinal), Tail(output));
+        r.Add("撞内置 id：文案是「id 已被占用：chat」",
+            output.Contains("id 已被占用：chat", StringComparison.Ordinal), Tail(output));
+        r.Note("[实测] 撞内置 id " + (state?.Describe() ?? "null") + " / " + (state?.Detail ?? "null"));
+        foreach (string line in output.Split('\n'))
+        {
+            if (line.Contains("[plugin] chat 未通过检查：E103", StringComparison.Ordinal))
+            {
+                r.Note("[实测] 日志原文：" + line.Trim());
+            }
+        }
+
+        PluginRegistry.Stop();
+    }
+
+    /// <summary>⑧c 开+关并存（01-方案 §2）：同名 .zip 与 .zip.dis 必须报 E103，不许静默当开。</summary>
+    private static void OpenCloseConflict(SuiteResult r, string root)
+    {
+        string pluginRoot = Path.Combine(root, "conflict-root");
+        WriteZipPlugin(pluginRoot, "dual", requires: null, hotReload: false);
+        File.WriteAllText(Path.Combine(pluginRoot, "dual.zip.dis"), string.Empty, new UTF8Encoding(false));
+
+        string output = CaptureConsole(() =>
+        {
+            bool started = PluginRegistry.StartAt(pluginRoot);
+            r.Add("开+关并存：StartAt 返回 true", started, "返回 " + started);
+        });
+
+        PluginState? state = FindState("dual");
+        r.Add("开+关并存：Host 数为 0（按关处理，不加载）", PluginRegistry.Hosts.Count == 0,
+            "实际 " + PluginRegistry.Hosts.Count);
+        r.Add("开+关并存：错误码是 E103", state is not null && state.ErrorCode == PluginErrors.IdInvalid,
+            state?.ErrorCode ?? "null");
+        r.Add("开+关并存：文案说明并存并按关处理",
+            state is not null && (state.Detail ?? string.Empty).Contains("开+关并存", StringComparison.Ordinal),
+            state?.Detail ?? "null");
+        r.Add("开+关并存：日志含「未通过检查：E103」",
+            output.Contains("[plugin] dual 未通过检查：E103", StringComparison.Ordinal), Tail(output));
+        r.Note("[实测] 开+关并存 " + (state?.Describe() ?? "null") + " / " + (state?.Detail ?? "null"));
+        foreach (string line in output.Split('\n'))
+        {
+            if (line.Contains("[plugin] dual 未通过检查：E103", StringComparison.Ordinal))
+            {
+                r.Note("[实测] 日志原文：" + line.Trim());
+            }
+        }
 
         PluginRegistry.Stop();
     }

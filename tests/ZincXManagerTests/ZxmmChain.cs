@@ -183,8 +183,8 @@ public static class ZxmmChain
 
             r.Add("ZXMS 监听 " + czport, ms.WaitPort(czport));
             r.Add("ZXMS 连上假 ZXMM(21200)", await fake.WaitConnectedAsync());
-            r.Add("重连策略:日志里没有「停止自动重连」", !LastLines(ms, 40).Contains("停止自动重连"), LastLines(ms, 2));
-            r.Add("日志打出专用通道已连上", await WaitOutAsync(ms, "专用通道已连上", 8000), LastLines(ms, 3));
+            r.Add("重连策略:日志里没有「停止自动重连」", !Svc.LastLines(ms, 40).Contains("停止自动重连"), Svc.LastLines(ms, 2));
+            r.Add("日志打出专用通道已连上", await WaitOutAsync(ms, "专用通道已连上", 8000), Svc.LastLines(ms, 3));
 
             using var probe = await Probe.ConnectAsync("127.0.0.1", czport, "OS");
             r.Add("探针注册账号", await probe.RegisterAsync("bindplayer", "pw123456", "MACH-ZXMM"), probe.LastAck ?? "");
@@ -206,7 +206,7 @@ public static class ZxmmChain
                 // 真模组这时会回 err(Z 服里根本没这个人)
                 await fake.ReplyAsync(kick1, "err", "没有这个在线玩家");
                 r.Add("踢人失败被如实记录(err 不当成功)",
-                    await WaitOutAsync(ms, "下发踢人任务 mcplayer → 没有这个在线玩家", 6000), LastLines(ms, 2));
+                    await WaitOutAsync(ms, "下发踢人任务 mcplayer → 没有这个在线玩家", 6000), Svc.LastLines(ms, 2));
             }
 
             // ② 用绑定码绑定:6026 只校验并回 pending,确认(6031)之后才真正写绑定表
@@ -244,7 +244,7 @@ public static class ZxmmChain
             // ③a 重复上报:两层拦截
             // 同一玩家 + 同一个 IP(2 秒内) → ZXMS 的连接层去重先拦下
             fake.PushJoined("mcplayer", "/203.0.113.9:51516");
-            r.Add("同 IP 重复上报被 2 秒去重拦下", await WaitOutAsync(ms, "重复的进服事件已忽略", 4000), LastLines(ms, 2));
+            r.Add("同 IP 重复上报被 2 秒去重拦下", await WaitOutAsync(ms, "重复的进服事件已忽略", 4000), Svc.LastLines(ms, 2));
 
             // 换个端口再来一次(去重键不同) → 待确认请求层不许再弹第二个窗
             fake.PushJoined("mcplayer", "/203.0.113.9:59999");
@@ -262,7 +262,7 @@ public static class ZxmmChain
                     r.Add("第二个账号能注册登录", regOk && loginOk, intruder.LastAck ?? "");
 
                     await intruder.SendAsync(21, Protocol.LoginAnswer, Encoding.UTF8.GetBytes(askId + "|yes"));
-                    r.Add("越权回答 622 被拒并记日志", await WaitOutAsync(ms, "越权回答登录请求", 5000), LastLines(ms, 2));
+                    r.Add("越权回答 622 被拒并记日志", await WaitOutAsync(ms, "越权回答登录请求", 5000), Svc.LastLines(ms, 2));
                 }
 
                 await Task.Delay(300);
@@ -400,15 +400,15 @@ public static class ZxmmChain
 
             // 先让它至少失败一两轮(连接被拒)
             await Task.Delay(8000);
-            var failedOnce = LastLines(ms3, 60).Contains("专用通道断开(1/5)") || LastLines(ms3, 60).Contains("专用通道断开(2/5)");
-            r.Add("ZXMS 先行时确实在重试", failedOnce, LastLines(ms3, 2));
+            var failedOnce = Svc.LastLines(ms3, 60).Contains("专用通道断开(1/5)") || Svc.LastLines(ms3, 60).Contains("专用通道断开(2/5)");
+            r.Add("ZXMS 先行时确实在重试", failedOnce, Svc.LastLines(ms3, 2));
 
             // 再把 ZXMM 放起来
             using var fake3 = new FakeZxmm(zxmmPort3);
             fake3.Start();
             var connected = await fake3.WaitConnectedAsync(20000);
-            r.Add("假 ZXMM 后起 → 5 次重试内连上", connected, LastLines(ms3, 3));
-            r.Add("没有误判成已放弃", !LastLines(ms3, 60).Contains("停止自动重连"), LastLines(ms3, 2));
+            r.Add("假 ZXMM 后起 → 5 次重试内连上", connected, Svc.LastLines(ms3, 3));
+            r.Add("没有误判成已放弃", !Svc.LastLines(ms3, 60).Contains("停止自动重连"), Svc.LastLines(ms3, 2));
         }
         catch (Exception ex)
         {
@@ -471,12 +471,6 @@ public static class ZxmmChain
         return false;
     }
 
-    /// <summary>取输出最后几行，失败时当证据。</summary>
-    private static string LastLines(Svc svc, int count)
-    {
-        var lines = svc.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        return string.Join(" | ", lines.TakeLast(count).Select(l => l.Trim()));
-    }
 }
 
 

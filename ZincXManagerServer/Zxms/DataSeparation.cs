@@ -136,7 +136,7 @@ internal static class DataSeparation
         var text = config.MapGet(KeyEnabled).Trim();
         if (text.Length == 0)
         {
-            config.WriteFileMap(KeyEnabled, 0);
+            ZincXManagerServer.Program.WriteConfigEntry(config, KeyEnabled, "0");
             _enabled = false;
             Logger.Log(LogLevel.Info, $"[数据分离] {KeyEnabled} 未配置 → 已写入默认值 0（全部数据共享）");
             return;
@@ -225,13 +225,13 @@ internal static class DataSeparation
     private static void LoadSeparatedKeys(ZFile config)
     {
         _separated.Clear();
-        var map = config.ReadFileMap();
-
-        var hasList = map.ContainsKey(KeyList);
-        var listText = hasList ? map[KeyList] : "";
+        // 只取值的纯文本：行尾的 &中文名 %范围 说明 不能混进来当键号解析
+        var meta = config.MapGetMeta(KeyList);
+        var hasList = meta is not null;
+        var listText = hasList ? config.MapGet(KeyList) : "";
         if (!hasList)
         {
-            config.WriteFileMap(KeyList, "");
+            ZincXManagerServer.Program.WriteConfigEntry(config, KeyList, "");
             Logger.Log(LogLevel.Info, $"[数据分离] {KeyList} 未配置 → 已写入空值（不分离任何数据）");
         }
 

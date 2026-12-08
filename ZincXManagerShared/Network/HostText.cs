@@ -5,7 +5,7 @@ namespace ZincXManagerShared.Network;
 /// <summary>
 /// 地址文本的判断与归一化 —— 三端共用一份,免得各写各的规则。
 ///
-/// <para>为什么要有它:官方服务端对外是<b>域名</b>(<c>zxm.zincms.top</c>),子服/客户端填地址时
+/// <para>为什么要有它:官方服务端对外是<b>域名</b>(<c>zincms.top</c>),子服/客户端填地址时
 /// 只允许 IP 会把最常见的情况挡在外面。所以"能不能当主机用"统一走这里:IP 或合法主机名都行。</para>
 /// </summary>
 public static class HostText

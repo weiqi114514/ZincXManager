@@ -104,7 +104,7 @@ public static class ChatChannelSuite
                 ["name"] = "CSharp-聊天频道官方端",
             });
 
-            r.Add("ZXMOS 监听 " + ozport, os.WaitPort(ozport, 25), LastLines(os, 2));
+            r.Add("ZXMOS 监听 " + ozport, os.WaitPort(ozport, 25), Svc.LastLines(os, 2));
 
             // ---------- 子服(连官方端 + 开聊天宿主) ----------
             var msDir = Svc.PrepareBin(debugMs, Path.Combine(ws, "_zxt", "chat-channel-ms"));
@@ -156,11 +156,11 @@ public static class ChatChannelSuite
             });
 
             var msUp = ms.WaitPort(czport, 25);
-            r.Add("ZXMS 监听 " + czport, msUp, LastLines(ms, 2));
+            r.Add("ZXMS 监听 " + czport, msUp, Svc.LastLines(ms, 2));
             r.Add("ZXMS 连上假 ZXMM", await fake.WaitConnectedAsync(15000), fake.Dump());
-            r.Add("ZXMS 在官方端认证通过", await WaitOutAsync(ms, "[ZXMOS] 账号认证通过", 25000), LastLines(ms, 3));
+            r.Add("ZXMS 在官方端认证通过", await WaitOutAsync(ms, "[ZXMOS] 账号认证通过", 25000), Svc.LastLines(ms, 3));
             r.Add("聊天宿主被拉起(端口 " + chatPort + ")",
-                await WaitOutAsync(ms, "聊天宿主已拉起:端口 " + chatPort, 15000), LastLines(ms, 3));
+                await WaitOutAsync(ms, "聊天宿主已拉起:端口 " + chatPort, 15000), Svc.LastLines(ms, 3));
 
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
             r.Add("聊天宿主在听(能力查询 200)",
@@ -182,7 +182,7 @@ public static class ChatChannelSuite
             one.StartReader();
             r.Add("账号一 经中转注册并登录", oneReg && oneLogin, one.LastAck ?? "");
             var helloOne = await one.TakeQueuedAsync(Protocol.ChatHello, 15000);   //账号一的 510
-            r.Add("账号一 收到 5010", helloOne is not null, LastLines(ms, 3));
+            r.Add("账号一 收到 5010", helloOne is not null, Svc.LastLines(ms, 3));
 
             using var two = await Probe.ConnectAsync("127.0.0.1", czport, "OS");
             var twoReg = await two.RegisterAsync("chattwo", "pw123456", "MACH-CHAT-2");
@@ -190,7 +190,7 @@ public static class ChatChannelSuite
             two.StartReader();
             r.Add("账号二 经中转注册并登录", twoReg && twoLogin, two.LastAck ?? "");
             var helloTwo = await two.TakeQueuedAsync(Protocol.ChatHello, 15000);   //账号二的 510
-            r.Add("账号二 收到 5010", helloTwo is not null, LastLines(ms, 3));
+            r.Add("账号二 收到 5010", helloTwo is not null, Svc.LastLines(ms, 3));
 
             // 510 只留四段:端口 / 令牌 / 本服完整ID / 自己的本服编号
             var partsOne = (helloOne ?? "").Split('\t');   //账号一 510 的四段
@@ -231,7 +231,7 @@ public static class ChatChannelSuite
             r.Add("一号发好友申请成功", requestAck?.StartsWith("ok|") == true, requestAck ?? "没收到");
             var pushed = await two.TakeQueuedAsync(Protocol.FriendRequestsReply, 8000);   //6057 推送
             if (pushed is null) { pushed = await two.TakeQueuedAsync(Protocol.FriendEvent, 3000); }
-            r.Add("二号收到申请推送", pushed is not null, pushed ?? LastLines(ms, 3));
+            r.Add("二号收到申请推送", pushed is not null, pushed ?? Svc.LastLines(ms, 3));
 
             await two.SendAsync(41, Protocol.FriendAnswer,
                 Encoding.UTF8.GetBytes(FriendCodec.BuildFriendAnswer(fullOne, true)));
@@ -241,7 +241,7 @@ public static class ChatChannelSuite
             // ---------- 服务端按两人的本服编号建频道 ----------
             var channel = ChatChannel.ForPair(selfIdOne, selfIdTwo);   //两人之间的私聊频道号
             r.Add("服务端按本服编号建好私聊频道 " + channel,
-                await WaitOutAsync(ms, "私聊频道就绪:" + channel, 20000), LastLines(ms, 4));
+                await WaitOutAsync(ms, "私聊频道就绪:" + channel, 20000), Svc.LastLines(ms, 4));
 
             // 用两边令牌各读一次:读得到才算真进了频道(频道不存在 / 不是成员时都是 404)
             r.Add("一号的令牌能读 " + channel,
@@ -345,10 +345,4 @@ public static class ChatChannelSuite
         return false;
     }
 
-    /// <summary>取输出最后几行,失败时当证据。</summary>
-    private static string LastLines(Svc svc, int count)
-    {
-        var lines = svc.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        return string.Join(" | ", lines.TakeLast(count).Select(l => l.Trim()));
-    }
 }

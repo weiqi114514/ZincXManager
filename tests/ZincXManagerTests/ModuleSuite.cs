@@ -3,6 +3,7 @@ using System.Collections.Generic;  // Dictionary / HashSet / List
 using System.IO;  // Path / File
 using System.Text;  // Encoding
 using System.Threading.Tasks;  // Task / Delay
+using ZincXManagerShared.Config;  // ZxmConfigSyntax：读回的值要剥掉行尾元数据
 using ZincXManagerShared.Modules;  // ModuleModes(半加载名单的解析与拼装)
 using ZincXManagerShared.Network;  // Protocol
 
@@ -791,8 +792,10 @@ public static class ModuleSuite
         return condition();
     }
 
-    /// <summary>读 config.ini 里一个键的原值(没有就返回空串)。</summary>
-    /// <remarks>服务端随时可能写这个文件,必须 FileShare.ReadWrite 打开,否则会撞锁。</remarks>
+    /// <summary>读 config.ini 里一个键的值(没有就返回空串);行尾 <c>&中文名 %范围 说明</c> 要剥掉。</summary>
+    /// <remarks>服务端随时可能写这个文件,必须 FileShare.ReadWrite 打开,否则会撞锁。
+    /// 配置迁移之后每个键都带元数据,整行读回会把元数据当值(喂给 <c>ModuleModes.Parse</c> 就是一个大 token),
+    /// 取纯值用 <see cref="ZxmConfigSyntax.ValueOf"/>。</remarks>
     private static string ReadIni(string file, string key)
     {
         if (!File.Exists(file)) { return ""; }
@@ -804,7 +807,7 @@ public static class ModuleSuite
             {
                 var i = line.IndexOf('=');
                 if (i <= 0) { continue; }
-                if (line[..i].Trim() == key) { return line[(i + 1)..].Trim(); }
+                if (line[..i].Trim() == key) { return ZxmConfigSyntax.ValueOf(line[(i + 1)..].Trim()); }
             }
         }
         catch (IOException)

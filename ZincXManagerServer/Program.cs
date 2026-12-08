@@ -6,9 +6,10 @@ using System.Text;  // 文本编码与 StringBuilder
 using System.Diagnostics;  // Stopwatch:首启计时
 using System.Threading;  // 线程 / 取消 / 定时
 using System.Threading.Tasks;  // async / await 异步
-using ZincXManagerShared.Account;  // 共享库
-using ZincXManagerShared.Command;  // 共享库
-using ZincXManagerShared.FileIO;  // 共享库
+using ZincXManagerShared.Account;  // 账号存储
+using ZincXManagerShared.Command;  // 命令处理
+using ZincXManagerShared.Config;  // ZxmConfigSyntax:配置行元数据解析
+using ZincXManagerShared.FileIO;  // ZFile:配置文件读写
 using ZincXManagerShared.History;  // 补发游标
 using ZincXManagerShared.Logging;  // 共享库
 using ZincXManagerShared.Modules;  // ModuleIds / ModuleRules:模块编号与包归属规则
@@ -152,9 +153,10 @@ internal static partial class Program
 
     /// <summary>登记表里其它服务器的 ZXMM 专用通道(服务器编号 → 客户端);默认服那台仍旧走 <see cref="_zxmmApi"/>。</summary>
     private static readonly Dictionary<int, Zxmm.ZxmmApi> _zxmmApis = new();
-    // 官方服务端默认端口:25000(客户端默认也是 zxm.zincms.top:25000)
+    // 官方服务端默认地址与端口(客户端 OfficialServer 里也是 zincms.top:25000)
+    private const string DefaultOzip = "zincms.top";
     private const string DefaultOsPort = "25000";
-    private const string DefaultCzPort = "25566";
+    private const string DefaultCzPort = "21000";
 
     // 协议常量统一放在共享库 Protocol 里(三端共用一份),这里只是别名,阅读方便
     private const ushort SOnline = Protocol.SOnline;
@@ -213,6 +215,93 @@ internal static partial class Program
 
     /// <summary>要按服分离的数据键号(config 的 data-separation-list),逗号分隔,键号见 countdataseparationkey.ini。</summary>
     private const string KeyDataSeparationList = "data-separation-list";
+
+    /// <summary>插件死循环扫描范围。</summary>
+    private const string KeyPluginDeadloop = "plugin.deadloop";
+
+    /// <summary>死循环扫描的默认档：全文扫。</summary>
+    /// <remarks>
+    /// 漏判的代价是插件把服务端主线程锁死，误判的代价只是拦下一个插件还看得见，所以默认从严。
+    /// 两档都保留，服主可以按 <c>plugin.deadloop=enter</c> 切回到只扫 Enter。
+    /// </remarks>
+    private const string PluginDeadloopWhole = "whole";
+
+    /// <summary>死循环扫描的宽松档：只扫 Enter 方法体。</summary>
+    private const string PluginDeadloopEnter = "enter";
+
+    /// <summary>当前插件死循环扫描范围；非法值按 whole 处理。</summary>
+    internal static string PluginDeadloopScope
+        => ResolveDeadloopScope(_config?.MapGet(KeyPluginDeadloop) ?? "");
+
+    /// <summary>按配置原值判定死循环扫描范围。</summary>
+    /// <remarks>
+    /// 空值（含缺项与未配置）与非法值一律按 <c>whole</c>：漏判会把服务端主线程锁死，
+    /// 误判只是拦下一个插件，两者代价不对等，所以兜底方向必须从严。
+    /// </remarks>
+    /// <param name="rawValue">config.ini 里 <c>plugin.deadloop</c> 的原值。</param>
+    internal static string ResolveDeadloopScope(string rawValue)
+    {
+        var value = rawValue.Trim();
+        if (value.Equals(PluginDeadloopEnter, StringComparison.OrdinalIgnoreCase) ||
+            value.Equals(PluginDeadloopWhole, StringComparison.OrdinalIgnoreCase))
+        {
+            return value.ToLowerInvariant();
+        }
+
+        if (value.Length > 0)
+        {
+            Logger.Log(LogLevel.Warning, $"[配置] {KeyPluginDeadloop} 值无效，按 whole 使用");
+        }
+
+        return PluginDeadloopWhole;
+    }
+
+    /// <summary>把档位字符串换算成扫描模式：<c>whole</c> 之外一律按只扫 Enter。</summary>
+    /// <remarks>入参应是 <see cref="PluginDeadloopScope"/> 的返回值；外部传进来的其它值不会走到这里。</remarks>
+    /// <param name="scope">档位字符串。</param>
+    internal static DeadLoopMode DeadloopModeOf(string scope)
+        => scope.Equals(PluginDeadloopWhole, StringComparison.OrdinalIgnoreCase)
+            ? DeadLoopMode.WholeFile
+            : DeadLoopMode.EnterOnly;
+
+    /// <summary>配置项在 config.ini 中的初始分组、中文名、范围、说明与默认值。</summary>
+    private sealed record ConfigSpec(string Key, string Group, string Cn, string Range, string Note, string DefaultValue);
+
+    private static readonly ConfigSpec[] ConfigSpecs =
+    {
+        new(KeyName, "zxms", "服务端名称", "%string/32c", "玩家看到的名称", ""),
+        new(KeyLinkName, "zxms", "名称联动", "%0~1", "1 = 名称与官方账号名一致", DefaultLinkName),
+        new(KeyConnectOs, "zxms", "连接官方端", "%0~1", "启动时连 ZXMOS", ""),
+        new(KeyCzport, "zxms", "客户端端口", "%1~65535", "重启生效", ""),
+        new(KeyOzip, "zxms", "官方端地址", "%string", "ZXMOS 的 IP 或域名", ""),
+        new(KeyOzport, "zxms", "官方端端口", "%1~65535", "", ""),
+        new(KeyOsUser, "zxms", "官方账号名", "%string/32c", "本端在 ZXMOS 的账号", ""),
+        new(KeySquareName, "zxms", "广场名称", "%string/24c", "客户端广场卡片名", ""),
+        new(ModuleRegistry.KeyModules, "zxms", "模块开关", "%string", "禁用名单；改完重启", ""),
+        new(KeyOsName, "zxms", "官方端名称", "%string/32c", "只读", ""),
+        new(KeyServerCode, "zxms", "服务端码", "%string/64c", "只读", ""),
+        new(KeyConfigVer, "zxms", "配置版本", "%string/8c", "只读", ""),
+        new(KeyChatPort, "zxms", "聊天端口", "%1~65535", "自动生成", ""),
+        new(KeyMsgDays, "msg", "消息保留天数", "%1~365", "下发给客户端", DefaultMsgDays.ToString()),
+        new(KeySrvMsgDays, "msg", "存档保留天数", "%1~365", "本服存档留多久", DefaultSrvMsgDays.ToString()),
+        new(KeyBackget, "msg", "返回查询条数", "%1~1000", "msg backget 上限", DefaultBackgetCount.ToString()),
+        new(KeyPacketRate, "guard", "包速率上限", "%0~10000", "0 = 不限", DefaultPacketRate.ToString()),
+        new(KeyLoginRate, "guard", "登录失败上限", "%0~10000", "0 = 不限", DefaultLoginRate.ToString()),
+        new(KeyOfficialCheck, "guard", "对端校验", "%0~1", "1 = 非官方断开", "1"),
+        new(KeyForceUpdate, "guard", "强制更新", "%0~1", "1 = 旧版拒绝登录", "0"),
+        new(KeyMinVersion, "guard", "最低版本", "%string", "留空 = 跟本端一致", ""),
+        new(KeyMachineRequire, "machine", "机器码必填", "%0~1", "1 = 取不到就拒绝", DefaultMachineRequire ? "1" : "0"),
+        new(KeyBindMax, "bind", "绑定上限", "%0~1000", "0 = 不限", DefaultBindMax.ToString()),
+        new(KeyPersistDays, "bind", "免确认天数", "%0~3650", "0 = 不限期", DefaultPersistDays.ToString()),
+        new(KeyConfirmAlways, "bind", "每次都要确认", "%0~1", "1 = 不看持久登录表", "0"),
+        new(KeyDataSeparation, "data", "多服数据分离", "%0~1", "1 = 按 MC 服分目录", "0"),
+        new(KeyDataSeparationList, "data", "分离数据键", "%string", "如 4,1；改完重启", ""),
+        new(KeyOsHash, "account", "官方账号密文", "%hex", "下次连接生效", ""),
+        new(KeyChatSecret, "account", "聊天密钥", "%string", "自动生成，不要乱改", ""),
+        new(KeyZxmmApi, "zxmm", "ZXMM 接口地址", "%string", "", ""),
+        new(KeyZxmmToken, "zxmm", "ZXMM 令牌", "%string", "", ""),
+        new(KeyPluginDeadloop, "fn.plugin", "死循环检测范围", "%string/16c", "whole = 全文扫；enter = 只扫 Enter 方法体", PluginDeadloopWhole),
+    };
 
     /// <summary>免确认保持天数(config 的 persistdays):同玩家同 IP 在这几天内进服不用再确认。</summary>
     private const string KeyPersistDays = "persistdays";
@@ -367,7 +456,7 @@ internal static partial class Program
 
         if (config.MapGet(KeyConfigVer).Trim().Length == 0)
         {
-            config.WriteFileMap(KeyConfigVer, ConfigVerNow);
+            WriteConfigEntry(config, KeyConfigVer, ConfigVerNow);
         }
 
         return value;
@@ -385,7 +474,7 @@ internal static partial class Program
         // 自动重连路径不读控制台(后台线程读输入会吃掉服主的命令),缺失就用兜底值写回配置
         if (!interactive)
         {
-            file.WriteFileMap(key, fallback);
+            WriteConfigEntry(file, key, fallback);
             Logger.Log(LogLevel.Warning, $"[CONFIG]{key} 缺失,自动重连用兜底值 {fallback}");
             return fallback;
         }
@@ -402,7 +491,7 @@ internal static partial class Program
 
             if (valid(input))
             {
-                file.WriteFileMap(key, input);
+                WriteConfigEntry(file, key, input);
                 Logger.Log(LogLevel.Info, $"[CONFIG]{key} 已设置为 {input}");
                 return input;
             }
@@ -1249,6 +1338,8 @@ internal static partial class Program
                 var loginProof = parts.Length > 7 ? parts[7].Trim() : "";
                 // 第 9 段是客户端版本(b0.3.2a);老客户端没有这一段,当"版本未知"
                 var loginVersion = parts.Length > 8 ? parts[8].Trim() : "";
+                // 第 10 段是"这次是不是免登录重放"(1 = 是);老客户端没有这一段,按否处理
+                var autoLogin = parts.Length > 9 && parts[9].Trim() == "1";
                 var fromIp = packet.Connection.RemoteEndPoint?.Address.ToString() ?? "";
 
                 server.Registry.SetVersion(packet.Connection.Id, loginVersion);
@@ -1316,6 +1407,20 @@ internal static partial class Program
 
                 if (ok)
                 {
+                    // 管理账号免登录:要求"同一台机器 + 同一个公网出口 IP"。
+                    // 必须放在 Touch 之前 —— Touch 会把基线刷成本次的值,放后面就永远判通过。
+                    // 不计入登录失败次数:这项结论对同一环境每次都一样,计数只会把搬过家的管理员锁死。
+                    if (autoLogin && Protocol.IsManagementLevel(level) && side == "zxms")
+                    {
+                        if (AutoLoginGuard.Check(fromIp, machine, account!.Machine, account.LastIp) is { } deny)
+                        {
+                            Logger.Log(LogLevel.Warning,
+                                $"[免登录] 拒绝 {account.Name}:{deny} ← {Where(packet.Connection)}");
+                            await packet.SendAsync(Protocol.AccountLoginAck, "err|" + deny, packet.Id);
+                            break;
+                        }
+                    }
+
                     _loginLimiter.RecordSuccess(fromIp);
                     server.Registry.SetAccount(packet.Connection.Id, account!.Name, account.Level, account.Id);
                     Accounts.Touch(account.Name, fromIp, machine);
@@ -1445,13 +1550,268 @@ internal static partial class Program
         Console.WriteLine("旧站(带端口) http://zxm.zincms.top:10/");
     }
 
+    /// <summary>读取代码定义的配置范围，未定义时返回空串。</summary>
+    internal static string ConfigRange(string key)
+        => ConfigSpecs.FirstOrDefault(item => item.Key.Equals(key, StringComparison.OrdinalIgnoreCase))?.Range ?? "";
+
+    /// <summary>读取代码定义的配置缺省值，未定义时返回空串。</summary>
+    /// <param name="key">配置键。</param>
+    internal static string ConfigDefault(string key)
+        => ConfigSpecs.FirstOrDefault(item => item.Key.Equals(key, StringComparison.OrdinalIgnoreCase))?.DefaultValue ?? "";
+
+    /// <summary>按配置规格写入值，保留已有元数据并补齐缺项。</summary>
+    internal static bool WriteConfigEntry(ZFile config, string key, string value)
+    {
+        var spec = ConfigSpecs.FirstOrDefault(item => item.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+        var written = spec is null
+            ? config.WriteFileMap(key, value)
+            : config.ZXMWriteFileMap(key, value, spec.Cn, spec.Range, spec.Note);
+        if (!written)
+        {
+            Logger.Log(LogLevel.Error, $"[配置] 写入失败，键 {key}");
+        }
+
+        return written;
+    }
+
+    /// <summary>启动时拒绝重复键：同一个键写了两次的配置文件一律不加载。</summary>
+    /// <remarks>
+    /// 写侧(<c>ZFile.WriteMapCore</c>)本来就拒写重复键,但读侧一直静默「后者覆盖前者」——
+    /// 手改出来的重复键会让程序按一个看不见的值运行,所以启动时必须显式拒。
+    /// </remarks>
+    private static void RejectDuplicateKeys(ZFile config)
+    {
+        var duplicates = config.FindDuplicateKeys();
+        if (duplicates.Count == 0)
+        {
+            return;
+        }
+
+        foreach ((string key, int firstLine, int secondLine) in duplicates)
+        {
+            Logger.Log(LogLevel.Fatal,
+                $"[CONFIG]配置里有重复的键 {key}(第 {firstLine} 行与第 {secondLine} 行),拒绝加载:" +
+                "删掉其中一行再启动");
+        }
+
+        Environment.Exit(1);
+    }
+
+    private static bool IsConfigGroupLine(string line)
+    {
+        var text = line.Trim();
+        return text.Length >= 3 && text[0] == '[' && text[^1] == ']';
+    }
+
+    private static bool IsConfigCommentOrBlank(string line)
+    {
+        var text = line.TrimStart();
+        return text.Length == 0 || text[0] is '#' or ';';
+    }
+
+    private static bool TryGetConfigKey(string line, out string key)
+    {
+        key = "";
+        if (IsConfigCommentOrBlank(line) || IsConfigGroupLine(line)) return false;
+        var equals = line.IndexOf('=');
+        if (equals <= 0) return false;
+        key = line[..equals].Trim();
+        return key.Length > 0;
+    }
+
+    /// <summary>判断配置文件是不是改造前的老格式：既没有 <c>[分组]</c>，也没有行尾 <c>&amp;中文名</c>。</summary>
+    private static bool IsLegacyConfigFile(string path)
+    {
+        if (!File.Exists(path)) return false;
+        try
+        {
+            foreach (var line in File.ReadLines(path))
+            {
+                if (IsConfigGroupLine(line)) return false;
+                if (line.Contains(" &", StringComparison.Ordinal)) return false;
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Logger.Log(LogLevel.Warning, $"[配置] 读取 {Path.GetFileName(path)} 判断新旧格式失败，按老配置处理，错误 {ex.Message}");
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// 把旧版 config.ini 按配置表迁移；元数据或分组已存在时只补缺项。
+    /// 备份一律在本函数里、打开文件之前做掉：老文件先复制成 .bak，再打开写，出事故能原样回退。
+    /// </summary>
+    /// <param name="config">还没打开 config.ini 的 ZFile 句柄；由本函数负责打开。</param>
+    /// <param name="hadConfig">启动时文件是否已存在；不存在就是新装，直接按配置表生成，不备份也不保留老行。</param>
+    /// <param name="backupPath">调用方指定的备份路径；传 null 时按当前时间自动生成。备份失败或无备份时内部置空。</param>
+    private static void MigrateConfig(ZFile config, bool hadConfig, string? backupPath)
+    {
+        var path = Path.GetFullPath("config.ini");
+        if (hadConfig && IsLegacyConfigFile(path))
+        {
+            backupPath ??= path + ".bak-" + DateTime.Now.ToString("yyyyMMddHHmmss");
+            try
+            {
+                File.Copy(path, backupPath, overwrite: false);
+            }
+            catch (Exception ex)
+            {
+                Logger.Log(LogLevel.Error, $"[配置] 迁移备份失败，继续使用老配置 {Path.GetFileName(path)}，错误 {ex.Message}");
+                backupPath = null;
+            }
+        }
+        else
+        {
+            backupPath = null;
+        }
+
+        config.FileOperate("config.ini", "rwNFC");
+        var entries = config.MapGetAll();
+        var lines = config.ReadFileTxt();
+        var hasMetadata = entries.Any(entry => !string.IsNullOrWhiteSpace(entry.Cn));
+        var hasGroups = lines.Any(IsConfigGroupLine);
+        if (!hasMetadata && !hasGroups)
+        {
+            // 备份失败时宁可用老配置跑，也不动原文件：以前在这里直接重写，出过写成 0 字节的事故
+            if (hadConfig && backupPath is null)
+            {
+                Logger.Log(LogLevel.Warning, "[配置] 没有可用备份，跳过老 config.ini 迁移，继续按老格式读取");
+                return;
+            }
+
+            MigrateLegacyConfig(config, entries, lines, hadConfig ? backupPath : null);
+            return;
+        }
+
+        NormalizeConfig(config, entries, lines);
+    }
+
+    private static void NormalizeConfig(
+        ZFile config, IReadOnlyList<ZxmConfigEntry> entries, IReadOnlyList<string> lines)
+    {
+        foreach (var spec in ConfigSpecs)
+        {
+            var entry = entries.LastOrDefault(item => item.Key.Equals(spec.Key, StringComparison.OrdinalIgnoreCase));
+            if (entry is null) continue;
+            if (!config.ZXMWriteFileMap(spec.Key, entry.Value, spec.Cn, spec.Range, spec.Note))
+            {
+                Logger.Log(LogLevel.Error, $"[配置] 补充元数据失败，键 {spec.Key}");
+            }
+        }
+
+        InsertMissingConfigEntries(config, entries, config.ReadFileTxt());
+    }
+
+    private static void MigrateLegacyConfig(
+        ZFile config, IReadOnlyList<ZxmConfigEntry> entries, IReadOnlyList<string> lines, string? backupPath)
+    {
+        var path = Path.GetFullPath(config.CurrentFile);
+        var backup = backupPath;
+        try
+        {
+            if (backup is null)
+            {
+                if (!File.Exists(path)) throw new IOException("config.ini 不存在，无法确认备份");
+                backup = path + ".bak-" + DateTime.Now.ToString("yyyyMMddHHmmss");
+                File.Copy(path, backup, overwrite: false);
+            }
+
+            var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in entries) values[entry.Key] = entry.Value;
+            var known = new HashSet<string>(ConfigSpecs.Select(item => item.Key), StringComparer.OrdinalIgnoreCase);
+            var leading = lines.Where(IsConfigCommentOrBlank).ToList();
+            var extras = new List<string>();
+            foreach (var line in lines)
+            {
+                if (IsConfigCommentOrBlank(line) || IsConfigGroupLine(line)) continue;
+                if (TryGetConfigKey(line, out var key) && known.Contains(key)) continue;
+                extras.Add(line);
+            }
+
+            var output = new List<string>(leading);
+            foreach (var group in ConfigSpecs.GroupBy(item => item.Group, StringComparer.OrdinalIgnoreCase))
+            {
+                output.Add($"[{group.Key}]");
+                foreach (var spec in group)
+                {
+                    values.TryGetValue(spec.Key, out var value);
+                    value ??= spec.DefaultValue;
+                    output.Add(ZxmConfigSyntax.BuildLine(spec.Key, value, spec.Cn, spec.Range, spec.Note));
+                }
+
+                if (group.Key.Equals("zxms", StringComparison.OrdinalIgnoreCase)) output.AddRange(extras);
+            }
+
+            if (!config.WriteFileTxt(string.Join(Environment.NewLine, output), newline: true, endline: 1))
+            {
+                throw new IOException("config.ini 重写失败");
+            }
+
+            Logger.Log(LogLevel.Info, $"[配置] 已把老 config.ini 迁移成新格式，备份在 {Path.GetFileName(backup)}");
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                if (File.Exists(backup)) File.Copy(backup, path, overwrite: true);
+            }
+            catch (Exception restoreError)
+            {
+                Logger.Log(LogLevel.Error, $"[配置] 迁移回滚失败，配置文件 {Path.GetFileName(path)}，错误 {restoreError.Message}");
+            }
+
+            Logger.Log(LogLevel.Error, $"[配置] 迁移失败，继续使用老配置 {Path.GetFileName(path)}，错误 {ex.Message}");
+        }
+    }
+
+    private static void InsertMissingConfigEntries(
+        ZFile config, IReadOnlyList<ZxmConfigEntry> entries, IReadOnlyList<string> lines)
+    {
+        var present = new HashSet<string>(entries.Select(item => item.Key), StringComparer.OrdinalIgnoreCase);
+        var missing = ConfigSpecs.Where(item => !present.Contains(item.Key)).ToArray();
+        if (missing.Length == 0) return;
+
+        var output = lines.ToList();
+        foreach (var group in missing.GroupBy(item => item.Group, StringComparer.OrdinalIgnoreCase))
+        {
+            var section = $"[{group.Key}]";
+            var start = output.FindIndex(line => IsConfigGroupLine(line) &&
+                                                line.Trim()[1..^1].Trim().Equals(group.Key, StringComparison.OrdinalIgnoreCase));
+            var additions = group.Select(item => ZxmConfigSyntax.BuildLine(
+                item.Key, item.DefaultValue, item.Cn, item.Range, item.Note)).ToList();
+            if (start < 0)
+            {
+                output.Add(section);
+                output.AddRange(additions);
+                continue;
+            }
+
+            var end = output.FindIndex(start + 1, IsConfigGroupLine);
+            if (end < 0) end = output.Count;
+            output.InsertRange(end, additions);
+        }
+
+        if (!config.WriteFileTxt(string.Join(Environment.NewLine, output), newline: true, endline: 1))
+        {
+            foreach (var item in missing)
+            {
+                Logger.Log(LogLevel.Error, $"[配置] 新增配置项失败，键 {item.Key}");
+            }
+        }
+    }
+
     /// <summary>读 config.ini 并把该问的问了:名称、服务端码、是否连官方、端口、消息保留天数。 缺的项会当场交互问一次然后写回文件,下次启动就不问了。</summary>
     /// <returns>(config 句柄, 本端名称, 是否连官方 "1"/"0")。</returns>
     private static (ZFile Config, string ServerName, string ConnectOs) LoadConfig()
     {
-        // 设置文件
+        // 设置文件:备份与打开都收在 MigrateConfig 里,这里只判定文件是否存在
+        var hadConfig = File.Exists(Path.GetFullPath("config.ini"));
         var config = new ZFile();
-        config.FileOperate("config.ini", "rwNFC");
+        MigrateConfig(config, hadConfig, null);
+        RejectDuplicateKeys(config);
 
         // 本端名称:客户端连进来时发给它(客户端不用自己填服务端名称)
         // 没有就当场问 —— 以前是静默写个默认名,结果只能事后用 name 命令改
@@ -1464,7 +1824,7 @@ internal static partial class Program
         var linkName = config.MapGet(KeyLinkName).Trim();   //配置值
         if (linkName.Length == 0)
         {
-            config.WriteFileMap(KeyLinkName, DefaultLinkName);
+            WriteConfigEntry(config, KeyLinkName, DefaultLinkName);
             linkName = DefaultLinkName;
             Logger.Log(LogLevel.Info, $"[CONFIG]{KeyLinkName} 未配置,已写入默认值 {DefaultLinkName}(1=与官方账号名一致)");
         }
@@ -1474,7 +1834,7 @@ internal static partial class Program
         if (serverCode.Length != 32 || serverCode.Any(c => !Uri.IsHexDigit(c)))
         {
             serverCode = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-            config.WriteFileMap(KeyServerCode, serverCode);
+            WriteConfigEntry(config, KeyServerCode, serverCode);
             Logger.Log(LogLevel.Info, $"[CONFIG]已生成服务端码:{serverCode}");
 
             // 已经配过 osuser 而且**以前连上过官方服**(config 里有 ozname)= 这是个老部署:
@@ -1502,7 +1862,7 @@ internal static partial class Program
             : DefaultMsgDays;
         if (config.MapGet(KeyMsgDays).Trim().Length == 0)
         {
-            config.WriteFileMap(KeyMsgDays, _msgDays.ToString());
+            WriteConfigEntry(config, KeyMsgDays, _msgDays.ToString());
             Logger.Log(LogLevel.Info, $"[CONFIG]{KeyMsgDays} 未配置,已写入默认值 {_msgDays}(消息保留天数)");
         }
 
@@ -1512,7 +1872,7 @@ internal static partial class Program
             : DefaultSrvMsgDays;
         if (config.MapGet(KeySrvMsgDays).Trim().Length == 0)
         {
-            config.WriteFileMap(KeySrvMsgDays, _srvMsgDays.ToString());
+            WriteConfigEntry(config, KeySrvMsgDays, _srvMsgDays.ToString());
             Logger.Log(LogLevel.Info,
                 $"[CONFIG]{KeySrvMsgDays} 未配置,已写入默认值 {_srvMsgDays}(本服消息存档保留天数)");
         }
@@ -1523,7 +1883,7 @@ internal static partial class Program
             : DefaultBackgetCount;
         if (config.MapGet(KeyBackget).Trim().Length == 0)
         {
-            config.WriteFileMap(KeyBackget, _backgetCount.ToString());
+            WriteConfigEntry(config, KeyBackget, _backgetCount.ToString());
             Logger.Log(LogLevel.Info, $"[CONFIG]{KeyBackget} 未配置,已写入默认值 {_backgetCount}(玩家返回查询条数)");
         }
 
@@ -1548,7 +1908,7 @@ internal static partial class Program
         var zxmmApi = config.MapGet(KeyZxmmApi).Trim();   //配置值
         if (zxmmApi.Length == 0)
         {
-            config.WriteFileMap(KeyZxmmApi, DefaultZxmmApi);
+            WriteConfigEntry(config, KeyZxmmApi, DefaultZxmmApi);
             zxmmApi = DefaultZxmmApi;
             Logger.Log(LogLevel.Info, $"[CONFIG]{KeyZxmmApi} 未配置,已写入默认值 {DefaultZxmmApi}(ZXMM 执行接口)");
         }
@@ -1562,7 +1922,7 @@ internal static partial class Program
             : DefaultPacketRate;
         if (config.MapGet(KeyPacketRate).Trim().Length == 0)
         {
-            config.WriteFileMap(KeyPacketRate, packetRate.ToString());
+            WriteConfigEntry(config, KeyPacketRate, packetRate.ToString());
             Logger.Log(LogLevel.Info, $"[CONFIG]{KeyPacketRate} 未配置,已写入默认值 {packetRate}(每连接每秒最多几个包,0=不限)");
         }
 
@@ -1576,7 +1936,7 @@ internal static partial class Program
             : DefaultLoginRate;
         if (config.MapGet(KeyLoginRate).Trim().Length == 0)
         {
-            config.WriteFileMap(KeyLoginRate, loginRate.ToString());
+            WriteConfigEntry(config, KeyLoginRate, loginRate.ToString());
             Logger.Log(LogLevel.Info,
                 $"[CONFIG]{KeyLoginRate} 未配置,已写入默认值 {loginRate}(每 IP 每 {LoginRateWindowSeconds / 60} 分钟最多失败几次登录/注册,0=不限)");
         }
@@ -1590,7 +1950,7 @@ internal static partial class Program
         var forceUpdateText = config.MapGet(KeyForceUpdate).Trim();   //配置里的开关值
         if (forceUpdateText.Length == 0)
         {
-            config.WriteFileMap(KeyForceUpdate, "0");
+            WriteConfigEntry(config, KeyForceUpdate, "0");
             forceUpdateText = "0";
             Logger.Log(LogLevel.Info, $"[CONFIG]{KeyForceUpdate} 未配置,已写入默认值 0(强制更新关)");
         }
@@ -1600,7 +1960,7 @@ internal static partial class Program
         _minVersion = config.MapGet(KeyMinVersion).Trim();
         if (!config.ReadFileMap().ContainsKey(KeyMinVersion))
         {
-            config.WriteFileMap(KeyMinVersion, "");
+            WriteConfigEntry(config, KeyMinVersion, "");
             Logger.Log(LogLevel.Info, $"[CONFIG]{KeyMinVersion} 未配置,已写入空值(强制更新门槛 = 本端版本 {AppVersion})");
         }
 
@@ -1612,7 +1972,7 @@ internal static partial class Program
         var bindMaxText = config.MapGet(KeyBindMax).Trim();   //配置里的上限值
         if (bindMaxText.Length == 0)
         {
-            config.WriteFileMap(KeyBindMax, DefaultBindMax.ToString());
+            WriteConfigEntry(config, KeyBindMax, DefaultBindMax.ToString());
             bindMaxText = DefaultBindMax.ToString();
             Logger.Log(LogLevel.Info, $"[CONFIG]{KeyBindMax} 未配置,已写入默认值 {DefaultBindMax}(一个账号只能绑一个玩家)");
         }
@@ -1626,7 +1986,7 @@ internal static partial class Program
         var persistDaysText = config.MapGet(KeyPersistDays).Trim();   //配置里的天数
         if (persistDaysText.Length == 0)
         {
-            config.WriteFileMap(KeyPersistDays, DefaultPersistDays.ToString());
+            WriteConfigEntry(config, KeyPersistDays, DefaultPersistDays.ToString());
             persistDaysText = DefaultPersistDays.ToString();
             Logger.Log(LogLevel.Info, $"[CONFIG]{KeyPersistDays} 未配置,已写入默认值 {DefaultPersistDays}(免确认保持天数,0 = 不限期)");
         }
@@ -1653,7 +2013,7 @@ internal static partial class Program
         if (machineRequireText.Length == 0)
         {
             machineRequireText = DefaultMachineRequire ? "1" : "0";
-            config.WriteFileMap(KeyMachineRequire, machineRequireText);
+            WriteConfigEntry(config, KeyMachineRequire, machineRequireText);
             Logger.Log(LogLevel.Info,
                 $"[CONFIG]{KeyMachineRequire} 未配置,已写入默认值 {machineRequireText}(1 = 取不到主板序列号就拒绝登录/注册)");
         }
@@ -1776,6 +2136,14 @@ internal static partial class Program
         // 判据取相反面——只要 modules 名单里没把它列成关闭/半加载,就认为启用。
         if (!ModuleRegistry.IsDisabled(ModuleIds.FuncPlugin) && !ModuleRegistry.IsHalf(ModuleIds.FuncPlugin))
         {
+            // 扫描口径必须在编译前定下来，PluginGate 编译插件时会读它
+            string deadloopScope = PluginDeadloopScope;
+            PluginDeadLoopScan.Mode = DeadloopModeOf(deadloopScope);
+
+            // 档位说清楚：enter 档只扫 Enter 方法体，作者把死循环写进私有方法就拦不住，服主得知道边界在哪
+            Logger.Log(LogLevel.Info, PluginDeadLoopScan.Mode == DeadLoopMode.WholeFile
+                ? "[plugin] 死循环检测范围：whole（全文扫）"
+                : "[plugin] 死循环检测范围：enter（只扫 Enter 方法体）");
             PluginDataStore.EnsureRoot();   //插件数据根目录:首次自动建,让人一眼看到数据落在哪
             PluginRegistry.Start(config);   //扫插件根目录 + 合法化编译 + 装配
         }
@@ -2369,13 +2737,13 @@ internal static partial class Program
                 continue;
             }
 
-            config.WriteFileMap(KeyOsUser, input);
+            WriteConfigEntry(config, KeyOsUser, input);
             Logger.Log(LogLevel.Info, $"[CONFIG]osuser 已设置为 {input}");
             return input;
         }
 
         var fallback = Dns.GetHostName();
-        config.WriteFileMap(KeyOsUser, fallback);
+        WriteConfigEntry(config, KeyOsUser, fallback);
         Logger.Log(LogLevel.Warning, $"[CONFIG]多次输入不合法,已用主机名 {fallback} 当账号名");
         return fallback;
     }
@@ -2430,7 +2798,7 @@ internal static partial class Program
         }
 
         var hash = PasswordHash.Hash(user, input);
-        config.WriteFileMap(KeyOsHash, hash);
+        WriteConfigEntry(config, KeyOsHash, hash);
         Logger.Log(LogLevel.Info, "[CONFIG]oshash 已保存(密文)");
         return hash;
     }
@@ -3274,11 +3642,11 @@ internal static partial class Program
         }
 
         // 官方服务端(ZXMOS)的地址 / 端口:没有或不合法就问
-        // 地址允许写域名(官方端对外就是 zxm.zincms.top),不限于 IP
+        // 地址允许写域名(官方端对外就是 zincms.top),不限于 IP
         var ozip = AskIfMissing(config, KeyOzip,
-            "[CONFIG]输入官方服务端地址ozip(IP 或域名,例如 zxm.zincms.top)",
+            "[CONFIG]输入官方服务端地址ozip(IP 或域名,例如 zincms.top)",
             value => HostText.IsHost(value),
-            fallback: "127.0.0.1", interactive: interactive);
+            fallback: DefaultOzip, interactive: interactive);
 
         var ozport = AskIfMissing(config, KeyOzport,
             "[CONFIG]输入官方服务端端口ozport(1-65535)",

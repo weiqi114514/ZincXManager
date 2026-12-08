@@ -44,7 +44,7 @@ public static class CommandLog
     {
         var who = accountId > 0 ? $"{operatorName}#{accountId}" : operatorName;
         var server = string.IsNullOrEmpty(serverName) ? $"{serverId}" : $"{serverId}({serverName})";
-        var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] 操作人:{who} 服:{server} 命令:{command} → " +
+        var line = $"[{DateTime.Now:HH:mm:ss}] 操作人:{who} 服:{server} 命令:{command} → " +
                    (ok ? "ok" : "err") + " | 结果:" + Shorten(result) + Environment.NewLine;
 
         lock (Sync)

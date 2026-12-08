@@ -280,6 +280,15 @@ public static class ZxmsCommands
             "进入配置模式(表格:键名/中文名/作用/类型/当前值;exitc 退出;插件配置用 config <插件ID>)",
             "config | config <插件ID>");
 
+        _ = ConfigMode.Items;
+        cmd.Register("#list", args =>
+        {
+            var groupOnly = args.Length == 0 ? null : args[0];
+            Logger.Log(LogLevel.Info, ConfigMode.BuildTable(groupOnly), LogLayout.NewLine);
+        },
+            "列出配置项",
+            "#list [分组名]");
+
         // ---- 模块开关:只写 config.ini,运行期不热更,改完要重启 ZXMS ----
         cmd.Register("module", args => CmdModule(args),
             "模块开关(开/半加载/关;改完要重启才生效)",

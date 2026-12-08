@@ -63,23 +63,27 @@ public static class BindLimitSuite
             r.Add("ZXMS 连上假 ZXMM", await fake.WaitConnectedAsync(12000), fake.Dump());
 
             // ---------- ① 缺配置:写默认 1,并在启动日志里说清 ----------
+            //启动时先按 ConfigSpecs 补缺项、再做 LoadConfig,所以「未配置,已写入默认值」这条日志不再出现;
+            //要验的仍然是同一件事:缺配置时落盘的是 1,启动日志写明上限
             r.Add("启动时把 bindmax 默认写成 1",
-                await WaitOutAsync(ms, "bindmax 未配置,已写入默认值 1", 8000), LastLines(ms, 3));
+                WaitFor(() => ReadIniValue(configPath, "bindmax") == "1", 8000),
+                "bindmax=" + ReadIniValue(configPath, "bindmax"));
             r.Add("启动日志写明上限是 1 个玩家",
-                await WaitOutAsync(ms, "[绑定] 上限:一个账号最多绑 1 个玩家", 8000), LastLines(ms, 3));
+                await WaitOutAsync(ms, "[绑定] 上限:一个账号最多绑 1 个玩家", 8000), Svc.LastLines(ms, 3));
 
             // ---------- ② config 模式的表里要有 bindmax ----------
             ms.SendCmd("config");
             r.Add("config 模式表格里有 绑定上限 / bindmax",
-                await WaitOutAsync(ms, "绑定上限", 8000) && ms.Out.Contains("bindmax"), LastLines(ms, 4));
+                await WaitOutAsync(ms, "绑定上限", 8000) && ms.Out.Contains("bindmax"), Svc.LastLines(ms, 4));
 
             // ---------- ③ 填垃圾 / 超范围要被拦 ----------
+            //拒绝文案已统一成 {键}({中文名})设置失败:{范围文案},不再有「范围 0-1000」这种旧写法
             ms.SendCmd("bindmax abc");
             r.Add("bindmax 填非数字被拒绝",
-                await WaitOutAsync(ms, "范围 0-1000", 8000), LastLines(ms, 3));
+                await WaitOutAsync(ms, "bindmax(绑定上限)设置失败", 8000), Svc.LastLines(ms, 3));
             ms.SendCmd("bindmax 2000");
             r.Add("bindmax 超上限 1000 被拒绝",
-                await WaitOutAsync(ms, "范围 0-1000", 8000) && !ReadShared(configPath).Contains("bindmax=2000"),
+                await WaitOutAsync(ms, "bindmax(绑定上限)设置失败", 8000) && ReadIniValue(configPath, "bindmax") != "2000",
                 ReadShared(configPath).Trim());
 
             // ---------- ④ 账号登录,准备两个玩家 ----------
@@ -118,7 +122,7 @@ public static class BindLimitSuite
             // ---------- ⑦ 把上限改成 2 → 第二个玩家能绑上了 ----------
             ms.SendCmd("bindmax 2");
             r.Add("config 里 bindmax 2 设置成功",
-                await WaitOutAsync(ms, "上限已改成 2 个玩家/账号", 8000), LastLines(ms, 3));
+                await WaitOutAsync(ms, "上限已改成 2 个玩家/账号", 8000), Svc.LastLines(ms, 3));
 
             if (code2.Length == 6)
             {
@@ -164,7 +168,7 @@ public static class BindLimitSuite
             r.Add("config.ini 里写了 bindmax=2", ReadShared(configPath).Contains("bindmax=2"), ReadShared(configPath).Trim());
 
             ms.SendCmd("exitc");
-            r.Add("exitc 退出配置模式", await WaitOutAsync(ms, "已退出配置模式", 8000), LastLines(ms, 3));
+            r.Add("exitc 退出配置模式", await WaitOutAsync(ms, "已退出配置模式", 8000), Svc.LastLines(ms, 3));
         }
         catch (Exception ex)
         {
@@ -185,6 +189,41 @@ public static class BindLimitSuite
         var code = Regex.Match(kick ?? "", "绑定码：([A-Z2-9]{6})").Groups[1].Value;   //绑定码
         r.Add(label + " · 踢人理由带 6 位绑定码", code.Length == 6, kick ?? "");
         return code;
+    }
+
+    /// <summary>读 config.ini 里一个键的值(没有就返回空串);行尾 <c>&中文名 %范围 说明</c> 要剥掉。</summary>
+    private static string ReadIniValue(string file, string key)
+    {
+        if (!File.Exists(file)) { return ""; }
+        try
+        {
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            while (reader.ReadLine() is { } line)
+            {
+                var i = line.IndexOf('=');
+                if (i <= 0) { continue; }
+                if (line[..i].Trim() == key) { return ZincXManagerShared.Config.ZxmConfigSyntax.ValueOf(line[(i + 1)..].Trim()); }
+            }
+        }
+        catch
+        {
+            return "";
+        }
+        return "";
+    }
+
+    /// <summary>轮询等一个条件成立(配置落盘不是即时的)。</summary>
+    private static bool WaitFor(Func<bool> condition, int timeoutMs)
+    {
+        var end = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (DateTime.UtcNow < end)
+        {
+            if (condition()) { return true; }
+            System.Threading.Thread.Sleep(120);
+        }
+        return condition();
     }
 
     /// <summary>读服务端正在写的文件:FileShare.ReadWrite 打开,免得把服务端的写入顶掉。</summary>
@@ -216,10 +255,4 @@ public static class BindLimitSuite
         return false;
     }
 
-    /// <summary>取输出最后几行,失败时当证据。</summary>
-    private static string LastLines(Svc svc, int count)
-    {
-        var lines = svc.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        return string.Join(" | ", lines.TakeLast(count).Select(l => l.Trim()));
-    }
 }

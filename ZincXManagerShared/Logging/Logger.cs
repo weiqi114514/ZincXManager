@@ -140,8 +140,8 @@ public static class Logger
             text = Environment.NewLine + text;
         }
 
-        // 形如 [Info] [2026-10-24 14:30:00] [Program/Main] 消息
-        var line = $"[{level.GetName()}] [{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [{ClassOf(callerFile)}/{ThreadOf()}] {text}";
+        // 形如 [Info] [14:30:00] [Program/Main] 消息；只有时分秒，跨夜后时间会跳回 00:00:00
+        var line = $"[{level.GetName()}] [{DateTime.Now:HH:mm:ss}] [{ClassOf(callerFile)}/{ThreadOf()}] {text}";
 
         // 锁外做实际 I/O:Logger 与 ZFile 各自持锁,错开可以彻底避免互锁
         if (EchoToConsole) Console.WriteLine(line);

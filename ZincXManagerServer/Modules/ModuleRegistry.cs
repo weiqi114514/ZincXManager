@@ -506,7 +506,7 @@ internal static class ModuleRegistry
         }
 
         var text = ModuleModes.Encode(disabled, half);
-        config.WriteFileMap(KeyModules, text);
+        Program.WriteConfigEntry(config, KeyModules, text);
         Logger.Log(LogLevel.Info,
             $"[模块] 首次启动:按默认与旧开关写入 {KeyModules}={text}" +
             "(旧键 chatenabled / forceupdate / data-separation 保留但不再读取)");

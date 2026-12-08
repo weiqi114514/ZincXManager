@@ -162,9 +162,16 @@ if (SuiteFilter.Want()) {
         }
 
         // ---- msg backget:列玩家返回(带玩家名) ----
+        // 控制台回显要绕一圈子进程管道才进 ms.Out,固定等 1 秒在机器忙时会扑空,改成轮询
         ms.SendCmd("msg backget");
-        await Task.Delay(1000);
+        var backDeadline = DateTime.UtcNow.AddMilliseconds(5000);
         var backOut = ms.Out;
+        while (DateTime.UtcNow < backDeadline)
+        {
+            if (backOut.Contains("日期/时间") && backOut.Contains("msgplayer")) { break; }
+            await Task.Delay(200);
+            backOut = ms.Out;
+        }
         r.Add("msg backget 列出记录(带玩家名)",
             backOut.Contains("日期/时间") && backOut.Contains("msgplayer"), "(见服务端日志)");
 
@@ -1113,28 +1120,30 @@ if (SuiteFilter.Want()) {
     results.Add(r);
     try
     {
-        var docs = Path.Combine(@"E:\report\ZincXManager", "docs");
-        r.Add("docs 目录存在", Directory.Exists(docs), docs);
-        if (Directory.Exists(docs))
+        // 2026-11-30 起站点根是 ZXMWeb(纯静态);旧的 tech.php/arch.php/seq.php 三个口令页已下线
+        var site = Path.Combine(@"E:\report\ZincXManager", "ZXMWeb");
+        r.Add("ZXMWeb 目录存在", Directory.Exists(site), site);
+        if (Directory.Exists(site))
         {
-            // tech/arch/seq 三页已换成带口令门禁的 .php(未验证口令不下发正文),断言跟着站点走
-            var pages = new[] { "index.html", "download.html", "changelog.html", "help.html", "zxms.html", "tech.php", "arch.php", "seq.php", "404.html" };
-            var missing = pages.Where(p => !File.Exists(Path.Combine(docs, p))).ToList();
+            var pages = new[] { "index.html", "download.html", "changelog.html", "help.html", "zxms.html", "zxmm.html", "changelog-detail.html", "deploy.html", "guide-01.html", "guide-02.html", "guide-03.html", "404.html" };
+            var missing = pages.Where(p => !File.Exists(Path.Combine(site, p))).ToList();
             r.Add("主要页面都在 (" + pages.Length + " 个)", missing.Count == 0, missing.Count == 0 ? "" : "缺:" + string.Join(",", missing));
 
             // 检查每页引用的本地资源是否存在,以及站内 .html 链接是否有对应文件
             var badAssets = new List<string>();
             var deadLinks = new List<string>();
-            foreach (var page in pages.Where(p => File.Exists(Path.Combine(docs, p))))
+            foreach (var page in pages.Where(p => File.Exists(Path.Combine(site, p))))
             {
-                var html = File.ReadAllText(Path.Combine(docs, page));
+                var html = File.ReadAllText(Path.Combine(site, page));
                 foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(html, "(?:href|src)=\"([^\"#?]+)\"")
                 )
                 {
                     var rel = m.Groups[1].Value.Trim();
                     if (rel.Length == 0) { continue; }
                     if (rel.StartsWith("http://") || rel.StartsWith("https://") || rel.StartsWith("mailto:") || rel.StartsWith("data:") || rel.StartsWith("#")) { continue; }
-                    var target = Path.Combine(docs, rel.Replace("/", Path.DirectorySeparatorChar.ToString()));
+                    // 站点挂在域名根,以 / 开头的引用按站点根解析;否则按本页所在目录
+                    var relPath = rel.TrimStart('/').Replace("/", Path.DirectorySeparatorChar.ToString());
+                    var target = Path.Combine(site, relPath);
                     if (!File.Exists(target))
                     {
                         if (rel.EndsWith(".html")) { deadLinks.Add(page + " → " + rel); }
@@ -1145,8 +1154,32 @@ if (SuiteFilter.Want()) {
             r.Add("引用的静态资源都在", badAssets.Count == 0, badAssets.Count == 0 ? "" : string.Join(" | ", badAssets.Take(5)));
             r.Add("站内页面链接没有死链", deadLinks.Count == 0, deadLinks.Count == 0 ? "" : string.Join(" | ", deadLinks.Take(5)));
 
+            // 旧技术文档整条线已下线:文件名与导航/页脚里的入口都不许再出现
+            var legacyHits = new List<string>();
+            foreach (var page in pages.Where(p => File.Exists(Path.Combine(site, p))))
+            {
+                var html = File.ReadAllText(Path.Combine(site, page));
+                foreach (var token in new[] { "tech.php", "arch.php", "seq.php", ">技术文档<" })
+                {
+                    if (html.Contains(token)) { legacyHits.Add(page + "→" + token); }
+                }
+            }
+            r.Add("旧技术文档引用已清除", legacyHits.Count == 0, legacyHits.Count == 0 ? "" : string.Join(" | ", legacyHits.Take(5)));
+            r.Add("旧口令页与 tech 目录不在站点里", !File.Exists(Path.Combine(site, "auth.php")) && !File.Exists(Path.Combine(site, "login.php")) && !Directory.Exists(Path.Combine(site, "tech")) && !File.Exists(Path.Combine(site, "tech.php")) && !File.Exists(Path.Combine(site, "arch.php")) && !File.Exists(Path.Combine(site, "seq.php")));
+
+            // 文档中心是通往新架构文档的唯一入口
+            var entryPages = pages.Where(p => File.Exists(Path.Combine(site, p)) && File.ReadAllText(Path.Combine(site, p)).Contains("arch/index.html")).ToList();
+            r.Add("新架构文档只有 help.html 一个入口", entryPages.Count == 1 && entryPages[0] == "help.html", string.Join(",", entryPages));
+
+            // 架构文档必须按挂载路径 /arch/ 构建:用 ./ 相对基址的产物在子目录下客户端路由会落到 404 页
+            var archDir = Path.Combine(site, "arch");
+            var archIndex = Path.Combine(archDir, "index.html");
+            var archHtml = File.Exists(archIndex) ? File.ReadAllText(archIndex) : "";
+            r.Add("架构文档按 /arch/ 绝对路径构建", archHtml.Contains("href=\"/arch/") && !archHtml.Contains("href=\"./assets/"), archHtml.Length == 0 ? "缺 arch/index.html" : "");
+            r.Add("架构文档 9 章都在", Directory.Exists(archDir) && Enumerable.Range(1, 9).All(i => Directory.GetFiles(archDir, "0" + i + "-*.html").Length == 1));
+
             // 首页应有的关键内容
-            var idx = File.ReadAllText(Path.Combine(docs, "index.html"));
+            var idx = File.ReadAllText(Path.Combine(site, "index.html"));
             r.Add("首页含 ZincXManager 标题", idx.Contains("ZincXManager") || idx.Contains("ZincAdmin"));
             r.Add("首页有下载入口", idx.Contains("download.html"));
             r.Add("首页有更新日志入口", idx.Contains("changelog.html"));
@@ -1293,6 +1326,21 @@ if (SuiteFilter.Want()) {
     await ZincXManagerTests.GeneratorSuite.RunAsync(results);
 }
 
+// ================= 套件 40:配置文件写面(只改值 / 元数据 / 拒写,纯进程内单测) =================
+if (SuiteFilter.Want()) {
+    ZincXManagerTests.ZFileMapSuite.RunAsync(results);
+}
+
+// ================= 套件 41:管理账号免登录(记录规则 + 同机校验 + 真起 ZXMS) =================
+if (SuiteFilter.Want()) {
+    await ZincXManagerTests.AutoLoginSuite.RunAsync(results, Ws, DebugMs);
+}
+
+// ================= 套件 42:插件死循环扫描(whole / enter 两档,纯进程内单测) =================
+if (SuiteFilter.Want()) {
+    await ZincXManagerTests.PluginDeadLoopSuite.RunAsync(results);
+}
+
 // ================= 汇总 =================
 Console.WriteLine();
 Console.WriteLine("================= 总表 =================");
@@ -1317,7 +1365,7 @@ return totalFail == 0 ? 0 : 1;
 internal static class SuiteFilter
 {
     /// <summary>套件总数(与 Program.cs 里的套件块数量一致)。</summary>
-    public const int TotalSuites = 39;
+    public const int TotalSuites = 42;
 
     private static HashSet<int>? _only;   // 选中的套件编号;null = 全跑
     private static int _cursor;           // 当前套件块序号,每调用一次 Want 前进一格

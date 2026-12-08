@@ -3,6 +3,7 @@ using System.Collections.Generic;  // Dictionary / List
 using System.IO;  // Path / File
 using System.Text;  // Encoding
 using System.Threading.Tasks;  // Task / Delay
+using ZincXManagerShared.Config;  // ZxmConfigSyntax：读回的值要剥掉行尾元数据
 using ZincXManagerShared.Login;  // LoginStore
 using ZincXManagerShared.Network;  // Protocol
 
@@ -38,8 +39,13 @@ public static class DataSeparationLiveSuite
         {
             dir = Svc.PrepareBin(DebugMs, Path.Combine(Ws, "_zxt", "data-separation"));
             Directory.CreateDirectory(Path.Combine(dir, "Data"));
-            //编号|名称|端口|令牌 —— 端口故意用没人监听的,ConnectAllZxmm 连不上只会 Warn,不影响报文
-            File.WriteAllLines(Path.Combine(dir, "Data", "Servers.txt"), ["# 编号|名称|端口|令牌", "1|一服|21511|", "2|二服|21512|"], new UTF8Encoding(false));
+            //编号|名称|主机|端口|令牌 —— 端口故意用没人监听的,ConnectAllZxmm 连不上只会 Warn,不影响报文
+            //准备的是新表 Data/ZXMMC.dat 本身:模板 bin 里那份只剩注释和示例,整份覆盖掉;
+            //旧表迁移有套件 29 单独覆盖,这里只要「登记表里有两台服」
+            File.WriteAllLines(Path.Combine(dir, "Data", "ZXMMC.dat"),
+                ["# 编号|名称|主机|端口|令牌", "1|一服|127.0.0.1|21511||", "2|二服|127.0.0.1|21512||"], new UTF8Encoding(false));
+            var legacy = Path.Combine(dir, "Data", "Servers.txt");
+            if (File.Exists(legacy)) { File.Delete(legacy); }
         }
         catch (Exception ex)
         {
@@ -134,7 +140,8 @@ public static class DataSeparationLiveSuite
         r.Add("被拒后文件没被改坏", ReadIni(ini, "data-separation-list") == "2,4", "实际 " + ReadIni(ini, "data-separation-list"));
 
         ms.SendCmd("data-separation 3");
-        var badSwitch = WaitFor(() => ms.Out.Contains("只能是 0 或 1", StringComparison.Ordinal), 4000);
+        //范围校验文案由 ZxmConfigSyntax.ValidateRange 统一给出,带上键名才能和后面 confirmalways 的拒绝区分开
+        var badSwitch = WaitFor(() => ms.Out.Contains("data-separation(多服数据分离)设置失败", StringComparison.Ordinal), 4000);
         r.Add("data-separation 只收 0/1", badSwitch, "没看到拒绝日志");
 
         // 免确认的两个开关:缺配置启动时就该写默认 30 / 0
@@ -144,7 +151,7 @@ public static class DataSeparationLiveSuite
         r.Add("persistdays 7 写盘", WaitFor(() => ReadIni(ini, "persistdays") == "7", 4000), "实际 " + ReadIni(ini, "persistdays"));
 
         ms.SendCmd("persistdays -1");
-        var badDays = WaitFor(() => ms.Out.Contains("范围 0-3650", StringComparison.Ordinal), 4000);
+        var badDays = WaitFor(() => ms.Out.Contains("persistdays(免确认天数)设置失败", StringComparison.Ordinal), 4000);
         r.Add("persistdays 负数被拒", badDays, "没看到拒绝日志");
         r.Add("被拒后 persistdays 还是 7", ReadIni(ini, "persistdays") == "7", "实际 " + ReadIni(ini, "persistdays"));
 
@@ -152,7 +159,7 @@ public static class DataSeparationLiveSuite
         r.Add("confirmalways 1 写盘", WaitFor(() => ReadIni(ini, "confirmalways") == "1", 4000), "实际 " + ReadIni(ini, "confirmalways"));
 
         ms.SendCmd("confirmalways 2");
-        var badAlways = WaitFor(() => ms.Out.Contains("只能是 1(每次都要确认)", StringComparison.Ordinal), 4000);
+        var badAlways = WaitFor(() => ms.Out.Contains("confirmalways(每次都要确认)设置失败", StringComparison.Ordinal), 4000);
         r.Add("confirmalways 只收 0/1", badAlways, "没看到拒绝日志");
 
         ms.SendCmd("exitc");
@@ -353,8 +360,9 @@ public static class DataSeparationLiveSuite
         return condition();
     }
 
-    /// <summary>读 config.ini 里一个键的原值(没有就返回空串)。</summary>
-    /// <remarks>服务端随时可能在写这个文件,必须用 FileShare.ReadWrite 打开,否则会撞锁。</remarks>
+    /// <summary>读 config.ini 里一个键的值(没有就返回空串);行尾 <c>&中文名 %范围 说明</c> 要剥掉。</summary>
+    /// <remarks>服务端随时可能在写这个文件,必须用 FileShare.ReadWrite 打开,否则会撞锁。
+    /// 配置迁移之后每个键都带元数据,整行读回会把元数据当值,取纯值用 <see cref="ZxmConfigSyntax.ValueOf"/>。</remarks>
     private static string ReadIni(string file, string key)
     {
         if (!File.Exists(file)) { return ""; }
@@ -366,7 +374,7 @@ public static class DataSeparationLiveSuite
             {
                 var i = line.IndexOf('=');
                 if (i <= 0) { continue; }
-                if (line[..i].Trim() == key) { return line[(i + 1)..].Trim(); }
+                if (line[..i].Trim() == key) { return ZxmConfigSyntax.ValueOf(line[(i + 1)..].Trim()); }
             }
         }
         catch (IOException)

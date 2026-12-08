@@ -46,8 +46,8 @@ public static class OfficialBindChain
                 ["name"] = "CSharp-官方绑定服",
             });
 
-            r.Add("ZXMOS 监听 " + ozport, os.WaitPort(ozport, 25), LastLines(os, 2));
-            r.Add("ZXMOS 走测试放行口启动", await WaitOutAsync(os, "本次放行", 8000), LastLines(os, 3));
+            r.Add("ZXMOS 监听 " + ozport, os.WaitPort(ozport, 25), Svc.LastLines(os, 2));
+            r.Add("ZXMOS 走测试放行口启动", await WaitOutAsync(os, "本次放行", 8000), Svc.LastLines(os, 3));
 
             // ---------- ZXMS(连接官方端) ----------
             var msDir = Svc.PrepareBin(debugMs, Path.Combine(ws, "_zxt", "official-bind-ms"));
@@ -94,13 +94,13 @@ public static class OfficialBindChain
                 ["bindmax"] = "2",   //这个场景要验"一个账号挂两个玩家",上限放到 2
             });
 
-            r.Add("ZXMS 监听 " + czport, ms.WaitPort(czport, 25), LastLines(ms, 2));
+            r.Add("ZXMS 监听 " + czport, ms.WaitPort(czport, 25), Svc.LastLines(ms, 2));
             r.Add("ZXMS 连上假 ZXMM", await fake.WaitConnectedAsync(15000), fake.Dump());
             r.Add("ZXMS 在 ZXMOS 上没有账号时自动注册",
                 await WaitOutAsync(ms, "还没注册过,正在注册", 15000) ||
-                await WaitOutAsync(ms, "[ZXMOS] 账号认证通过", 1000), LastLines(ms, 3));
-            r.Add("ZXMS 服务端账号在官方端认证通过", await WaitOutAsync(ms, "[ZXMOS] 账号认证通过", 20000), LastLines(ms, 3));
-            r.Add("ZXMOS 记了子服务端账号注册", await WaitOutAsync(os, "[子服务端账号]", 8000), LastLines(os, 2));
+                await WaitOutAsync(ms, "[ZXMOS] 账号认证通过", 1000), Svc.LastLines(ms, 3));
+            r.Add("ZXMS 服务端账号在官方端认证通过", await WaitOutAsync(ms, "[ZXMOS] 账号认证通过", 20000), Svc.LastLines(ms, 3));
+            r.Add("ZXMOS 记了子服务端账号注册", await WaitOutAsync(os, "[子服务端账号]", 8000), Svc.LastLines(os, 2));
 
             // ---------- 官方账号(经 ZXMS 中转)注册 + 登录 ----------
             using var probe = await Probe.ConnectAsync("127.0.0.1", czport, "OS");
@@ -112,9 +112,9 @@ public static class OfficialBindChain
             r.Add("官方账号经 ZXMS 转发登录成功", loginOk, probe.LastAck ?? "");
             probe.StartReader();
 
-            r.Add("官方账号按需镜像成本地壳账号", await WaitOutAsync(ms, "官方账号 osbind 按需镜像到本地", 10000), LastLines(ms, 2));
-            r.Add("ZXMOS 记了替玩家注册", await WaitOutAsync(os, "注册成功 osbind", 8000), LastLines(os, 2));
-            r.Add("ZXMOS 记了替玩家登录", await WaitOutAsync(os, "登录成功 osbind", 8000), LastLines(os, 2));
+            r.Add("官方账号按需镜像成本地壳账号", await WaitOutAsync(ms, "官方账号 osbind 按需镜像到本地", 10000), Svc.LastLines(ms, 2));
+            r.Add("ZXMOS 记了替玩家注册", await WaitOutAsync(os, "注册成功 osbind", 8000), Svc.LastLines(os, 2));
+            r.Add("ZXMOS 记了替玩家登录", await WaitOutAsync(os, "登录成功 osbind", 8000), Svc.LastLines(os, 2));
 
             // 第二个官方账号在线:用来证明 621 只发给绑定账号本人
             using var other = await Probe.ConnectAsync("127.0.0.1", czport, "OS");
@@ -288,10 +288,4 @@ public static class OfficialBindChain
         return false;
     }
 
-    /// <summary>取输出最后几行,失败时当证据。</summary>
-    private static string LastLines(Svc svc, int count)
-    {
-        var lines = svc.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        return string.Join(" | ", lines.TakeLast(count).Select(l => l.Trim()));
-    }
 }

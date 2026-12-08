@@ -1,6 +1,5 @@
 using System; // StringComparison、IDisposable、InvalidOperationException
 using System.Collections.Generic; // List、Dictionary
-using System.Diagnostics; // Process
 using System.IO; // Directory、File、Path
 using System.IO.Compression; // ZipArchive、ZipArchiveMode
 using System.Linq; // Where、Select、Take
@@ -20,7 +19,7 @@ namespace ZincXManagerTests;
 
 /// <summary>
 /// 插件运行时套件（§5 T6）：装配上下文、宿主骨架、日志与 Track 撤销。
-/// <para>插件程序集由套件在临时目录现场 dotnet build 生成，不往仓库放二进制资产。</para>
+/// <para>插件程序集由套件在内存里编出，不往仓库放二进制资产，也不依赖机器上装了哪个 SDK。</para>
 /// <para>Enter/Exit/Service 的失败路径用套件内自建的假插件覆盖，不再额外编译。</para>
 /// </summary>
 public static class PluginSuite
@@ -891,7 +890,9 @@ public static class PluginSuite
         return manifest;
     }
 
-    /// <summary>在临时目录构建测试插件（零 PackageReference，离线可还原）。</summary>
+    /// <summary>在内存里编出测试插件。
+    /// <para>不启 dotnet 进程：编译产物不再取决于 PATH 上那个 SDK 恰好能面向 net10.0。
+    /// 引用集与产品编译器同一套（宿主 TPA + 契约程序集），编出来的就是产品运行时要加载的那种程序集。</para></summary>
     private static byte[]? EnsurePluginAssembly(out string detail)
     {
         if (_pluginBytes is not null)
@@ -900,78 +901,18 @@ public static class PluginSuite
             return _pluginBytes;
         }
 
-        string root = Path.Combine(Path.GetTempPath(), "zxm-plugin-suite", Guid.NewGuid().ToString("N")[..8]);
-        string projectDirectory = Path.Combine(root, "HelloPlugin");
-        string outputDirectory = Path.Combine(root, "out");
-        Directory.CreateDirectory(projectDirectory);
-
-        string contract = Path.Combine(AppContext.BaseDirectory, "ZincXManager.PluginApi.dll");
-        string csproj = $"""
-        <Project Sdk="Microsoft.NET.Sdk">
-          <PropertyGroup>
-            <TargetFramework>net10.0</TargetFramework>
-            <Nullable>enable</Nullable>
-            <ImplicitUsings>disable</ImplicitUsings>
-            <AssemblyName>HelloPlugin</AssemblyName>
-            <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
-          </PropertyGroup>
-          <ItemGroup>
-            <Reference Include="ZincXManager.PluginApi">
-              <HintPath>{contract}</HintPath>
-              <Private>false</Private>
-            </Reference>
-          </ItemGroup>
-        </Project>
-        """;
-        File.WriteAllText(Path.Combine(projectDirectory, "HelloPlugin.csproj"), csproj, new UTF8Encoding(false));
-        File.WriteAllText(Path.Combine(projectDirectory, "Plugin.cs"), PluginSourceCode, new UTF8Encoding(false));
-
-        var psi = new ProcessStartInfo("dotnet")
-        {
-            WorkingDirectory = projectDirectory,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-        psi.ArgumentList.Add("build");
-        psi.ArgumentList.Add("HelloPlugin.csproj");
-        psi.ArgumentList.Add("-c");
-        psi.ArgumentList.Add("Release");
-        psi.ArgumentList.Add("-o");
-        psi.ArgumentList.Add(outputDirectory);
-        psi.ArgumentList.Add("--nologo");
-
         try
         {
-            using Process process = Process.Start(psi) ?? throw new InvalidOperationException("dotnet 进程没起来");
-            string stdout = process.StandardOutput.ReadToEnd();
-            string stderr = process.StandardError.ReadToEnd();
-            if (!process.WaitForExit(60_000))
-            {
-                // 超时按失败报，不许静默跳过
-                try { process.Kill(true); } catch { }
-                detail = "构建测试插件超过 60 秒，已中止：" + Tail(stdout + stderr);
-                return null;
-            }
-
-            if (process.ExitCode != 0)
-            {
-                detail = $"构建测试插件失败（exit {process.ExitCode}）：" + Tail(stderr + stdout);
-                return null;
-            }
-
-            string dll = Path.Combine(outputDirectory, "HelloPlugin.dll");
-            if (!File.Exists(dll))
-            {
-                detail = "构建成功但没找到 HelloPlugin.dll：" + Tail(stdout);
-                return null;
-            }
-
-            _pluginBytes = File.ReadAllBytes(dll);
-            _buildDetail = $"{_pluginBytes.Length} 字节，源码 {PluginSourceCode.Length} 字符";
+            byte[] bytes = CompileAssembly("HelloPlugin", PluginSourceCode);
+            _pluginBytes = bytes;
+            _buildDetail = $"{bytes.Length} 字节，源码 {PluginSourceCode.Length} 字符";
             detail = _buildDetail;
-            return _pluginBytes;
+            return bytes;
+        }
+        catch (InvalidOperationException ex)
+        {
+            detail = "构建测试插件失败：" + Tail(ex.Message);
+            return null;
         }
         catch (Exception ex)
         {

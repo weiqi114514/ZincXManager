@@ -173,7 +173,7 @@ public partial class ConnectWindow : Window
             "另外别搞混:官方服务端(ZXMOS)和子服务端(ZXMS)不是一个东西 —— " +
             "这里改的只是「你连哪台官方服务端」;子服务端是你自己或别人搭的中转服务器,在另一边设置。\n\n" +
             "只有当你完全清楚那是谁的服务器、并且愿意承担以上风险时,才继续。",
-            seconds: 5, hint: "官方服务端永远是 zxm.zincms.top:25000");
+            seconds: 5, hint: "官方服务端永远是 zincms.top:25000");
 
         if (!agreed)
         {
@@ -195,7 +195,7 @@ public partial class ConnectWindow : Window
         if (idx <= 0 || idx == text.Length - 1 || text.IndexOf(':') != idx)
         {
             await MessageDialog.InfoAsync(owner, "地址不合法", "格式应为 IP:端口(只允许一个冒号)",
-                hint: "例:zxm.zincms.top:25000 或 127.0.0.1:25000");
+                hint: "例:zincms.top:25000 或 127.0.0.1:25000");
             return;
         }
 

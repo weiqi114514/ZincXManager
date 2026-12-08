@@ -70,9 +70,9 @@ public static class ClientIpSuite
             {
                 await anonymous.SendAsync(31, Protocol.ClientIpReport, Encoding.UTF8.GetBytes(junk));
                 r.Add("未登录连接上报地址被拒(日志有告警)",
-                    await WaitOutAsync(ms, "未登录的连接上报了地址", 6000), LastLines(ms, 3));
+                    await WaitOutAsync(ms, "未登录的连接上报了地址", 6000), Svc.LastLines(ms, 3));
                 r.Add("超长上报负载写日志前被截断(带原长度)",
-                    await WaitOutAsync(ms, "(共 200 字符)", 6000), LastLines(ms, 3));
+                    await WaitOutAsync(ms, "(共 200 字符)", 6000), Svc.LastLines(ms, 3));
                 r.Add("日志里没有把 200 个字符原样打出来", !ms.Out.Contains(junk), "日志里出现了完整负载");
             }
 
@@ -85,16 +85,16 @@ public static class ClientIpSuite
             const string lanIp = "192.168.31.77";   //客户端自报的局域网地址
             await probe.SendAsync(32, Protocol.ClientIpReport, Encoding.UTF8.GetBytes(lanIp));
             r.Add("登录后上报局域网地址被接受",
-                await WaitOutAsync(ms, "上报本机局域网地址 " + lanIp, 6000), LastLines(ms, 3));
+                await WaitOutAsync(ms, "上报本机局域网地址 " + lanIp, 6000), Svc.LastLines(ms, 3));
             r.Add("接受时日志写明安全判断仍用连接地址",
-                await WaitOutAsync(ms, "安全判断只用连接地址", 6000), LastLines(ms, 3));
+                await WaitOutAsync(ms, "安全判断只用连接地址", 6000), Svc.LastLines(ms, 3));
 
             // ---------- ③ 非法地址(回环 / 链路本地 / 非 IPv4 / 乱码)一律丢掉,且不覆盖已有值 ----------
             foreach (var bad in new[] { "abc", "127.0.0.1", "169.254.10.20", "::1" })
             {
                 await probe.SendAsync(33, Protocol.ClientIpReport, Encoding.UTF8.GetBytes(bad));
                 r.Add("非法上报被丢掉:" + bad,
-                    await WaitOutAsync(ms, "上报的地址不可用,已忽略:" + bad, 6000), LastLines(ms, 2));
+                    await WaitOutAsync(ms, "上报的地址不可用,已忽略:" + bad, 6000), Svc.LastLines(ms, 2));
             }
 
             // ---------- ④ 绑定一个玩家(未绑定 → 拿码 → 626 → 631) ----------
@@ -174,14 +174,14 @@ public static class ClientIpSuite
             var partsB = (askB ?? "").Split('|');   //请求ID|玩家|连接IP|归属地
             r.Add("没上报过的账号进服,621 只有四段", askB is not null && partsB.Length == 4, askB ?? "没收到");
             r.Add("服务端向客户端索要地址(6033)",
-                await WaitOutAsync(ms, "已向 iptester2 的客户端索要一次", 6000), LastLines(ms, 3));
+                await WaitOutAsync(ms, "已向 iptester2 的客户端索要一次", 6000), Svc.LastLines(ms, 3));
             r.Add("6033 真的发到了这条连接", await probe2.TakeQueuedAsync(Protocol.ClientIpAsk, 6000) is not null, "没收到 6033");
 
             // 客户端补报 → 服务端收下
             const string lanIp2 = "192.168.5.6";   //第二个客户端自报的局域网地址
             await probe2.SendAsync(39, Protocol.ClientIpReport, Encoding.UTF8.GetBytes(lanIp2));
             r.Add("补报的地址被接受",
-                await WaitOutAsync(ms, "上报本机局域网地址 " + lanIp2, 6000), LastLines(ms, 3));
+                await WaitOutAsync(ms, "上报本机局域网地址 " + lanIp2, 6000), Svc.LastLines(ms, 3));
 
             // 这次先拒绝,把待确认请求清掉(否则同一玩家 5 分钟内不再弹新的 621)
             await probe2.SendAsync(40, Protocol.LoginAnswer, Encoding.UTF8.GetBytes(partsB[0] + "|no"));
@@ -247,10 +247,4 @@ public static class ClientIpSuite
         return false;
     }
 
-    /// <summary>取输出最后几行,失败时当证据。</summary>
-    private static string LastLines(Svc svc, int count)
-    {
-        var lines = svc.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        return string.Join(" | ", lines.TakeLast(count).Select(l => l.Trim()));
-    }
 }

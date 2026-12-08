@@ -533,8 +533,8 @@ internal static class SeparationMigration
             return;
         }
 
-        file.WriteFileMap(KeyEnabled, enabled ? "1" : "0");
-        file.WriteFileMap(KeyKeys, string.Join(",", keys));
+        file.WriteFileMapRaw(KeyEnabled, enabled ? "1" : "0");
+        file.WriteFileMapRaw(KeyKeys, string.Join(",", keys));
         Logger.Log(LogLevel.Info, $"[数据分离] 状态快照已写入 {StateFile} → {Describe(enabled, keys)}");
     }
 

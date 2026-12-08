@@ -7,11 +7,14 @@ namespace ZincXManagerShared.Network;
 /// <summary>一条连接的登记信息(在线期间有效)。</summary>
 public sealed class ClientInfo
 {
+    /// <summary>身份还没认出来时的角色名。</summary>
+    public const string UnknownRole = "未识别";
+
     /// <summary>连接 id。</summary>
     public Guid Id { get; init; }
 
     /// <summary>身份:ZXMS / ZXMC / 未识别(收到握手包后补上)。</summary>
-    public string Role { get; set; } = "未识别";
+    public string Role { get; set; } = UnknownRole;
 
     /// <summary>连接模式:ZXMC 报上来的 OS / OOS / SAOS;其它端是 "-"。</summary>
     public string Mode { get; set; } = "-";

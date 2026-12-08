@@ -102,12 +102,13 @@ internal static partial class Program
             return value;
         }
 
-        var fallback = (int.TryParse(_czport, out var cz) ? cz : 25566) + ChatPortOffset;
+        // 兜底读 Program 里那个同一个常量:两边各写一个数就会各自漂移(之前 25566 就是这么来的)
+        var fallback = (int.TryParse(_czport, out var cz) ? cz : int.Parse(DefaultCzPort)) + ChatPortOffset;
         if (fallback > 65535)
         {
             fallback = 65535 - ChatPortOffset;
         }
-        config.WriteFileMap(KeyChatPort, fallback.ToString());
+        Program.WriteConfigEntry(config, KeyChatPort, fallback.ToString());
         Logger.Log(LogLevel.Info, $"[聊天]{KeyChatPort} 未配置,已写入默认值 {fallback}(客户端端口 +{ChatPortOffset})");
         return fallback;
     }
@@ -124,7 +125,7 @@ internal static partial class Program
         }
 
         secret = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(GeneratedSecretLength / 2));
-        config.WriteFileMap(KeyChatSecret, secret);
+        Program.WriteConfigEntry(config, KeyChatSecret, secret);
         Logger.Log(LogLevel.Info, $"[聊天]{KeyChatSecret} 缺失或过短,已生成新的签名密钥");
         return secret;
     }

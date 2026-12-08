@@ -71,12 +71,16 @@ public static class ForceUpdateSuite
             r.Add("ZXMS 监听 " + czport, ms.WaitPort(czport));
 
             // ---------- ① 缺配置时写默认:开关关、门槛留空 ----------
+            //启动时先按 ConfigSpecs 补缺项、再做 LoadConfig,所以「未配置,已写入默认值」这条日志不再出现;
+            //要验的仍然是同一件事:缺配置时落盘的是 0 与空值
             r.Add("启动时把 forceupdate 默认写成 0",
-                await WaitOutAsync(ms, "forceupdate 未配置,已写入默认值 0", 8000), LastLines(ms, 3));
+                WaitFor(() => ReadIniValue(configPath, "forceupdate") == "0", 8000),
+                "forceupdate=" + ReadIniValue(configPath, "forceupdate"));
             r.Add("启动时把 minversion 默认写成空",
-                await WaitOutAsync(ms, "minversion 未配置,已写入空值", 8000), LastLines(ms, 3));
+                WaitFor(() => ReadIniValue(configPath, "minversion") == "", 8000),
+                "minversion=" + ReadIniValue(configPath, "minversion"));
             r.Add("启动日志写明强制更新是关的",
-                await WaitOutAsync(ms, "[强制更新] 关", 8000), LastLines(ms, 3));
+                await WaitOutAsync(ms, "[强制更新] 关", 8000), Svc.LastLines(ms, 3));
 
             // ---------- ② 开关关着:老客户端(不带版本段)照常注册 / 登录 ----------
             using (var oldProbe = await Probe.ConnectAsync("127.0.0.1", czport, "OS"))
@@ -90,19 +94,19 @@ public static class ForceUpdateSuite
             // ---------- ③ config 模式的表里要有这两个键 ----------
             ms.SendCmd("config");
             r.Add("config 模式表格里有 强制更新 / forceupdate",
-                await WaitOutAsync(ms, "forceupdate", 8000), LastLines(ms, 3));
+                await WaitOutAsync(ms, "forceupdate", 8000), Svc.LastLines(ms, 3));
             r.Add("config 模式表格里有 最低版本 / minversion",
-                await WaitOutAsync(ms, "minversion", 8000), LastLines(ms, 3));
+                await WaitOutAsync(ms, "minversion", 8000), Svc.LastLines(ms, 3));
 
             // ---------- ④ minversion 填垃圾要被拦 ----------
             ms.SendCmd("minversion abc");
             r.Add("minversion 填非版本号被拒绝",
-                await WaitOutAsync(ms, "要填版本号", 8000), LastLines(ms, 3));
+                await WaitOutAsync(ms, "要填版本号", 8000), Svc.LastLines(ms, 3));
 
             // ---------- ⑤ 打开开关:老客户端被拒,且回的是 6001 上的 err ----------
             ms.SendCmd("forceupdate 1");
             r.Add("config 里 forceupdate 1 设置成功",
-                await WaitOutAsync(ms, "forceupdate(强制更新)已设置为 1", 8000), LastLines(ms, 3));
+                await WaitOutAsync(ms, "forceupdate(强制更新)已设置为 1", 8000), Svc.LastLines(ms, 3));
 
             using (var oldProbe = await Probe.ConnectAsync("127.0.0.1", czport, "OS"))
             {
@@ -114,7 +118,7 @@ public static class ForceUpdateSuite
                 r.Add("拒绝回执里有本服要求的版本",
                     oldAck.Contains("本服要求"), oldAck);
                 r.Add("拒绝原因落日志(版本未知)",
-                    await WaitOutAsync(ms, "客户端=未知版本", 8000), LastLines(ms, 3));
+                    await WaitOutAsync(ms, "客户端=未知版本", 8000), Svc.LastLines(ms, 3));
 
                 // 老客户端连注册也拦:否则能用旧版刷出新账号
                 var oldRegOk = await oldProbe.RegisterAsync("oldclient2", "pw123456", "MACH-OLD2");
@@ -138,13 +142,13 @@ public static class ForceUpdateSuite
                     await newProbe.LoginAsync("newclient", "pw123456", "MACH-NEW", "Player", "zxms", version: _selfVersion),
                     newProbe.LastAck ?? "");
                 r.Add("放行也记日志(客户端版本 ≥ 门槛)",
-                    await WaitOutAsync(ms, "登录放行 newclient", 8000), LastLines(ms, 3));
+                    await WaitOutAsync(ms, "登录放行 newclient", 8000), Svc.LastLines(ms, 3));
             }
 
             // ---------- ⑧ 门槛能单独抬到比本端更高的版本 ----------
             ms.SendCmd("minversion b0.9.9");
             r.Add("minversion 抬到 b0.9.9",
-                await WaitOutAsync(ms, "minversion(最低版本)已设置为 b0.9.9", 8000), LastLines(ms, 3));
+                await WaitOutAsync(ms, "minversion(最低版本)已设置为 b0.9.9", 8000), Svc.LastLines(ms, 3));
 
             using (var newProbe = await Probe.ConnectAsync("127.0.0.1", czport, "OS"))
             {
@@ -155,7 +159,7 @@ public static class ForceUpdateSuite
             // ---------- ⑨ minversion 清空 = 回到本端版本 ----------
             ms.SendCmd("minversion");
             r.Add("minversion 允许清空(印成「空」)",
-                await WaitOutAsync(ms, "minversion(最低版本)已设置为 空", 8000), LastLines(ms, 3));
+                await WaitOutAsync(ms, "minversion(最低版本)已设置为 空", 8000), Svc.LastLines(ms, 3));
 
             using (var newProbe = await Probe.ConnectAsync("127.0.0.1", czport, "OS"))
             {
@@ -167,7 +171,7 @@ public static class ForceUpdateSuite
             // ---------- ⑩ 关掉开关后老客户端恢复可登录 ----------
             ms.SendCmd("forceupdate 0");
             r.Add("config 里 forceupdate 0 关闭成功",
-                await WaitOutAsync(ms, "forceupdate(强制更新)已设置为 0", 8000), LastLines(ms, 3));
+                await WaitOutAsync(ms, "forceupdate(强制更新)已设置为 0", 8000), Svc.LastLines(ms, 3));
 
             using (var oldProbe = await Probe.ConnectAsync("127.0.0.1", czport, "OS"))
             {
@@ -183,7 +187,7 @@ public static class ForceUpdateSuite
 
             ms.SendCmd("forceupdate 1");
             r.Add("重新打开开关",
-                await WaitOutAsync(ms, "forceupdate(强制更新)已设置为 1", 8000), LastLines(ms, 3));
+                await WaitOutAsync(ms, "forceupdate(强制更新)已设置为 1", 8000), Svc.LastLines(ms, 3));
 
             var notice = await veteran.TakeQueuedAsync(Protocol.ClientTooOld, 10000);
             r.Add("在线旧版收到 6034", notice is not null, notice ?? "没收到 6034");
@@ -195,16 +199,15 @@ public static class ForceUpdateSuite
             veteran.Dispose();
 
             r.Add("踢线动作落日志",
-                await WaitOutAsync(ms, "踢下线", 8000), LastLines(ms, 3));
+                await WaitOutAsync(ms, "踢下线", 8000), Svc.LastLines(ms, 3));
 
             // ---------- ⑫ 两个键都要落到 config.ini 里 ----------
             var ini = ReadShared(configPath);   //config.ini 全文
-            r.Add("config.ini 里写了 forceupdate=1", ini.Contains("forceupdate=1"), ini.Trim());
-            r.Add("config.ini 里 minversion 被清成空", ini.Contains("minversion=" + Environment.NewLine)
-                || ini.TrimEnd().EndsWith("minversion=", StringComparison.Ordinal), ini.Trim());
+            r.Add("config.ini 里写了 forceupdate=1", ReadIniValue(configPath, "forceupdate") == "1", ini.Trim());
+            r.Add("config.ini 里 minversion 被清成空", ReadIniValue(configPath, "minversion") == "", ini.Trim());
 
             ms.SendCmd("exitc");
-            r.Add("exitc 退出配置模式", await WaitOutAsync(ms, "已退出配置模式", 8000), LastLines(ms, 3));
+            r.Add("exitc 退出配置模式", await WaitOutAsync(ms, "已退出配置模式", 8000), Svc.LastLines(ms, 3));
         }
         catch (Exception ex)
         {
@@ -230,6 +233,41 @@ public static class ForceUpdateSuite
         }
     }
 
+    /// <summary>读 config.ini 里一个键的值(没有就返回空串);行尾 <c>&中文名 %范围 说明</c> 要剥掉。</summary>
+    private static string ReadIniValue(string file, string key)
+    {
+        if (!File.Exists(file)) { return ""; }
+        try
+        {
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream, System.Text.Encoding.UTF8);
+            while (reader.ReadLine() is { } line)
+            {
+                var i = line.IndexOf('=');
+                if (i <= 0) { continue; }
+                if (line[..i].Trim() == key) { return ZincXManagerShared.Config.ZxmConfigSyntax.ValueOf(line[(i + 1)..].Trim()); }
+            }
+        }
+        catch
+        {
+            return "";
+        }
+        return "";
+    }
+
+    /// <summary>轮询等一个条件成立(配置落盘不是即时的)。</summary>
+    private static bool WaitFor(Func<bool> condition, int timeoutMs)
+    {
+        var end = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (DateTime.UtcNow < end)
+        {
+            if (condition()) { return true; }
+            System.Threading.Thread.Sleep(120);
+        }
+        return condition();
+    }
+
     /// <summary>等进程输出里出现某段文字。</summary>
     private static async Task<bool> WaitOutAsync(Svc svc, string text, int timeoutMs)
     {
@@ -243,10 +281,4 @@ public static class ForceUpdateSuite
         return false;
     }
 
-    /// <summary>取输出最后几行,失败时当证据。</summary>
-    private static string LastLines(Svc svc, int count)
-    {
-        var lines = svc.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        return string.Join(" | ", lines.TakeLast(count).Select(l => l.Trim()));
-    }
 }

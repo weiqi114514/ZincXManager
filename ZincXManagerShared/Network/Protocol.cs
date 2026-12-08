@@ -83,7 +83,14 @@ public static class Protocol
     public const ushort Push = 5001;
 
     // ---------- 06 000:账号 ----------
-    public const ushort AccountLogin = 6000;       // ZXMC → ZXMS:登录,负载 "名称|密码密文|等级"
+    /// <summary>
+    /// ZXMC → ZXMS:登录。
+    /// 第 4 段是这条请求归哪一端(zxms / zxmos);第 6 段留空给服务端码;
+    /// 第 9 段是客户端版本,老客户端不占这一段;第 10 段是免登录标记,1 = 重放本地记录,缺段按否。
+    /// 末尾几段要按顺序占位:跳过中间的段会让后面的段前移,服务端按错位置解析。
+    /// 负载 <c>名称|密码密文|等级|端|机器码||nonce|proof|版本|免登录标记</c>。
+    /// </summary>
+    public const ushort AccountLogin = 6000;
     public const ushort AccountLoginAck = 6001;    // ZXMS → ZXMC:"ok|名称|ID|等级|完整ID" 或 "err|原因"(第五段是本服完整ID,老服务端不发时客户端只用编号)
     public const ushort AccountRegister = 6002;    // ZXMC → ZXMS:注册,负载 "名称|密码密文"(等级固定 Player)
     public const ushort AccountRegisterAck = 6003; // ZXMS → ZXMC:"ok|名称|ID|等级|完整ID" 或 "err|原因"(第五段同 601)

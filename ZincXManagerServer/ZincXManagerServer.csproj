@@ -16,8 +16,8 @@
     <PublishTrimmed>false</PublishTrimmed>
   </PropertyGroup>
 
-  <!-- 发布了才自包含+单文件:dotnet build 不带 RID,测试工程引用本工程才不会撞 NETSDK1151 -->
-  <!-- C11:单文件发布;契约程序集靠 ProjectReference 的 ExcludeFromSingleFile 留在 exe 旁边 -->
+  <!-- 发布了才自包含:dotnet build 不带 RID,测试工程引用本工程才不会撞 NETSDK1151 -->
+  <!-- 单文件发布:插件编译要的框架程序集取 exe 旁 lib\(_publish-aot.ps1 2.6/7 装配);单文件下 TPA 只剩 1 项,不能回落它 -->
   <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
     <SelfContained>true</SelfContained>
     <PublishReadyToRun>true</PublishReadyToRun>

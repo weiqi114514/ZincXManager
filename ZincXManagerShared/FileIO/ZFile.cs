@@ -1,4 +1,5 @@
 using System.Text;  // 文本编码与 StringBuilder
+using ZincXManagerShared.Config;  // ZxmConfigSyntax:元数据切分与范围解析
 using ZincXManagerShared.Logging;  // 共享库
 
 namespace ZincXManagerShared.FileIO;
@@ -162,11 +163,7 @@ public class ZFile : IDisposable
                 {
                     foreach (var line in SplitLines(ReadAllCore()))
                     {
-                        if (string.IsNullOrWhiteSpace(line)) continue;
-                        if (line[0] == '#' || line[0] == ';') continue;
-
-                        var pos = line.IndexOf('=');
-                        if (pos < 0) continue;
+                        if (!IsKeyLine(line, out var pos)) continue;
 
                         var key = line[..pos].Trim();
                         var value = line[(pos + 1)..].Trim();
@@ -183,6 +180,62 @@ public class ZFile : IDisposable
 
         if (message != null) Logger.Log(level, message);
         return result;
+    }
+
+    /// <summary>
+    /// 扫描当前文件的同名键:同一个键出现多次即为重复,加载配置前必须拒绝。
+    /// </summary>
+    /// <remarks>
+    /// 键名比较与写入侧 <c>LocateLine</c> 一致(忽略大小写),否则 <c>Name</c> 与 <c>name</c>
+    /// 会被写入侧判重复、读取侧判正常,两套口径互相矛盾。
+    /// </remarks>
+    /// <returns>重复键与它出现的两处行号(1 起);没有重复返回空列表。</returns>
+    public IReadOnlyList<(string Key, int FirstLine, int SecondLine)> FindDuplicateKeys()
+    {
+        var duplicates = new List<(string Key, int FirstLine, int SecondLine)>();
+        var seen = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);   //键 → 首次出现行号
+        LogLevel level = LogLevel.Info;
+        string? message = null;
+
+        lock (_sync)
+        {
+            if (_fs == null)
+            {
+                level = LogLevel.Error;
+                message = "[zFile]findDuplicateKeys:文件未打开";
+            }
+            else
+            {
+                try
+                {
+                    var at = 0;
+                    foreach (var line in SplitLines(ReadAllCore()))
+                    {
+                        at++;
+                        if (!IsKeyLine(line, out var pos)) continue;
+
+                        var key = line[..pos].Trim();
+                        if (key.Length == 0) continue;
+
+                        if (seen.TryGetValue(key, out var first))
+                        {
+                            duplicates.Add((key, first, at));
+                            continue;
+                        }
+
+                        seen[key] = at;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    level = LogLevel.Error;
+                    message = "[zFile]findDuplicateKeys:读取失败 " + ex.Message;
+                }
+            }
+        }
+
+        if (message != null) Logger.Log(level, message);
+        return duplicates;
     }
 
     /// <summary>读取当前打开文件的全部字节。 返回 null 表示读取失败(未打开 / 出错),返回空数组表示文件确实为空。</summary>
@@ -377,12 +430,52 @@ public class ZFile : IDisposable
         return ok;
     }
 
-    /// <summary>写一个键值:已存在同名键则原地替换(顺序不变),否则追加到文件末尾。 空行、注释行与其它行都会原样保留。</summary>
-    public bool WriteFileMap(string key, string value)
+    /// <summary>
+    /// 写一个键值：文件里已有该键时只替换值、整段保留行尾元数据；没有才追加 <c>键=值</c>。
+    /// 空行、注释行与其它行都会原样保留。
+    /// </summary>
+    /// <param name="key">键名。</param>
+    /// <param name="value">新的值（不含元数据）。</param>
+    public bool WriteFileMap(string key, string value) => WriteMapCore(key, value, null, null, null, ZxmMetaPolicy.Keep, true);
+
+    /// <summary>写一个键值到文件(改配置项)。</summary>
+    public bool WriteFileMap(string key, int value) => WriteFileMap(key, value.ToString());
+
+    /// <summary>
+    /// 改一个已有键的值：只替换「=」之后、元数据起点之前的文本。
+    /// </summary>
+    /// <param name="key">键名。</param>
+    /// <param name="value">新的值。</param>
+    /// <param name="addIfMissing">文件里没有这个键时要不要追加；默认不追加。</param>
+    public bool SetFileMap(string key, string value, bool addIfMissing = false)
+        => WriteMapCore(key, value, null, null, null, ZxmMetaPolicy.Keep, addIfMissing);
+
+    /// <summary>
+    /// 一并写中文名与取值范围。文件里已有该键时按 <paramref name="policy"/> 处理行尾元数据。
+    /// </summary>
+    /// <param name="key">键名。</param>
+    /// <param name="value">值。</param>
+    /// <param name="cn">中文名；null 表示不动。</param>
+    /// <param name="range">范围原文（含前导 %）；null 表示不动，空串表示不写范围。</param>
+    /// <param name="note">说明文字；null 表示不动。</param>
+    /// <param name="policy">键已存在时怎么办。</param>
+    public bool ZXMWriteFileMap(
+        string key, string value, string? cn = null, string? range = null, string? note = null,
+        ZxmMetaPolicy policy = ZxmMetaPolicy.Fill)
+        => WriteMapCore(key, value, cn, range, note, policy, true);
+
+    /// <summary>旧的整行覆盖语义，只给「必须把一行彻底重写」的场景用。</summary>
+    public bool WriteFileMapRaw(string key, string value) => WriteMapCore(key, value, "", "", "", ZxmMetaPolicy.Replace, true);
+
+    /// <summary>读写盘的核心：按 <paramref name="policy"/> 决定行尾元数据怎么处理。</summary>
+    private bool WriteMapCore(
+        string key, string value, string? cn, string? range, string? note,
+        ZxmMetaPolicy policy, bool addIfMissing)
     {
         var ok = false;
         LogLevel level = LogLevel.Info;
         string? message = null;
+        var rejected = false;
 
         lock (_sync)
         {
@@ -396,6 +489,11 @@ public class ZFile : IDisposable
                 level = LogLevel.Warning;
                 message = "[zFile]writeFileMap:key 不能为空";
             }
+            else if (ZxmConfigSyntax.ContainsForbidden(value))
+            {
+                level = LogLevel.Warning;
+                message = $"[zFile]writeFileMap:值里不能有「空格 + &」或「空格 + %」,{key} 没有写入";
+            }
             else
             {
                 try
@@ -405,39 +503,111 @@ public class ZFile : IDisposable
                     _eol = eol;
                     var lines = SplitLines(all);
 
-                    var found = false;
-                    for (var i = 0; i < lines.Count; i++)
+                    var found = LocateLine(lines, key, out var at, out var pos, out var duplicateAt);
+                    if (duplicateAt >= 0)
                     {
-                        var line = lines[i];
-                        if (line.Length == 0 || line[0] == '#' || line[0] == ';') continue;
-
-                        var pos = line.IndexOf('=');
-                        if (pos < 0) continue;
-
-                        // 与 ReadFileMap 对齐:键两侧的空格会被忽略
-                        if (line[..pos].Trim() == key)
+                        rejected = true;
+                        level = LogLevel.Error;
+                        message = $"[zFile]writeFileMap:同一个键 {key} 写了不止一次(第 {at + 1} 行与第 {duplicateAt + 1} 行),没有写入";
+                    }
+                    else if (found)
+                    {
+                        // 只换值这一段,行尾的 &中文名 %范围 说明 按 policy 处理
+                        var rest = lines[at][(pos + 1)..];
+                        var metaAt = ZxmConfigSyntax.FindMetaStart(rest);
+                        ZxmConfigSyntax.SplitMeta(rest, out var metaWarning, out var metaIssue);
+                        if (metaAt >= 0 && metaIssue == ZxmMetaIssue.NoName)
                         {
-                            lines[i] = key + "=" + value;
-                            found = true;
-                            break;
+                            rejected = true;
+                            level = LogLevel.Warning;
+                            message = $"[zFile]writeFileMap:第 {at + 1} 行的元数据有问题({metaWarning}),没有写入";
+                        }
+                        else
+                        {
+                            if (metaIssue == ZxmMetaIssue.BadRange)
+                            {
+                                level = LogLevel.Warning;
+                                message = $"[zFile]writeFileMap:第 {at + 1} 行的元数据有问题({metaWarning}),已写值，原范围保留";
+                            }
+
+                            var tailAt = metaAt;
+                            if (tailAt < 0)
+                            {
+                                for (var index = 1; index < rest.Length; index++)
+                                {
+                                    if (rest[index] != '%' || !char.IsWhiteSpace(rest[index - 1])) continue;
+                                    var rangeEnd = index + 1;
+                                    while (rangeEnd < rest.Length && !char.IsWhiteSpace(rest[rangeEnd])) rangeEnd++;
+                                    if (ZxmConfigSyntax.ParseRange(rest[index..rangeEnd]) is null) continue;
+                                    tailAt = index;
+                                    break;
+                                }
+                            }
+
+                            var oldTail = tailAt >= 0 ? rest[tailAt..] : "";
+                            var newTail = policy switch
+                            {
+                                ZxmMetaPolicy.Keep => oldTail,
+                                ZxmMetaPolicy.Replace => BuildMetaTail(cn, range, note),
+                                _ => MergeMetaTail(oldTail, cn, range, note),
+                            };
+
+                            var line = lines[at][..pos].Trim() + "=" + value;
+                            if (newTail.Length > 0) line += " " + newTail;
+                            lines[at] = line;
+                            WriteAllCore(lines, eol, ensureTrailingNewline: true);
+                            ok = true;
                         }
                     }
-
-                    if (!found) lines.Add(key + "=" + value);
-
-                    WriteAllCore(lines, eol, ensureTrailingNewline: true);
-                    ok = true;
+                    else if (addIfMissing)
+                    {
+                        var tail = BuildMetaTail(cn, range, note);
+                        lines.Add(tail.Length > 0 ? key + "=" + value + " " + tail : key + "=" + value);
+                        WriteAllCore(lines, eol, ensureTrailingNewline: true);
+                        ok = true;
+                    }
+                    else
+                    {
+                        level = LogLevel.Warning;
+                        message = $"[zFile]writeFileMap:文件里没有键 {key},没有写入";
+                    }
                 }
                 catch (Exception ex)
                 {
-                    level = LogLevel.Error;
-                    message = "[zFile]writeFileMap:写入失败 " + ex.Message;
+                    if (rejected) message = message ?? ex.Message;
+                    else
+                    {
+                        level = LogLevel.Error;
+                        message = "[zFile]writeFileMap:写入失败 " + ex.Message;
+                    }
                 }
             }
         }
 
         if (message != null) Logger.Log(level, message);
         return ok;
+    }
+
+    /// <summary>按参数拼行尾元数据（不含前导空格）；什么都没给返回空串。</summary>
+    private static string BuildMetaTail(string? cn, string? range, string? note)
+    {
+        var parts = new List<string>(3);
+        if (!string.IsNullOrEmpty(cn)) parts.Add("&" + cn);
+        if (!string.IsNullOrEmpty(range)) parts.Add(range);
+        if (!string.IsNullOrEmpty(note)) parts.Add(note);
+        return string.Join(' ', parts);
+    }
+
+    /// <summary>文件里已有元数据就留、缺哪段补哪段。</summary>
+    private static string MergeMetaTail(string oldTail, string? cn, string? range, string? note)
+    {
+        if (oldTail.Length == 0) return BuildMetaTail(cn, range, note);
+
+        var meta = ZxmConfigSyntax.SplitMeta(" " + oldTail, out _);
+        var mergedCn = meta.Cn.Length > 0 ? meta.Cn : cn;
+        var mergedRange = meta.Range.Length > 0 ? meta.Range : range;
+        var mergedNote = meta.Note.Length > 0 ? meta.Note : note;
+        return BuildMetaTail(mergedCn, mergedRange, mergedNote);
     }
 
     /// <summary>删掉一个键(整行移除,注释与空行原样保留);键本来就不在也返回 true。</summary>
@@ -470,10 +640,8 @@ public class ZFile : IDisposable
 
                     var removed = lines.RemoveAll(line =>
                     {
-                        if (line.Length == 0 || line[0] == '#' || line[0] == ';') return false;
-
-                        var pos = line.IndexOf('=');
-                        return pos >= 0 && line[..pos].Trim() == key;
+                        if (!IsKeyLine(line, out var pos2)) return false;
+                        return line[..pos2].Trim() == key;
                     });
 
                     if (removed > 0)
@@ -495,76 +663,121 @@ public class ZFile : IDisposable
         return ok;
     }
 
-    /// <summary>写一个键值到文件(改配置项)。</summary>
-    public bool WriteFileMap(string key, int value)
-    {
-        var ok = false;
-        LogLevel level = LogLevel.Info;
-        string? message = null;
-
-        lock (_sync)
-        {
-            if (_fs == null)
-            {
-                level = LogLevel.Error;
-                message = "[zFile]writeFileMap:文件未打开";
-            }
-            else if (string.IsNullOrWhiteSpace(key))
-            {
-                level = LogLevel.Warning;
-                message = "[zFile]writeFileMap:key 不能为空";
-            }
-            else
-            {
-                try
-                {
-                    var all = ReadAllCore();
-                    var eol = DetectNewline(all);
-                    _eol = eol;
-                    var lines = SplitLines(all);
-
-                    var found = false;
-                    for (var i = 0; i < lines.Count; i++)
-                    {
-                        var line = lines[i];
-                        if (line.Length == 0 || line[0] == '#' || line[0] == ';') continue;
-
-                        var pos = line.IndexOf('=');
-                        if (pos < 0) continue;
-
-                        // 与 ReadFileMap 对齐:键两侧的空格会被忽略
-                        if (line[..pos].Trim() == key)
-                        {
-                            lines[i] = key + "=" + value;
-                            found = true;
-                            break;
-                        }
-                    }
-
-                    if (!found) lines.Add(key + "=" + value);
-
-                    WriteAllCore(lines, eol, ensureTrailingNewline: true);
-                    ok = true;
-                }
-                catch (Exception ex)
-                {
-                    level = LogLevel.Error;
-                    message = "[zFile]writeFileMap:写入失败 " + ex.Message;
-                }
-            }
-        }
-
-        if (message != null) Logger.Log(level, message);
-        return ok;
-    }
-
     // ---------- 取值 ----------
 
-    /// <summary>读取一个键值,键不存在时返回 <paramref name="def"/>。</summary>
+    /// <summary>读取一个键值（行尾元数据已剥掉），键不存在时返回 <paramref name="def"/>。</summary>
     public string MapGet(string key, string def = "")
     {
         var map = ReadFileMap();
-        return map.TryGetValue(key, out var value) ? value : def;
+        return map.TryGetValue(key, out var value) ? ZxmConfigSyntax.ValueOf(value) : def;
+    }
+
+    /// <summary>读取一个键的行尾元数据；没有元数据或键不存在返回 null。</summary>
+    public ZxmMeta? MapGetMeta(string key)
+    {
+        var at = 0;
+        foreach (var line in ReadFileTxt())
+        {
+            at++;
+            if (!IsKeyLine(line, out var pos)) continue;
+            var lineKey = line[..pos].Trim();
+            if (!string.Equals(lineKey, key, StringComparison.Ordinal)) continue;
+
+            var meta = ZxmConfigSyntax.SplitMeta(line[(pos + 1)..], out _);
+            return new ZxmMeta { Key = lineKey, Cn = meta.Cn, Range = meta.Range, Note = meta.Note, Line = at };
+        }
+
+        return null;
+    }
+
+    /// <summary>把整份文件读成配置项列表（含分组与行号）。</summary>
+    public IReadOnlyList<ZxmConfigEntry> MapGetAll()
+    {
+        var list = new List<ZxmConfigEntry>();
+        var group = "";
+        var at = 0;
+
+        foreach (var raw in ReadFileTxt())
+        {
+            at++;
+            var line = raw.Trim();
+            if (line.Length == 0 || line[0] == '#' || line[0] == ';') continue;
+
+            if (line[0] == '[')
+            {
+                var close = line.LastIndexOf(']');
+                group = close > 1 ? line[1..close].Trim() : "";
+                continue;
+            }
+
+            if (!IsKeyLine(raw, out var pos)) continue;
+
+            var rest = raw[(pos + 1)..];
+            var meta = ZxmConfigSyntax.SplitMeta(rest, out _);
+            var parsed = ZxmConfigSyntax.ParseRange(meta.Range);
+
+            list.Add(new ZxmConfigEntry
+            {
+                Key = raw[..pos].Trim(),
+                Cn = meta.Cn,
+                Kind = parsed is null
+                    ? ZxmValueKind.Int
+                    : parsed.IsText ? ZxmValueKind.Text : parsed.IsFloat ? ZxmValueKind.Float : ZxmValueKind.Int,
+                Min = parsed?.Min ?? 0,
+                Max = parsed?.Max ?? 0,
+                MinF = parsed?.MinF ?? 0,
+                MaxF = parsed?.MaxF ?? 0,
+                MaxLen = parsed?.MaxLen ?? 0,
+                Float = parsed?.IsFloat ?? false,
+                Note = meta.Note,
+                Group = group,
+                Line = at,
+                RangeText = meta.Range,
+                Value = meta.Value,
+            });
+        }
+
+        return list;
+    }
+
+    /// <summary>找键所在的行。找到返回 true，同时给出下标、等号下标与重复行下标（无重复为 -1）。</summary>
+    private static bool LocateLine(List<string> lines, string key, out int at, out int pos, out int duplicateAt)
+    {
+        at = -1;
+        pos = -1;
+        duplicateAt = -1;
+
+        for (var i = 0; i < lines.Count; i++)
+        {
+            if (!IsKeyLine(lines[i], out var eq)) continue;
+            if (!lines[i][..eq].Trim().Equals(key, StringComparison.OrdinalIgnoreCase)) continue;
+
+            if (at < 0)
+            {
+                at = i;
+                pos = eq;
+            }
+            else
+            {
+                duplicateAt = i;
+                return true;
+            }
+        }
+
+        return at >= 0;
+    }
+
+    /// <summary>这一行是不是「键=值」行：不是空行、不是注释、不是分组行、有等号。</summary>
+    private static bool IsKeyLine(string line, out int pos)
+    {
+        pos = -1;
+        var trimmed = line.TrimStart();
+        if (trimmed.Length == 0) return false;
+        if (trimmed[0] == '#' || trimmed[0] == ';') return false;
+        if (trimmed[0] == '[') return false;
+
+        pos = line.IndexOf('=');
+        return pos > 0;
     }
 
     /// <summary>读取第 n 行(n 从 1 开始),不存在返回空字符串。</summary>

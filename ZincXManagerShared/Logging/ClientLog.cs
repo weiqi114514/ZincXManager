@@ -42,7 +42,7 @@ public static class ClientLog
     /// <summary>追加一行:时间 [标签] 内容。</summary>
     public static void Write(string tag, string message)
     {
-        var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [{tag}] {message}{Environment.NewLine}";
+        var line = $"[{DateTime.Now:HH:mm:ss}] [{tag}] {message}{Environment.NewLine}";
 
         lock (Sync)
         {

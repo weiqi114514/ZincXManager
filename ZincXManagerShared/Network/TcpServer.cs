@@ -40,11 +40,18 @@ public class TcpServer : IServer
     /// <summary>0 = 未关闭,1 = 已关闭(让 <see cref="CloseAsync"/> 幂等)。</summary>
     private int _closed;
 
-    public TcpServer(IPAddress ipAddress, ushort port)
+    /// <summary>握手超时:连上后这么久还没报身份就断开;<see cref="TimeSpan.Zero"/> = 不限。</summary>
+    private readonly TimeSpan _handshakeTimeout;
+
+    /// <param name="ipAddress">监听地址。</param>
+    /// <param name="port">监听端口。</param>
+    /// <param name="handshakeTimeout">握手超时,默认不限。</param>
+    public TcpServer(IPAddress ipAddress, ushort port, TimeSpan handshakeTimeout = default)
     {
         _ipAddress = ipAddress;
         _port = port;
         _listener = new TcpListener(_ipAddress, port);
+        _handshakeTimeout = handshakeTimeout;
     }
 
     /// <summary>客户端接入时触发。</summary>
@@ -149,8 +156,49 @@ public class TcpServer : IServer
             _dispatchers[connection.Id] = dispatcher;
 
             _clientTasks[connection.Id] = HandleClientAsync(connection);
+
+            // 连上来一句话不说也是占着连接:起个看门狗,到点还没报身份就断开
+            if (_handshakeTimeout > TimeSpan.Zero)
+            {
+                _ = CloseIfNotIdentifiedAsync(connection);
+            }
+
             Logger.Log(LogLevel.Info, $"[Network] 客户端接入 {Where(connection)} (id={connection.Id})");
             SafeInvoke(Connected, connection);
+        }
+    }
+
+    /// <summary>握手超时看门狗:连上后 <see cref="_handshakeTimeout"/> 内没报身份就断开这条连接。</summary>
+    /// <remarks>身份由业务侧收到握手包(100/300)后 <see cref="ClientRegistry.SetRole"/> 补上;
+    /// 到点还是「未识别」说明对方占着连接一直不说话(扫描器、半开连接、卡死的客户端)。
+    /// 记日志时只说断开原因,不和正常断开混在一起。</remarks>
+    private async Task CloseIfNotIdentifiedAsync(TcpConnection connection)
+    {
+        try
+        {
+            await Task.Delay(_handshakeTimeout, _cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;   // 服务端关闭,不用再管
+        }
+
+        var info = Registry.Find(connection.Id);
+        if (info is null || info.Role != ClientInfo.UnknownRole)
+        {
+            return;   // 已经报过身份,或这条连接早就断了
+        }
+
+        Logger.Log(LogLevel.Warning,
+            $"[Network] 连接 {Where(connection)} {_handshakeTimeout.TotalSeconds:0} 秒没发握手包,已断开");
+
+        try
+        {
+            await connection.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.Log(LogLevel.Debug, $"[Network] 断开超时连接 {Where(connection)} 时出错: {ex.Message}");
         }
     }
 
