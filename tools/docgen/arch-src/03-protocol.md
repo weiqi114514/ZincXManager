@@ -1,0 +1,461 @@
+# 第 3 章 通信与协议
+
+## 3.1 报文格式 {#s-3-1}
+
+### 3.1.1 包头结构 {#s-3-1-1}
+
+每一条报文都由十六字节的包头加负载组成。
+
+
+<img src="./img/fig-3-1.png" alt="图 3-1 包头十六字节与负载">
+
+<p class="figcap">图 3-1 包头十六字节与负载</p>
+
+
+| 偏移 | 长度 | 字段 | 含义 |
+| --- | --- | --- | --- |
+| 0 | 8 | Id | 消息编号，回包原样带回，用来配对请求与响应 |
+| 8 | 2 | Type | 消息类型，取值见第 3.3 节的协议码表 |
+| 10 | 2 | Flags | 标志位，最低位为 1 表示负载已加密 |
+| 12 | 4 | Length | 负载字节数，不含包头 |
+| 16 | Length | Data | 负载本体，按 UTF-8 解释 |
+
+所有多字节整数一律大端。改小端会读出一堆离谱的数字，而且不报错。
+
+### 3.1.2 加密标志位 {#s-3-1-2}
+
+标志位目前只用了一位。位 0 为 1，表示负载是密文；为 0，表示负载是明文。
+
+加密在收发两端各做一次。解包时先看标志位，再决定要不要解密。
+
+其余位保留。加新位之前先确认对端能忽略它，否则老版本会读错。
+
+### 3.1.3 负载上限 {#s-3-1-3}
+
+单条负载上限是 8 MB。超了直接拒收，不会分包。
+
+历史上踩过一次：把整个历史消息表塞进一条报文，触发上限，连接被断开。
+
+需要传大批数据时，改成分页拉取。
+
+## 3.2 协议号 {#s-3-2}
+
+### 3.2.1 编码规则 {#s-3-2-1}
+
+协议号是五位十进制：前两位是段，后三位是段内序号。
+
+举例：`04004` 读作第四段第 4 号。对应常量名是 `FriendMsgReceipt`。
+
+写代码时不要写 `04004`。C# 里以 0 开头的是八进制，`04004` 等于十进制的 2052。
+
+常量值一律写十进制，例如 `4004`。
+
+### 3.2.2 段划分 {#s-3-2-2}
+
+| 段 | 范围 | 谁与谁 | 内容 |
+| --- | --- | --- | --- |
+| 01 | 1000 起 | 子服务端 ↔ 官方端 | 上线握手与回执 |
+| 02 | 2000 起 | 服务端 ↔ 服务端 | 身份上报（我是谁、叫什么） |
+| 03 | 3000 起 | 客户端 ↔ 子服务端 | 上线、会话加密握手 |
+| 04 | 4000 起 | 客户端 ↔ 子服务端 | 好友消息、回执、已读 |
+| 05 | 5000 起 | 服务端 ↔ 客户端 | 公告、推送、卡片动作、历史、官方校验 |
+| 06 | 6000 起 | 客户端 ↔ 子服务端 | 账号、登录、头像、好友查询、绑定 |
+
+段号是留给人的，程序只认整数值。
+
+### 3.2.3 代码里的唯一来源 {#s-3-2-3}
+
+协议号只有一份真源：共享库里的协议常量表。
+
+业务代码禁止写死数字。要引用某个码，写成常量名。
+
+这条规矩换来一件事：改协议号只需改一处，编译器会替你找全所有引用。
+
+## 3.3 协议码表 {#s-3-3}
+
+### 3.3.1 全表 {#s-3-3-1}
+
+下表由源码常量自动生成。码、常量名、发送端、接收端、含义都取自同一份定义。
+
+
+| 码 | 常量 | 发 → 收 | 载荷结构 | 含义 | 定义位置 |
+| --- | --- | --- | --- | --- | --- |
+| 1000 | SOnline | ZXMS → ZXMOS |  | ZXMS → ZXMOS:子服务端上线(握手) | Protocol.cs:20 |
+| 1001 | SBack | ZXMOS → ZXMS |  | ZXMOS → ZXMS:收到 | Protocol.cs:21 |
+| 2000 | ServerIdent | 服务端 → 对方 | ZXMS" / "ZXMOS | 服务端 → 对方:我是谁( | Protocol.cs:24 |
+| 2001 | ServerName | 服务端 → 对方 | 显示名 | 服务端 → 对方:服务端名称( | Protocol.cs:25 |
+| 3000 | Conline | ZXMC → 服务端 | ZXMC:<模式> | ZXMC → 服务端:客户端上线( | Protocol.cs:28 |
+| 3001 | CBack | 服务端 → ZXMC |  | 服务端 → ZXMC:收到 | Protocol.cs:29 |
+| 3080 | SessionHello | ZXMC → ZXMS | 客户端 ECDH 公钥 | ZXMC → ZXMS:客户端 ECDH 公钥 | Protocol.cs:32 |
+| 3081 | SessionHelloAck | ZXMS → ZXMC | 服务端 ECDH 公钥 | ZXMS → ZXMC:服务端 ECDH 公钥 | Protocol.cs:33 |
+| 4000 | FriendMsg | ZXMC → ZXMS | 对方完整ID\t消息编号\t正文 | 负载 `对方完整ID\t消息编号\t正文` | Protocol.cs:40 |
+| 4001 | FriendMsgAck | ZXMC → ZXMS | ok\|消息编号\|序号 | 负载 `ok\|消息编号\|序号` 表示消息已收下并分配了序号, `ok\|消息编号\|序号\|dup` 表示这条之前就收过(重发,没有重复落盘), `err\|原因` 表示没发出去(不是好友 / 目标不对 / 对方不在线且没落盘) | Protocol.cs:47 |
+| 4002 | FriendMsgHistory | ZXMC → ZXMS | 对方完整ID\t起点序号 | 要一段聊天记录 | Protocol.cs:53 |
+| 4003 | FriendMsgHistoryReply | ZXMS → ZXMC | 序号\t时间\tdirection\t正文 | 聊天记录 | Protocol.cs:59 |
+| 4004 | FriendMsgReceipt | 服务端 → 客户端 | 对端完整ID\t消息编号或序号\t状态 | 负载 `对端完整ID\t消息编号或序号\t状态`, 状态 = `delivered`(对方客户端收到了) 或 `read`(对方打开聊天窗看到了) | Protocol.cs:65 |
+| 4005 | FriendReadMark | ZXMC → ZXMS | 对端完整ID\t已读到第几号 | 负载 `对端完整ID\t已读到第几号`,服务端据此算未读数并转给对方 | Protocol.cs:70 |
+| 5000 | Notice | 服务端 → 客户端 | 消息卡片 | `种类\|标题\|正文\|来源\|主动作\|次动作\|选项` | Protocol.cs:77 |
+| 5001 | Push | 服务端 → 客户端 | 目标账号\|卡片 | 命中才投,不命中静默丢弃 | Protocol.cs:83 |
+| 6000 | AccountLogin | ZXMC → ZXMS | 名称\|密码密文\|等级\|端\|机器码\|\|nonce\|proof\|版本\|免登录标记 | 登录 | Protocol.cs:93 |
+| 6001 | AccountLoginAck | ZXMS → ZXMC | ok\|名称\|ID\|等级\|完整ID | ZXMS → ZXMC:"ok\|名称\|ID\|等级\|完整ID" 或 "err\|原因"(第五段是本服完整ID,老服务端不发时客户端只用编号) | Protocol.cs:94 |
+| 6002 | AccountRegister | ZXMC → ZXMS | 名称\|密码密文 | ZXMC → ZXMS:注册, | Protocol.cs:95 |
+| 6003 | AccountRegisterAck | ZXMS → ZXMC | ok\|名称\|ID\|等级\|完整ID | ZXMS → ZXMC:"ok\|名称\|ID\|等级\|完整ID" 或 "err\|原因"(第五段同 601) | Protocol.cs:96 |
+| 6004 | AccountAvatarReq | ZXMC → ZXMS | （空） | ZXMC → ZXMS:要当前账号的头像( | Protocol.cs:97 |
+| 6005 | AccountAvatarAck | ZXMS → ZXMC | ok | ZXMS → ZXMC:图片字节(空 = 没头像);设置头像时回 "ok" / "err\|原因" | Protocol.cs:98 |
+| 6006 | AccountAvatarSet |  |  |  | Protocol.cs:99 |
+| 6007 | FriendAvatarReq | ZXMC → ZXMS | 对方完整ID\|账户名 | 要一个好显示的头像 | Protocol.cs:105 |
+| 6008 | FriendAvatarAck | ZXMS → ZXMC | 账户名\|base64 | 头像 | Protocol.cs:108 |
+| 6013 | UserListUp | ZXMS → ZXMOS | ID\|名称\|等级 | 本服账号表(6013 上报) | Protocol.cs:114 |
+| 6014 | UserListDown | ZXMOS → ZXMS | 归属服完整ID\|ID\|名称\|等级 | 全网账号表(6014 下发),整份替换 | Protocol.cs:121 |
+| 6015 | FriendRelay |  | 来源完整ID\|目标完整ID\|动作\|附加 | 跨服中转(ZNMS 之间经 ZXMOS) | Protocol.cs:127 |
+| 6016 | FriendPresence |  | 完整ID\|online\|offline | 好友上下线广播 | Protocol.cs:130 |
+| 6017 | ServerNameReport | ZXMS → ZXMOS | 服务端ID\|显示名 | 上报本服显示名 | Protocol.cs:133 |
+| 6018 | ServerNameMap | ZXMOS → ZXMS | 服务端ID\t显示名 | 全服显示名表 | Protocol.cs:136 |
+| 6048 | AvatarRelay | ZXMS → ZXMOS | 目标服务端ID\|账户名\|请求者完整ID | 跨服要头像 | Protocol.cs:142 |
+| 6049 | AvatarRelayAck | ZXMS → ZXMOS | 账户名\|base64\|请求者完整ID | 跨服头像回执 | Protocol.cs:145 |
+| 6050 | FriendListQuery | ZXMC → ZXMS | （空） | 要好友列表 | Protocol.cs:150 |
+| 6051 | FriendListReply | ZXMS → ZXMC | 。 | 好友列表 | Protocol.cs:153 |
+| 6054 | FriendRequest | ZXMC → ZXMS | 完整ID\|验证消息 | 发好友申请 | Protocol.cs:156 |
+| 6055 | FriendRequestAck | ZXMS → ZXMC | ok\| | 好友申请回执 | Protocol.cs:159 |
+| 6056 | FriendRequestsQuery | ZXMC → ZXMS | （空） | 要"别人发给我的好友申请"列表 | Protocol.cs:162 |
+| 6057 | FriendRequestsReply | ZXMS → ZXMC | 申请者完整ID\t验证消息\t时间 | 好友申请列表 | Protocol.cs:165 |
+| 6058 | FriendAnswer | ZXMC → ZXMS | 申请者完整ID\|yes\|no | 回答一个申请 | Protocol.cs:168 |
+| 6059 | FriendAnswerAck | ZXMS → ZXMC | ok\| | 回答回执 | Protocol.cs:171 |
+| 6060 | FriendRemove | ZXMC → ZXMS | 完整ID | 删好友 | Protocol.cs:174 |
+| 6061 | FriendRemoveAck | ZXMS → ZXMC | ok\| | 删好友回执 | Protocol.cs:177 |
+| 6062 | FriendEvent | ZXMS → ZXMC | 事件\|完整ID | 好友事件推送 | Protocol.cs:180 |
+| 6063 | FriendSearch | ZXMC → ZXMS | 关键词 | 搜好友 | Protocol.cs:187 |
+| 6064 | FriendSearchReply | ZXMS → ZXMC | 完整ID\|名称\|等级\|来源服 | 搜索结果 | Protocol.cs:194 |
+| 6065 | FriendRemark | ZXMC → ZXMS | 对方完整ID\t备注 | ZXMC → ZXMS：设置好友备注 | Protocol.cs:197 |
+| 6066 | FriendRemarkAck | ZXMS → ZXMC | ok | ZXMS → ZXMC：设置好友备注的回执 | Protocol.cs:200 |
+| 6070 | ServerListReq | ZXMC → ZXMS | （空） | 多服数据分离:ZXMC → ZXMS 要已登记的服务器列表( | Protocol.cs:203 |
+| 6071 | ServerList | ZXMS → ZXMC | 空 = 一台都没登记 | ZXMS → ZXMC 服务器列表 | Protocol.cs:208 |
+| 6072 | ServerSwitchReq | ZXMC → ZXMS | 目标服务器 ID,十进制 | ZXMC → ZXMS 切换当前服务器( | Protocol.cs:211 |
+| 6073 | ServerSwitchAck | ZXMS → ZXMC | ok\|ID | `ok\|ID` 或 `err\|原因` | Protocol.cs:214 |
+| 6080 | ConsoleCommand | ZXMC → ZXMS | 服务器ID\|命令 | 控制台:ZXMC → ZXMS 发一条命令 | Protocol.cs:217 |
+| 6081 | ConsoleResult | ZXMS → ZXMC | 序号\|ok\|文本 | 控制台:ZXMS → ZXMC 命令结果 | Protocol.cs:220 |
+| 6082 | ConsoleOutput | ZXMS → ZXMC | 服务器ID\|一行文本 | 控制台:ZXMS → ZXMC 持续输出推送(桥接模式开着监听时才有) | Protocol.cs:223 |
+| 6083 | ConsoleTap | ZXMC → ZXMS | 服务器ID\|1 | 控制台:ZXMC → ZXMS 开关持续输出 | Protocol.cs:226 |
+| 6084 | ConsoleServersReq | ZXMC → ZXMS | （空） | 控制台:ZXMC → ZXMS 要能用的服务器清单( | Protocol.cs:229 |
+| 6085 | ConsoleServers | ZXMS → ZXMC | ID\|名称\|控制台模式\|桥接在线\|RCON在线 | 控制台:ZXMS → ZXMC 服务器清单 | Protocol.cs:235 |
+| 6010 | AccountMigrate | ZXMOS → ZXMS | 名称\|密文\|等级" 每行一条 | 把某些用户账号移交给子服务端(拉黑前先移交,别让玩家丢号) | Protocol.cs:238 |
+| 6011 | AccountRename | ZXMS → ZXMOS | 旧名\|新名\|新密文\|机器码\|服务端码 | 改本端子服务端账号的名字(顺带改密码),由控制台 osuser 命令发起 | Protocol.cs:241 |
+| 6012 | AccountRenameAck | ZXMOS → ZXMS | ok\|新名 | 改名回执,"ok\|新名" 或 "err\|原因" | Protocol.cs:244 |
+| 5002 | CardAction | ZXMC → 服务端 | 动作\|输入\|原卡片 | 玩家点了消息卡片上的按钮 / 选了下拉框 | Protocol.cs:253 |
+| 5003 | CardActionAck | 服务端 → ZXMC | ok\|提示文本 | 卡片动作回执,`ok\|提示文本` 或 `err\|原因` | Protocol.cs:256 |
+| 5004 | MessageHistory | 服务端 → 客户端 |  | 补发的一条历史消息(一条消息一个包, | Protocol.cs:265 |
+| 5005 | MessageHistoryReq | 客户端 → 服务端 | client | 把我还缺的服务端消息给我 | Protocol.cs:272 |
+| 5006 | MessageHistoryDone | 服务端 → 客户端 | 补发条数 | 这批补发完了( | Protocol.cs:275 |
+| 5007 | MessageAck |  | 消息号,空格分隔 | 507 客户端回执:告诉服务端"这几条我已经收下并落盘了" | Protocol.cs:278 |
+| 5008 | MegBackReq | ZXMS → ZXMOS | 查询参数原文 | 要官方端的玩家返回记录(msg backget ... -os) | Protocol.cs:281 |
+| 5009 | MegBackAck | ZXMOS → ZXMS |  | 玩家返回记录的查询结果(纯文本,一行一条;err\| 开头表示失败) | Protocol.cs:284 |
+| 5010 | ChatHello | ZXMS → ZXMC | 端口\ttoken\t本服完整ID\t自己的账号编号 | 好友聊天后端的端口与凭据(登录成功后发一次) | Protocol.cs:292 |
+| 6020 | LoginRequest | ZXMM → ZXMS | 玩家名\|玩家IP | 6020 LoginRequest:ZXMM → ZXMS | Protocol.cs:300 |
+| 6021 | LoginAsk | ZXMS → ZXMC | 请求ID\|玩家名\|玩家IP\|归属地 | 6021 LoginAsk:ZXMS → ZXMC | Protocol.cs:306 |
+| 6022 | LoginAnswer | ZXMC → ZXMS | 请求ID\|yes | 622 LoginAnswer:ZXMC → ZXMS | Protocol.cs:309 |
+| 6023 | LoginResult | ZXMS → ZXMM | 请求ID\|ok\|no\|timeout\|玩家名\|ZXM账号名\|ZXM账号ID | 6023 LoginResult:ZXMS → ZXMM | Protocol.cs:314 |
+| 6024 | LoginTimeout | ZXMS → ZXMC | 请求ID\|玩家名 | 624 LoginTimeout:ZXMS → ZXMC | Protocol.cs:317 |
+| 6025 | BindNotice | ZXMM → ZXMS | 绑定码\|玩家名 | 625 BindNotice:ZXMM → ZXMS | Protocol.cs:320 |
+| 6026 | BindApply | ZXMC → ZXMS | 绑定码 | 626 BindApply:ZXMC → ZXMS | Protocol.cs:323 |
+| 6027 | BindAck | ZXMS → ZXMC | pending\|确认令牌\|玩家名 | 校验码通过但还没绑时回 `pending\|确认令牌\|玩家名`, 用户二次确认后回 `ok\|玩家名`,其它失败 `err\|原因` | Protocol.cs:329 |
+| 6028 | Unbind | ZXMC → ZXMS | 要解绑的 MC 玩家名 | `ok\|玩家名,玩家名` 或 `err\|原因` | Protocol.cs:336 |
+| 6029 | BindQuery | ZXMM → ZXMS | 玩家名 | 6029 BindQuery:ZXMM → ZXMS | Protocol.cs:342 |
+| 6030 | BindList | ZXMS → ZXMM | 玩家名=ZXM账号名 | 6030 BindList:ZXMS → ZXMM / ZXMC | Protocol.cs:348 |
+| 6031 | BindConfirm | ZXMC → ZXMS | 确认令牌 | 6031 BindConfirm:ZXMC → ZXMS | Protocol.cs:354 |
+| 6032 | ClientIpReport | ZXMC → ZXMS | IP 文本 | ZXMC 经 frp 隧道连进来时,ZXMS 侧看到的连接地址是隧道对端(127.0.0.1), 登录弹窗里给玩家看的 IP 与归属地都失去意义 | Protocol.cs:366 |
+| 6033 | ClientIpAsk | ZXMS → ZXMC | （空） | 玩家进服不能卡在客户端回包上,这次没赶上就下一次进服生效 | Protocol.cs:373 |
+| 6034 | ClientTooOld | ZXMS → ZXMC | 给玩家看的一句话 | 版本不够时重连一百次也还是被踢,只会刷日志 | Protocol.cs:383 |
+| 2002 | ServerConfig | 服务端 → 客户端 | 按行 | 服务端配置(客户端连上后下发一次), | Protocol.cs:400 |
+| 5020 | OfficialChallenge |  | 32 位十六进制 nonce | 要一张"你确实是官方服务端"的证明(官方验证第二层) | Protocol.cs:403 |
+| 5021 | OfficialProof |  | Base64 | 证明自己 | Protocol.cs:412 |
+| 4000 | BusinessFrom |  |  | 业务包起始编号:4xx 及以上算业务包,发送时会自动记 clients.log | Protocol.cs:415 |
+
+共 89 条，全部取自 Protocol.cs；载荷结构缺 7 条（源码注释没写，留空）。
+
+
+### 3.3.2 请求与应答的配对 {#s-3-3-2}
+
+大部分协议都是成对的：一个请求，一个回执。
+
+配对靠包头里的消息编号。请求方生成编号，回执方原样带回。
+
+没有回执的协议是单向推送，例如公告与推送。这类协议丢了就丢了，不重发。
+
+### 3.3.3 已废弃的协议 {#s-3-3-3}
+
+旧版本有两条协议已经不用了。它们在源码里被注释掉或标了废弃。
+
+新代码不要再发这两条。老客户端仍会发，服务端按未知类型丢弃并记一条日志。
+
+## 3.4 会话加密 {#s-3-4}
+
+### 3.4.1 换密钥 {#s-3-4-1}
+
+客户端连上之后，第一件事是换密钥。
+
+客户端生成一对 ECDH 密钥，曲线固定为 P-256，把公钥发出去。
+
+服务端也生成一对，把自己的公钥回给客户端。
+
+
+<img src="./img/fig-3-2.png" alt="图 3-2 会话加密握手与密钥派生">
+
+<p class="figcap">图 3-2 会话加密握手与密钥派生</p>
+
+
+### 3.4.2 派生对称密钥 {#s-3-4-2}
+
+两边各自用对方的公钥和自己的私钥算出同一份共享密钥。
+
+共享密钥不能直接用。它还要过一次 HKDF，盐是固定串，上下文串也是固定串。
+
+派生结果切成两段，一段用于发送，一段用于接收。方向由「谁是服务端」决定，双方不会用错。
+
+### 3.4.3 加密与解密 {#s-3-4-3}
+
+加密用 AES-256-GCM。输出格式是三段拼接：十二字节随机位加计数器的 nonce，密文，十六字节认证标签。
+
+nonce 里带一个递增计数器。同一个密钥下计数器不重复，所以 nonce 不会撞。
+
+解密失败只有两种可能：密钥不对，或者数据被改过。两种情况都直接断开，不重试。
+
+### 3.4.4 握手与加密包的竞态 {#s-3-4-4}
+
+握手包本身是明文，加密包可能紧跟着就来了。
+
+客户端在没拿到密钥前收到加密包，会先缓存，最多等两秒。
+
+两秒还没等到密钥，按解密失败处理，连接断开。
+
+这个等待是必要的。去掉它，弱的机器上会随机掉线。
+
+## 3.5 分派与流控 {#s-3-5}
+
+### 3.5.1 从报文到处理函数 {#s-3-5-1}
+
+收到报文后的路径是固定的：解包、查表、调用处理函数。
+
+查表按消息类型进行。表是启动时建好的，查表本身不加锁。
+
+处理函数返回后，连接线程继续读下一条。
+
+### 3.5.2 串行分派与它带来的限制 {#s-3-5-2}
+
+分派是串行的。一条报文处理不完，后面的报文就排队。
+
+排队意味着：处理函数里不能等用户操作，不能做慢速网络请求。
+
+需要等的事情改成立即回一个「已受理」，真正做完再推一条结果。
+
+### 3.5.3 限流与失败节流 {#s-3-5-3}
+
+单个连接有速率限制。短时间内发太多报文，超出的部分被丢弃。
+
+登录失败有累计计数。连续失败到阈值，会锁一段时间，不是永久封禁。
+
+这两层保护都在共享库里，各端表现一致。
+
+### 3.5.4 超时与重连 {#s-3-5-4}
+
+长连接断了就按固定间隔重连，不做退避，也没有「越失败越久」的拉长。
+
+间隔与次数各端不同，但都是写死的固定值。
+
+| 连接 | 间隔 | 次数 | 用尽之后 |
+| --- | --- | --- | --- |
+| 客户端到子服端 | 5 秒 | 5 次 | 切回连接页，弹窗说明失败原因 |
+| 子服端到官方端 | 5 秒 | 不限 | 一直重试，恢复后补广播一次本服在线 |
+| 子服端到模组通道 | 5 秒 | 5 次 | 停手，等控制台 `zxmm connect` |
+| 模组侧监听 | 3 秒 | 不限 | `bind` 或 `accept` 失败就歇 3 秒再试 |
+
+请求都带超时。超时后按失败返回，不无限等。
+
+模组通道单次调用 10 秒，其他请求按各自的等待上限。
+
+半开连接靠心跳发现。没有心跳，一条已经断掉的连接可以挂很久，看起来一切正常。
+
+客户端每 5 秒查一次连接，模组通道每 30 秒发一次 `ping`。
+
+
+## 3.6 命令表 {#s-3-6}
+
+### 3.6.1 命令从哪来 {#s-3-6-1}
+
+命令在各端自己的命令注册表里登记。子服务端和官方端各有一份。
+
+命令的执行结果写到控制台。写日志与写控制台是两条路，不要混用。
+
+### 3.6.2 命令全表 {#s-3-6-2}
+
+下表由源码的注册语句自动生成，路径列是命令的登记位置。
+
+
+| 程序 | 命令 | 定义位置 |
+| --- | --- | --- |
+| ZXMS 子服务端 | zxmm connect | ZincXManagerServer/Command/ZxmsCommands.cs:96 |
+| ZXMS 子服务端 | zxmm status | ZincXManagerServer/Command/ZxmsCommands.cs:100 |
+| ZXMS 子服务端 | zxmm config | ZincXManagerServer/Command/ZxmsCommands.cs:107 |
+| ZXMS 子服务端 | net status | ZincXManagerServer/Command/ZxmsCommands.cs:111 |
+| ZXMS 子服务端 | net clients | ZincXManagerServer/Command/ZxmsCommands.cs:115 |
+| ZXMS 子服务端 | net reconnect | ZincXManagerServer/Command/ZxmsCommands.cs:119 |
+| ZXMS 子服务端 | net close | ZincXManagerServer/Command/ZxmsCommands.cs:128 |
+| ZXMS 子服务端 | user list | ZincXManagerServer/Command/ZxmsCommands.cs:133 |
+| ZXMS 子服务端 | user reg | ZincXManagerServer/Command/ZxmsCommands.cs:137 |
+| ZXMS 子服务端 | user del | ZincXManagerServer/Command/ZxmsCommands.cs:141 |
+| ZXMS 子服务端 | user rep | ZincXManagerServer/Command/ZxmsCommands.cs:145 |
+| ZXMS 子服务端 | user rel | ZincXManagerServer/Command/ZxmsCommands.cs:149 |
+| ZXMS 子服务端 | wl add | ZincXManagerServer/Command/ZxmsCommands.cs:156 |
+| ZXMS 子服务端 | wl rm | ZincXManagerServer/Command/ZxmsCommands.cs:160 |
+| ZXMS 子服务端 | wl on | ZincXManagerServer/Command/ZxmsCommands.cs:164 |
+| ZXMS 子服务端 | wl off | ZincXManagerServer/Command/ZxmsCommands.cs:168 |
+| ZXMS 子服务端 | wl | ZincXManagerServer/Command/ZxmsCommands.cs:172 |
+| ZXMS 子服务端 | bind list | ZincXManagerServer/Command/ZxmsCommands.cs:177 |
+| ZXMS 子服务端 | bind | ZincXManagerServer/Command/ZxmsCommands.cs:181 |
+| ZXMS 子服务端 | unbind | ZincXManagerServer/Command/ZxmsCommands.cs:185 |
+| ZXMS 子服务端 | info | ZincXManagerServer/Command/ZxmsCommands.cs:190 |
+| ZXMS 子服务端 | name | ZincXManagerServer/Command/ZxmsCommands.cs:194 |
+| ZXMS 子服务端 | osuser | ZincXManagerServer/Command/ZxmsCommands.cs:198 |
+| ZXMS 子服务端 | msgdays | ZincXManagerServer/Command/ZxmsCommands.cs:202 |
+| ZXMS 子服务端 | srvmsgdays | ZincXManagerServer/Command/ZxmsCommands.cs:214 |
+| ZXMS 子服务端 | msg notice | ZincXManagerServer/Command/ZxmsCommands.cs:229 |
+| ZXMS 子服务端 | msg push | ZincXManagerServer/Command/ZxmsCommands.cs:233 |
+| ZXMS 子服务端 | msg backget | ZincXManagerServer/Command/ZxmsCommands.cs:237 |
+| ZXMS 子服务端 | srv show | ZincXManagerServer/Command/ZxmsCommands.cs:265 |
+| ZXMS 子服务端 | config | ZincXManagerServer/Command/ZxmsCommands.cs:269 |
+| ZXMS 子服务端 | #list | ZincXManagerServer/Command/ZxmsCommands.cs:284 |
+| ZXMS 子服务端 | module | ZincXManagerServer/Command/ZxmsCommands.cs:293 |
+| ZXMS 子服务端 | module list | ZincXManagerServer/Command/ZxmsCommands.cs:297 |
+| ZXMS 子服务端 | module on | ZincXManagerServer/Command/ZxmsCommands.cs:301 |
+| ZXMS 子服务端 | module full | ZincXManagerServer/Command/ZxmsCommands.cs:305 |
+| ZXMS 子服务端 | module half | ZincXManagerServer/Command/ZxmsCommands.cs:309 |
+| ZXMS 子服务端 | module off | ZincXManagerServer/Command/ZxmsCommands.cs:313 |
+| ZXMS 子服务端 | plugins | ZincXManagerServer/Plugins/PluginRegistry.cs:423 |
+| ZXMS 子服务端 | reload | ZincXManagerServer/Plugins/PluginRegistry.cs:425 |
+| ZXMS 子服务端 | exit | ZincXManagerServer/Program.cs:2412 |
+| ZXMS 子服务端 | ban add | ZincXManagerServer/Command/ZxmsCommands.cs:1031 |
+| ZXMS 子服务端 | ban user | ZincXManagerServer/Command/ZxmsCommands.cs:1035 |
+| ZXMS 子服务端 | ban del | ZincXManagerServer/Command/ZxmsCommands.cs:1039 |
+| ZXMS 子服务端 | ban purge | ZincXManagerServer/Command/ZxmsCommands.cs:1043 |
+| ZXMS 子服务端 | ban list | ZincXManagerServer/Command/ZxmsCommands.cs:1047 |
+| ZXMOS 官方服务端 | #list | ZincXManagerOServer/Command/ZxmosCommands.cs:80 |
+| ZXMOS 官方服务端 | config | ZincXManagerOServer/Program.cs:1321 |
+| ZXMOS 官方服务端 | ban add | ZincXManagerOServer/Command/ZxmosCommands.cs:100 |
+| ZXMOS 官方服务端 | ban user | ZincXManagerOServer/Command/ZxmosCommands.cs:120 |
+| ZXMOS 官方服务端 | ban del | ZincXManagerOServer/Command/ZxmosCommands.cs:124 |
+| ZXMOS 官方服务端 | ban purge | ZincXManagerOServer/Command/ZxmosCommands.cs:128 |
+| ZXMOS 官方服务端 | ban list | ZincXManagerOServer/Command/ZxmosCommands.cs:132 |
+| ZXMOS 官方服务端 | net status | ZincXManagerOServer/Command/ZxmosCommands.cs:134 |
+| ZXMOS 官方服务端 | net clients | ZincXManagerOServer/Command/ZxmosCommands.cs:138 |
+| ZXMOS 官方服务端 | net close | ZincXManagerOServer/Command/ZxmosCommands.cs:142 |
+| ZXMOS 官方服务端 | user list | ZincXManagerOServer/Command/ZxmosCommands.cs:146 |
+| ZXMOS 官方服务端 | user reg | ZincXManagerOServer/Command/ZxmosCommands.cs:150 |
+| ZXMOS 官方服务端 | user del | ZincXManagerOServer/Command/ZxmosCommands.cs:154 |
+| ZXMOS 官方服务端 | user rep | ZincXManagerOServer/Command/ZxmosCommands.cs:158 |
+| ZXMOS 官方服务端 | user rel | ZincXManagerOServer/Command/ZxmosCommands.cs:162 |
+| ZXMOS 官方服务端 | srv list | ZincXManagerOServer/Command/ZxmosCommands.cs:167 |
+| ZXMOS 官方服务端 | srv reg | ZincXManagerOServer/Command/ZxmosCommands.cs:171 |
+| ZXMOS 官方服务端 | srv del | ZincXManagerOServer/Command/ZxmosCommands.cs:175 |
+| ZXMOS 官方服务端 | srv rep | ZincXManagerOServer/Command/ZxmosCommands.cs:179 |
+| ZXMOS 官方服务端 | msgdays | ZincXManagerOServer/Command/ZxmosCommands.cs:184 |
+| ZXMOS 官方服务端 | msg notice | ZincXManagerOServer/Command/ZxmosCommands.cs:196 |
+| ZXMOS 官方服务端 | msg push | ZincXManagerOServer/Command/ZxmosCommands.cs:208 |
+| ZXMOS 官方服务端 | msg backget | ZincXManagerOServer/Command/ZxmosCommands.cs:230 |
+| ZXMOS 官方服务端 | srv ban | ZincXManagerOServer/Command/ZxmosCommands.cs:245 |
+| ZXMOS 官方服务端 | srv unban | ZincXManagerOServer/Command/ZxmosCommands.cs:279 |
+| ZXMOS 官方服务端 | srv blacklist | ZincXManagerOServer/Command/ZxmosCommands.cs:291 |
+
+
+### 3.6.3 命令归属的模块 {#s-3-6-3}
+
+每条命令都归属一个模块。归属表在共享库的模块规则里。
+
+模块关掉之后，归属它的命令仍然能敲。敲了会回一句「该功能已关闭」。
+
+这么设计是为了让人看见「功能还在，只是关了」，而不是以为命令不存在。
+
+## 3.7 模组专用通道 {#s-3-7}
+
+### 3.7.1 为什么单独开一条通道 {#s-3-7-1}
+
+模组跑在 MC 进程里，用不了平台的二进制报文格式。
+
+它和子服务端之间用文本行协议。一行一条，竖线分隔字段。
+
+这条通道只绑回环地址。局域网里别的机器连不上。
+
+### 3.7.2 行格式 {#s-3-7-2}
+
+这条通道一共认八种行，外加一条忽略规则。字段用竖线分隔，一行一条。
+
+| # | 行 | 方向 | 说明 |
+| --- | --- | --- | --- |
+| 1 | `hello\|令牌` | 子服务端 → 模组 | 连上后的第一行。模组配了令牌才校验，没配就跳过 |
+| 2 | `id\|服务端编号\|服务端名称` | 模组 → 子服务端 | 验完身份报自己的名字，子服务端据此认出对面是哪个服 |
+| 3 | `evt\|joined\|玩家名\|IP` | 模组 → 子服务端 | 玩家已经进服 |
+| 4 | `evt\|joining\|玩家名\|IP` | 模组 → 子服务端 | 玩家正要进服，等子服务端放行 |
+| 5 | `evt\|console\|一行文本` | 模组 → 子服务端 | 控制台里的一行，转发给订阅方 |
+| 6 | `req\|编号\|方法\|参数…` | 子服务端 → 模组 | 要求执行一个动作 |
+| 7 | `res\|编号\|ok\|结果` | 模组 → 子服务端 | 动作成功 |
+| 8 | `res\|编号\|err\|原因` | 模组 → 子服务端 | 动作失败 |
+| 9 | 认不出的行 | — | 不是 `req` 开头、或字段少于三个，模组当没看见，不回错误 |
+
+请求与结果靠编号配对。编号由子服务端生成，模组原样带回。
+
+结果里的竖线不转义：子服务端把编号之后的整段当一个字段收。
+
+### 3.7.3 谁监听、谁连接 {#s-3-7-3}
+
+模组监听 `127.0.0.1:21200`，只绑回环地址。子服务端是连接方。
+
+模组侧 `bind` 或 `accept` 失败，三秒后重试，不会一直哑着。
+
+一条连接通常只有一条；重连的瞬间可能同时存在两条。
+
+### 3.7.4 方法表 {#s-3-7-4}
+
+| 方法 | 参数 | 作用与回执 | 谁在用 | 碰 MC 世界 |
+| --- | --- | --- | --- | --- |
+| `kick` | 玩家名、原因 | 踢玩家出服务器，回「已踢出」；踢不到回 err | 子服端 | 是 |
+| `list` | 无 | 列在线玩家，逗号分隔 | 已实现，当前无调用方 | 是 |
+| `info` | 玩家名 | 回「名/维度/X/Y/Z」，不在线回空串 | 已实现，当前无调用方 | 是 |
+| `say` | 内容 | 以服务器身份广播，回「已广播」 | 已实现，当前无调用方 | 是 |
+| `online` | 玩家名 | 玩家在不在线，回 `1` 或 `0` | 已实现，当前无调用方 | 是 |
+| `console` | 命令行 | 主线程执行一条 MC 命令，回控制台输出 | 子服端 | 是 |
+| `config` | 文件相对路径、键、值 | 改配置文件里的键，回改之前的值 | 子服端 | 否 |
+| `console.tap` | `1` 开、`0` 关 | 只给这条连接订阅控制台输出 | 子服端 | 否 |
+| `inv` | 玩家名 | 主背包 36 格快照，回 JSON 一行 | 已实现，当前无调用方 | 是 |
+| `give` | 玩家名、物品 ID、数量、格子下标（可选） | 给物品，回结果 JSON | 已实现，当前无调用方 | 是 |
+| `take` | 玩家名、物品 ID、数量、格子下标（可选） | 取物品，回结果 JSON | 已实现，当前无调用方 | 是 |
+| `ping` | 无 | 探活，回 `pong` | 子服端心跳 | 否 |
+
+十二个方法之外，一律回 `err`，原因是 `没有这个方法: 方法名`。
+
+参数越界（少给了）按空串处理，不会抛异常。
+
+取不到必需的参数，照常回 err，不当成功。
+
+需要碰 MC 世界的动作走主线程；主线程忙就回错误，不排队等。
+
+### 3.7.5 超时与重连 {#s-3-7-5}
+
+| 项 | 值 | 说明 |
+| --- | --- | --- |
+| 单次调用超时 | 10 秒 | 到点当失败，调用方拿错误 |
+| 探活间隔 | 30 秒 | 发一次 `ping`，没回 `pong` 就把连接扔掉重连 |
+| 重连间隔 | 5 秒 | 最多重连 5 次 |
+| 重连用尽 | — | 停手，等 `zxmm connect` 再连 |
+| 进服事件去重 | 有窗口 | 同一玩家短时间重复上报只算一次 |
+
+参数里的竖线发送前换成 `/`，回车和换行换成空格。
+
+不换的话，一个参数会被对面拆成两个字段。
+
+### 3.7.6 令牌与失败约定 {#s-3-7-6}
+
+令牌是可选的。两边都没填就不校验；一边填了两边都要填。
+
+必须校验的原因很直接：不校验时，本机任何程序都能连上 21200 冒充分发踢人。
+
+踢不到人必须回错误。回成功会让调用方以为踢掉了，实际上玩家还在里面。
+
+这条约定踩过一次，之后写进了契约里。

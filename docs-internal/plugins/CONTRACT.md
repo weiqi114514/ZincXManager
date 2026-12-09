@@ -655,7 +655,7 @@ E160 的文案：
 |---|---|---|---|
 | E101 | `PackageBroken` | 包结构、编码、包装目录、zip 损坏 | `PluginSource`、`PluginGate.OpenSource`、`PluginCompiler` 第 0/1 步 |
 | E102 | `ManifestInvalid` | JSON 语法、字段集不符、requires 缺必填、files 为空、包内重复条目 | `PluginManifest.TryParse`、`PluginSource.Accept` |
-| E103 | `IdInvalid` | id 非法、撞内置、同 id 多份全拒 | `PluginGate.GateIdentity`、`DependencyGraph.Build` |
+| E103 | `IdInvalid` | id 非法、撞内置、同 id 多份全拒（`PluginRegistry` 发现阶段按 manifest id 分组） | `PluginGate.GateIdentity`、`DependencyGraph.Build` |
 | E104 | `VersionMismatch` | zxm 范围不含当前版本，或 loader 不支持 | `PluginGate.GateManifest` |
 | E110 | `DependencyCycle` | 依赖成环，涉及的插件一个都不加载 | `DependencyGraph.RejectRemaining` |
 | E111 | `DependencyMissing` | 前置不在本次发现结果里 | `DependencyGraph.RejectBrokenRequirement`、`PluginHost.TryEnter` |

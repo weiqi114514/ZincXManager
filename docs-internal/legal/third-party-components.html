@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>开源组件清单 — ZincXManager</title>
+<meta name="description" content="ZincXManager（锌X管理面板）开源组件清单">
+<meta name="theme-color" content="#07090c">
+<link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
+<style>
+/* 政策页自带全部样式：不依赖站点 CSS，单独打开也不会掉色或错位 */
+:root{
+  --bg:#0e1116; --panel:#151b23; --line:#232c38;
+  --fg:#e6edf3; --dim:#8b98a9; --accent:#4cc2ff; --accent2:#7ee787;
+  --max:1080px;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.6 "Segoe UI","Microsoft YaHei",system-ui,sans-serif}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+.wrap{width:100%;max-width:var(--max);margin:0 auto;padding:0 28px}
+
+nav.top{position:sticky;top:0;z-index:20;background:rgba(14,17,22,.96);border-bottom:1px solid var(--line)}
+nav.top .in{display:flex;align-items:center;gap:22px;flex-wrap:wrap;padding:12px 28px;max-width:var(--max);margin:0 auto}
+nav.top .brand{font-weight:700;font-size:15.5px;color:var(--fg);letter-spacing:.02em}
+nav.top a{font-size:13.5px;color:var(--dim)}
+nav.top a:hover{color:var(--fg);text-decoration:none}
+nav.top .cta{margin-left:auto;border:1px solid var(--line);padding:7px 16px;color:var(--fg)}
+nav.top .cta:hover{border-color:var(--accent);color:var(--accent)}
+
+header.hero{background:var(--panel);border-bottom:1px solid var(--line);padding:58px 0 42px}
+header.hero .wrap{max-width:900px}
+header.hero h1{font-size:31px;margin:0;letter-spacing:.01em}
+header.hero p{margin:10px 0 0;font-size:13.5px;color:var(--dim)}
+
+main{padding:38px 0 72px}
+main .wrap{max-width:900px}
+
+nav.toc{display:flex;flex-wrap:wrap;gap:8px 20px;padding:16px 20px;border:1px solid var(--line);background:var(--panel);margin:0 0 34px}
+nav.toc .h{font-size:11.5px;letter-spacing:.14em;color:var(--accent);align-self:center}
+nav.toc a{font-size:13.5px;color:var(--dim)}
+nav.toc a:hover{color:var(--fg);text-decoration:none;border-bottom:1px solid var(--accent)}
+
+h2{font-size:20px;margin:40px 0 12px;padding-bottom:9px;border-bottom:1px solid var(--line)}
+h3{font-size:15.5px;margin:26px 0 8px;color:var(--accent2)}
+p,li{font-size:14.5px;line-height:1.9;color:var(--dim)}
+strong{color:var(--fg);font-weight:600}
+ul,ol{margin:10px 0 16px;padding-left:23px}
+li{margin:5px 0}
+table{width:100%;border-collapse:collapse;margin:18px 0;font-size:13.5px;background:var(--panel)}
+th,td{border:1px solid var(--line);padding:9px 12px;text-align:left;vertical-align:top}
+th{background:#1b2430;color:var(--fg);font-weight:600;white-space:nowrap}
+td{color:var(--dim)}
+code{background:#1b2430;padding:1px 6px;border-radius:4px;font-size:13px;color:#9fb3c8;font-family:Consolas,"Cascadia Mono",monospace}
+pre{background:#0d141c;border:1px solid var(--line);padding:14px 16px;overflow:auto;margin:16px 0}
+pre code{background:none;padding:0}
+blockquote{border-left:2px solid var(--accent);margin:16px 0;padding:2px 0 2px 16px;color:var(--dim)}
+hr{border:none;border-top:1px solid var(--line);margin:36px 0}
+
+footer{border-top:1px solid var(--line);background:var(--panel);padding:32px 0 26px}
+footer .wrap{max-width:900px}
+footer .cols{display:flex;flex-wrap:wrap;gap:36px}
+footer .cols>div{min-width:140px}
+footer h5{margin:0 0 10px;font-size:12px;letter-spacing:.1em;color:var(--accent);text-transform:uppercase}
+footer a{display:block;font-size:13px;color:var(--dim);margin:5px 0}
+footer a:hover{color:var(--fg);text-decoration:none}
+footer .bot{margin-top:24px;padding-top:16px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;font-size:12.5px;color:var(--dim)}
+
+@media (max-width:760px){
+  .wrap{padding:0 18px}
+  header.hero{padding:38px 0 30px}
+  header.hero h1{font-size:24px}
+  h2{font-size:18px}
+  nav.top .in{gap:14px;padding:10px 18px}
+  table{font-size:12.5px}
+  th,td{padding:7px 9px}
+}
+</style>
+</head>
+<body>
+
+<nav class="top">
+  <div class="in">
+    <a class="brand" href="index.html">ZincXManager</a>
+    <a href="index.html">首页</a>
+    <a href="download.html">下载</a>
+    <a href="help.html">文档</a>
+    <a href="changelog.html">更新日志</a>
+    <a href="privacy.html">隐私政策</a>
+    <a href="terms.html">服务协议</a>
+    <a href="third-party-components.html">开源组件</a>
+    <a class="cta" href="download.html">下载客户端</a>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap">
+    <h1>开源组件清单</h1>
+    <p>ZincXManager · 清单版本 1.0 · 生效日期 2026 年 11 月 18 日</p>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <nav class="toc">
+      <span class="h">目录</span>
+      <a href="#一-结论">一、结论</a>
+      <a href="#二-按许可证分组">二、按许可证分组</a>
+      <a href="#三-原生组件">三、原生组件</a>
+      <a href="#四-两个包未在元数据里标注许可证">四、两个包未在元数据里标注许可证</a>
+      <a href="#五-怎么自己复核">五、怎么自己复核</a>
+      <a href="#六-这个清单什么时候要更新">六、这个清单什么时候要更新</a>
+    </nav>
+<ul>
+<li>数据来源：各项目 <code>obj/project.assets.json</code> 的实际还原结果，许可证取自 NuGet 包内 <code>.nuspec</code> 的 <code>license</code> 字段或包内 <code>LICENSE</code> 文件正文</li>
+</ul>
+<blockquote>清单版本号独立于软件版本号。只有依赖包、版本或许可证发生变化时，才更新上面这两行。</blockquote>
+<p>本清单对应《用户服务协议》8.2 条。本软件自身以 GPL-2.0 发布（见仓库根 <code>LICENSE</code>），本清单只列<strong>第三方</strong>组件。</p>
+<h2 id="一-结论">一、结论</h2>
+<table>
+<tr><th>项目</th><th>数量</th></tr>
+<tr><td>全部第三方包（合并去重后）</td><td>49</td></tr>
+<tr><td>MIT 许可证</td><td>45</td></tr>
+<tr><td>Apache-2.0 许可证</td><td>3</td></tr>
+<tr><td>BSD 风格许可证（ANGLE）</td><td>1</td></tr>
+<tr><td>包元数据未标注许可证</td><td>2（见第四节，已在源码层面核对）</td></tr>
+<tr><td><strong>GPL / AGPL / LGPL 等强传染性许可证</strong></td><td><strong>0</strong></td></tr>
+</table>
+<p><strong>本软件没有引入任何要求衍生作品一并开源的强传染性许可证组件。</strong> 本软件自身的 GPL-2.0 是我们自己的选择，与第三方组件无关。</p>
+<h2 id="二-按许可证分组">二、按许可证分组</h2>
+<h3 id="2-1-mit-45-个">2.1 MIT（45 个）</h3>
+<table>
+<tr><th>包名</th><th>版本</th><th>使用项目</th></tr>
+<tr><td>Avalonia</td><td>12.1.2</td><td>客户端</td></tr>
+<tr><td>Avalonia.BuildServices</td><td>11.3.2</td><td>客户端</td></tr>
+<tr><td>Avalonia.Desktop</td><td>12.1.2</td><td>客户端</td></tr>
+<tr><td>Avalonia.Fonts.Inter</td><td>12.1.2</td><td>客户端</td></tr>
+<tr><td>Avalonia.FreeDesktop</td><td>12.1.2</td><td>客户端</td></tr>
+<tr><td>Avalonia.FreeDesktop.AtSpi</td><td>12.1.2</td><td>客户端</td></tr>
+<tr><td>Avalonia.HarfBuzz</td><td>12.1.2</td><td>客户端</td></tr>
+<tr><td>Avalonia.Native</td><td>12.1.2</td><td>客户端</td></tr>
+<tr><td>Avalonia.Remote.Protocol</td><td>12.1.2</td><td>客户端</td></tr>
+<tr><td>Avalonia.Skia</td><td>12.1.2</td><td>客户端</td></tr>
+<tr><td>Avalonia.Themes.Fluent</td><td>12.1.2</td><td>客户端</td></tr>
+<tr><td>Avalonia.Win32</td><td>12.1.2</td><td>客户端</td></tr>
+<tr><td>Avalonia.X11</td><td>12.1.2</td><td>客户端</td></tr>
+<tr><td>BareChat</td><td>0.2.0</td><td>聊天</td></tr>
+<tr><td>BareChat.Core</td><td>0.2.0</td><td>聊天</td></tr>
+<tr><td>BouncyCastle.Cryptography</td><td>2.7.0</td><td>客户端、服务端、共享层、聊天、测试</td></tr>
+<tr><td>CommunityToolkit.Mvvm</td><td>8.4.2</td><td>客户端</td></tr>
+<tr><td>HarfBuzzSharp</td><td>8.3.1.3</td><td>客户端</td></tr>
+<tr><td>HarfBuzzSharp.NativeAssets.Linux</td><td>8.3.1.3</td><td>客户端</td></tr>
+<tr><td>HarfBuzzSharp.NativeAssets.macOS</td><td>8.3.1.3</td><td>客户端</td></tr>
+<tr><td>HarfBuzzSharp.NativeAssets.WebAssembly</td><td>8.3.1.3</td><td>客户端</td></tr>
+<tr><td>HarfBuzzSharp.NativeAssets.Win32</td><td>8.3.1.3</td><td>客户端</td></tr>
+<tr><td>Lib.Net.Http.EncryptedContentEncoding</td><td>2.1.1</td><td>聊天</td></tr>
+<tr><td>Lib.Net.Http.WebPush</td><td>3.3.1</td><td>聊天</td></tr>
+<tr><td>MicroCom.Runtime</td><td>0.11.6</td><td>客户端</td></tr>
+<tr><td>Microsoft.Data.Sqlite</td><td>10.0.9</td><td>聊天</td></tr>
+<tr><td>Microsoft.Data.Sqlite.Core</td><td>10.0.9</td><td>聊天</td></tr>
+<tr><td>Microsoft.DotNet.ILCompiler</td><td>10.0.15</td><td>客户端、服务端</td></tr>
+<tr><td>Microsoft.Extensions.DependencyInjection.Abstractions</td><td>8.0.0</td><td>客户端</td></tr>
+<tr><td>Microsoft.Extensions.Logging.Abstractions</td><td>8.0.0</td><td>客户端</td></tr>
+<tr><td>Microsoft.IO.RecyclableMemoryStream</td><td>3.0.1</td><td>客户端</td></tr>
+<tr><td>Microsoft.NET.ILLink.Tasks</td><td>10.0.15</td><td>客户端、服务端、共享层</td></tr>
+<tr><td>runtime.win-x64.Microsoft.DotNet.ILCompiler</td><td>10.0.15</td><td>客户端、服务端</td></tr>
+<tr><td>SkiaSharp</td><td>3.119.4</td><td>客户端</td></tr>
+<tr><td>SkiaSharp.NativeAssets.Linux</td><td>3.119.4</td><td>客户端</td></tr>
+<tr><td>SkiaSharp.NativeAssets.macOS</td><td>3.119.4</td><td>客户端</td></tr>
+<tr><td>SkiaSharp.NativeAssets.WebAssembly</td><td>3.119.4</td><td>客户端</td></tr>
+<tr><td>SkiaSharp.NativeAssets.Win32</td><td>3.119.4</td><td>客户端</td></tr>
+<tr><td>Standard.Licensing</td><td>1.3.1</td><td>客户端、服务端、共享层、聊天、测试</td></tr>
+<tr><td>System.Diagnostics.EventLog</td><td>10.0.0</td><td>测试</td></tr>
+<tr><td>System.ServiceProcess.ServiceController</td><td>10.0.0</td><td>测试</td></tr>
+<tr><td>System.Text.Encoding.CodePages</td><td>10.0.0</td><td>测试</td></tr>
+<tr><td>Tmds.DBus.Protocol</td><td>0.94.1</td><td>客户端</td></tr>
+</table>
+<h3 id="2-2-apache-2-0-3-个">2.2 Apache-2.0（3 个）</h3>
+<table>
+<tr><th>包名</th><th>版本</th><th>使用项目</th><th>说明</th></tr>
+<tr><td>SQLitePCLRaw.bundle_e_sqlite3</td><td>2.1.11</td><td>聊天</td><td>SQLite 的 .NET 绑定，Apache-2.0</td></tr>
+<tr><td>SQLitePCLRaw.core</td><td>2.1.11</td><td>聊天</td><td>同上</td></tr>
+<tr><td>SQLitePCLRaw.provider.e_sqlite3</td><td>2.1.11</td><td>聊天</td><td>同上</td></tr>
+</table>
+<p>Apache-2.0 允许在 GPL-2.0 项目中使用，两者兼容。</p>
+<h3 id="2-3-bsd-风格-1-个">2.3 BSD 风格（1 个）</h3>
+<table>
+<tr><th>包名</th><th>版本</th><th>使用项目</th><th>说明</th></tr>
+<tr><td>Avalonia.Angle.Windows.Natives</td><td>2.1.27548.20260419</td><td>客户端</td><td>ANGLE 项目（OpenGL ES 到 Direct3D 的转换层），包内 <code>LICENSE</code> 是标准 BSD 三条款正文</td></tr>
+</table>
+<h2 id="三-原生组件">三、原生组件</h2>
+<p>下列包内含不同平台的原生二进制，不含托管代码：</p>
+<ul>
+<li><code>SkiaSharp.NativeAssets.*</code>、<code>HarfBuzzSharp.NativeAssets.*</code>：图形与文字渲染的原生库，随 Avalonia 一起分发</li>
+<li><code>SQLitePCLRaw.lib.e_sqlite3</code>：SQLite 原生库，仅聊天模块使用</li>
+<li><code>runtime.win-x64.Microsoft.DotNet.ILCompiler</code>：AOT 编译用的 ILCompiler 运行时，只参与构建</li>
+</ul>
+<p>SQLite 本身已进入公共领域（public domain），不受版权限制。</p>
+<h2 id="四-两个包未在元数据里标注许可证">四、两个包未在元数据里标注许可证</h2>
+<p>下面两个包的 <code>.nuspec</code> 没有 <code>license</code> 字段，我们按包内容与上游项目做了核对：</p>
+<table>
+<tr><th>包名</th><th>版本</th><th>核对结论</th></tr>
+<tr><td>AvaloniaUI.DiagnosticsSupport</td><td>2.2.3</td><td>作者是 AvaloniaUI OÜ，与 Avalonia 同一发布方，Avalonia 全系为 MIT。此包只提供调试器连接桥，不参与正常运行逻辑</td></tr>
+<tr><td>SQLitePCLRaw.lib.e_sqlite3</td><td>3.50.3</td><td>包内 <code>README.md</code> 写明「This library is open source (Apache License v2)」，内容是 SQLite 原生库的构建产物</td></tr>
+</table>
+<p>如果你对此有疑问，可以直接查看包内文件或上游仓库核对。</p>
+<h2 id="五-怎么自己复核">五、怎么自己复核</h2>
+<p>本清单可以从源码重新生成，不需要信任本文：</p>
+<pre><code>
+# 列出某个项目还原出的全部包
+$j = Get-Content ZincXManagerClient\obj\project.assets.json -Raw | ConvertFrom-Json
+$j.libraries.PSObject.Properties |
+  Where-Object { $_.Value.type -eq 'package' } |
+  ForEach-Object { $_.Name }
+</code></pre>
+<p>查某个包的许可证：</p>
+<pre><code>
+# nuspec 里的 license 字段
+Get-ChildItem "$env:USERPROFILE\.nuget\packages\avalonia\12.1.2" -Filter *.nuspec |
+  Get-Content -Raw
+</code></pre>
+<p>或者直接看 NuGet 缓存目录里对应版本的 <code>LICENSE</code> 文件。</p>
+<h2 id="六-这个清单什么时候要更新">六、这个清单什么时候要更新</h2>
+<ul>
+<li>新增或升级任何 NuGet 包</li>
+<li>引入新的原生依赖</li>
+<li>发布新版本</li>
+</ul>
+<p>清单与代码不一致时，以 <code>project.assets.json</code> 的实际还原结果为准。</p>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="cols">
+      <div>
+        <h5>产品</h5>
+        <a href="index.html">首页</a>
+        <a href="download.html">下载</a>
+        <a href="changelog.html">更新日志</a>
+      </div>
+      <div>
+        <h5>文档</h5>
+        <a href="help.html">文档与帮助</a>
+        <a href="deploy.html">部署</a>
+        <a href="zxmm.html">ZXMM 模组</a>
+      </div>
+      <div>
+        <h5>法律</h5>
+        <a href="privacy.html">隐私政策</a>
+        <a href="terms.html">服务协议</a>
+        <a href="third-party-components.html">开源组件清单</a>
+      </div>
+      <div>
+        <h5>其他</h5>
+        <a href="https://github.com/weiqi114514/ZincXManager" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/weiqi114514/ZincXManager/issues" target="_blank" rel="noopener">问题反馈</a>
+      </div>
+    </div>
+    <div class="bot">
+      <span>© 2026 ZincXManager · 锌X管理面板</span>
+      <span>交流群 (QQ) 1129776132</span>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>

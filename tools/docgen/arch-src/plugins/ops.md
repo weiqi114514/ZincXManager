@@ -1,6 +1,11 @@
+---
+title: 插件运维手册
+description: 面向服主：插件放哪、怎么开关、命令与状态文案、配置模式与排错。
+---
+
 # ZXM 插件运维手册
 
-> 面向服主：看完能独立装、关、换、查。机制契约见 `CONTRACT.md`，写插件见 `AUTHOR.md`。
+> 面向服主：看完能独立装、关、换、查。机制契约见 [[CONTRACT.md](contract)](contract)，写插件见 [[AUTHOR.md](author)](author)。
 > 本文的命令、文案、目录名、错误码全部取自当前代码；代码里没有的能力在对应条目里写明。
 
 ## 一、插件放在哪
@@ -17,14 +22,15 @@
    - `.cache/`：编译缓存，文件名 `<id>-<源码哈希前8位>.dll`，随时可整个删掉。
    - `.tools/`：宿主把 `ZincXManager.PluginApi.dll` 落在这里供编译引用；不可写时记 `[plugin] plugins/.tools 不可写，改用宿主目录：{原因}` 并回落宿主目录。
 8. 插件自己的两个落点都在宿主目录下，路径由宿主保证：
-   - `Config/<id>.ini`：插件配置，与全局 `config.ini` 同形（一行 `键=值`，值后可选 ` #中文名`）。`ctx.Config.Get/Set` 与 `config <id>` 读写同一份文件、同一份内存视图（见 §四）。
+   - `Config/<id>.ini`：插件配置，写法与全局 `config.ini` 不同（全局用 `&中文名`，这里用 `#中文名`），一行 `键=值`，值后可选 ` #中文名`。`ctx.Config.Get/Set` 与 `config <id>` 读写同一份文件、同一份内存视图（见 §四）。
    - `Data/plugins/<id>/`：插件数据目录。`ctx.Data.Directory` 给绝对路径，第一次取时创建。
    `IPluginContext` 共七个成员：`Self`、`Config`、`Data`、`Log` 四面，加 `Require`、`Service<T>` 依赖通道与 `Track`。
 
 ## 二、开关
 
 1. **手动改名不是开关**。发现阶段只认 `.zip` 与目录，任何别的后缀都让包从发现结果里消失，不产生状态行、不记日志。
-   `plugins/qqbot.zip.dis` 只在 `plugins disable` 之后出现，是关闭的结果，不是手写的开关。
+   `plugins/qqbot.zip.dis` 只在 `plugins disable` 之后出现，是关闭的结果，不是手写的开关。**只有 `.dis` 算关闭**；改成 `.off` / `.disabled` 之类只是让包不被发现，`plugins enable` 也装不回来，只能手改名。
+   开+关并存（`qqbot.zip` 与 `qqbot.zip.dis` 同时在）按错误处理：开的那份拒收，状态「未通过检查：E103」，日志点名两个文件名 —— 删掉一个才恢复。
 2. 运行期开关是命令，改的是包名与内存态：
    - 关：`plugins disable <id>`；zip 改名为 `<原名>.dis`，目录形态只记内存态（改不了名）。重启后 zip 形态仍是关闭的。
    - 开：`plugins enable <id>`；装回原名、清内存标记、重新过门禁并载入。
@@ -32,7 +38,7 @@
 3. 手动让某个包彻底不出现，三种做法（都不产生关闭状态）：
    - 移出 `plugins/`（推荐，日志也不留噪音）。
    - 名字前加点：`plugins/.qqbot.zip`、`plugins/.off_qqbot/`，被 `StartsWith('.')` 跳过。
-   - 改掉 `.zip` 扩展名（如 `.off`、`.disabled`），同样不被发现。
+   - 改掉 `.zip` 扩展名（如 `.off`、`.disabled`），同样不被发现；这不是关闭，别当成开关。
 4. 真正的总开关是模块 `fn.plugin`（模块清单里叫「插件系统」，父模块是「功能」`nav.admin-function`）。
    `config.ini` 的 `modules=` 是**禁用名单**，写编号即表示禁用：
    - 关：`modules=fn.plugin`；半加载：`modules=fn.plugin:half`（对插件系统，半加载等同关闭）。
@@ -51,7 +57,7 @@
    3) 目录形态开发期：改完 `.cs` 敲 `reload <id>`，只重编重载这一个；包要 `hotReload: true` 才允许。
 2. 升级 = 换包 + `reload <id>`（或 `reload`）。`OpenZip` 读完立刻关归档、不留句柄，覆盖文件本身没有锁；`reload` 会重开包读盘，所以改过的源码能生效。
 3. 目录形态给开发期用：门禁、依赖图、编译、加载与 zip 形态完全一致。
-4. 同 id 时目录赢 zip：目录与 zip 排序后目录在前，先占 id；后到的 zip 记 `[plugin] {id}：已忽略同名 zip 包（改用目录）`。目录与目录、zip 与 zip 撞车仍是 E103 `id 已被占用：{id}`。换形态请先删掉另一份。
+4. 同 id 多份一律全拒：按清单里的 `id` 判，不管形态组合（zip / 目录 / 任何一份的 `.dis` 关了也算出现），报 `E103` `出现多份：chat.zip（开）、chat-backup.zip（开）`，一个都不进。想只留一份就先删掉多余的包。
 5. 卸载 = `plugins disable <id>`（运行期）或移出 `plugins/` + 重启。前者留状态行，后者什么都不留。
 
 ## 四、看状态
@@ -70,7 +76,7 @@
 | `plugins disable <id>` / `plugins disable <id> -f` | 当场关闭：zip 改名为 `{原名}.dis`，目录形态只记内存态；随后卸宿主、沿 `requires` 级联下游。`-f` 走 `ForceExit()`，跳过作者 `Exit`/`Dispose`/`Track` |
 | `plugins enable <id>` | 装回原名（目录形态清内存标记）→ 重新过门禁 → 编译载入 → 一次拓扑传播拉起等待中的下游 |
 | `config` | 进全局配置模式，打出配置项表格（中文名 / 键名 / 当前值 / 类型 / 作用），末尾 `已进入配置模式:输入 <键名\|中文名> <键值> 修改,输入 exitc 退出` |
-| `config <插件ID>` | 进该插件的配置模式，就是原版 `config` 换了操作的文件：同一套表格（中文名 / 键名 / 当前值 / 类型 / 作用）、同一套输入方式，文件换成 `Config/<id>.ini`，并多认行尾 ` #中文名`；id 大小写不敏感，找不到打 `没有这个插件:{id}(输入 plugins 看插件清单)` |
+| `config <插件ID>` | 进该插件的配置模式，就是原版 `config` 换了操作的文件：同一套表格（中文名 / 键名 / 当前值 / 类型 / 作用）、同一套输入方式，文件换成 `Config/<id>.ini`，并多认行尾 ` #中文名`（全局那份认的是 `&中文名`）；id 大小写不敏感，找不到打 `没有这个插件:{id}(输入 plugins 看插件清单)` |
 | `module list` | **已实现**，打印全部模块的编号 / 名称 / 状态 / 说明 |
 | `help plugins` | **已实现**，打印 `命令: plugins` / `用途: 列出插件与状态（info / errors / mem / disable / enable）` / `用法: plugins [info <id> \| errors \| mem \| disable <id> [-f] \| enable <id>]` |
 | `help reload` | **已实现**，打印 `命令: reload` / `用途: 重扫插件目录并全量重算；带 id 只重编重载一个` / `用法: reload [<id>]` |
@@ -92,7 +98,7 @@
 
 1. 表格与原版 `config` 一致：中文名 / 键名 / 当前值 / 类型 / 作用五列；中文名取该行行尾的 ` #中文名`，没写就空着。
 2. 改键与退出与原版 `config` 一致：`<键名|中文名> <键值>`，`exitc` 退出；文件里没有的键不能新增，删键要在插件里调 `ctx.Config.Set(key, null)`。
-3. 配置文件格式与 `config.ini` 相同：一行 `键=值`，值后面可以跟 ` #中文名`；`#` 或 `;` 开头的整行是注释，空行跳过。
+3. 配置文件是插件配置的写法，和全局 `config.ini` 不同（全局用 `&中文名`，这里用 `#`）：一行 `键=值`，值后面可以跟 ` #中文名`；`#` 或 `;` 开头的整行是注释，空行跳过。
 4. 值与 `config.ini` 一样是原样文本，宿主不解析成数字或布尔、不加引号、不转义。写盘整份重写，先落 `.tmp` 再改名覆盖。
 
 ### `plugins info <id>` 的八项
@@ -176,8 +182,8 @@ QQ 机器人（示例）（qqbot）
 | 码 | 含义 | 服主该做什么 |
 |---|---|---|
 | E101 | 包结构或编码坏：zip 解不开、清单或源码非 UTF-8 无 BOM、多套一层包装目录 | 重打包：`plugin.json` 放 zip 根，文本存成 UTF-8 无 BOM |
-| E102 | 清单非法：JSON 语法错、字段多了或少了、`requires` 缺 `version`、`files` 为空、包内重复条目 | 按 `CONTRACT.md` 的九个字段逐条核对 |
-| E103 | id 非法、同 id 多份、或 id 已被先发现的包占用 | 改成 `^[a-z][a-z0-9_]{1,31}$`；删掉重复那份 |
+| E102 | 清单非法：JSON 语法错、字段多了或少了、`requires` 缺 `version`、`files` 为空、包内重复条目 | 按 [[CONTRACT.md](contract)](contract) 的九个字段逐条核对 |
+| E103 | id 非法、同 id 多份、或 id 撞内置模块编号 | 改成 `^[a-z][a-z0-9_]{1,31}$`；删掉重复那份；换一个 id |
 | E104 | `zxm` 范围不含当前版本，或 `loader` 不是 1 | 改 `zxm`（如 `>=0.5.0`）或 `loader:[1]` |
 | E110 | 依赖成环，涉及的一组一个都不加载 | 按日志里 `a → b → c → a` 断开其中一条 `requires` |
 | E111 | `requires` 点名的前置不在本次发现结果里 | 把前置包也放进 `plugins/`，或删掉该条 |
@@ -193,7 +199,7 @@ QQ 机器人（示例）（qqbot）
 | E145 | `[ZxmService]` 与实现对不上（双向：有标记没实现、有实现没标记） | 补标记或删实现，两边严格一致 |
 | E160 | 契约形态违规：导出命名空间里放了实现类，或消费者用了未导出的命名空间 | 契约命名空间只放 interface / enum / sealed 纯数据 / delegate |
 | E161 | 用了某个前置的导出命名空间，却没在 `requires` 声明它 | 补上 `requires` |
-| E162 | `Invoke` 抛异常 | **当前无产码点**：常量已定义，产品代码里没有一处使用 |
+| E162 | `Invoke` 抛异常 | `ObservedService.Invoke` 捕获后记一条诊断（E162）再重抛；抛一次记一条 |
 | E163 | `Enter` 抛异常 | 看 `[plugin:qqbot] Enter 抛异常：` 后面的异常类型名与消息 |
 | E164 | `Unload` 后装配上下文仍存活 | 记录并重启，重启后该插件被彻底卸载 |
 
@@ -231,18 +237,19 @@ QQ 机器人（示例）（qqbot）
 
 ## 九、边界与未验证项
 
-下面四条是本轮**没有**跑到的边界，写在这里是为了让人知道边界在哪，不是已知缺陷。
+下面三条是本轮**没有**跑到的边界，写在这里是为了让人知道边界在哪，不是已知缺陷；第 4 条是原文写错的更正项。
 
-1. 发布环节：`ZincXManagerServer.csproj:15` 是 `PublishAot=false`，`_publish-aot.ps1:277`（Windows）与 `:244`（Linux）已按项目名显式传 `-p:PublishAot=false`。
+1. 发布环节：服务端 csproj 里是 `PublishAot=false`，发布脚本对 ZXMS 按项目名显式传 `-p:PublishAot=false`（Windows 与 Linux 两个分支都已改）。
    AOT 发布后能否正常加载插件，本轮没有实际打包验证，所以「打包后插件列表变空」这一条无法确认或排除。
 2. 包内同名多份库（`lib/A.dll` 与 `lib/sub/A.dll`）只认先登记的那份：源码注释如此，未实测。
-3. E162 无产码点：`IPluginService.Invoke` 抛异常时如何收住，代码里没有对应分支。
-4. `plugins mem` 的残留行尾 `⚠ 已关闭但未回收`：`disable` 之后装配上下文已被回收，真机没跑出这一支；
-   排版对着 `PluginRegistry.cs:705` 核对过，没有实测样本。
+3. E162 有产码点：`PluginHost` 的 `ObservedService.Invoke` 捕获异常后记诊断再重抛（2026-11-29 `a882a77` 补上，此前只有常量定义）。
+4. `plugins mem` 的残留行尾 `⚠ 已关闭但未回收`：`disable` 之后装配上下文未必回收——插件自己起线程、留着委托或静态字段时，
+   `PluginLoadContext.VerifyCollected` 判存活，残留行照实显示。真机跑出过这一支，
+   以本轮真机日志（2026-11-28 21:36）的 `⚠ 已关闭但未回收` 行为准；排版对着 `PluginRegistry` 的残留提示核对过。
 
 ### 上一轮标为未验证、本轮已补齐的：插件配置模式
 
-目录形态跑过一遍，原文（`_qa/m2-cfg/logs/stdout.txt`，2026-11-28 21:36 那轮）：
+目录形态跑过一遍，原文（2026-11-28 21:36 那轮真机日志）：
 
 ```
 > config pinme
@@ -266,4 +273,4 @@ QQ 机器人（示例）（qqbot）
 名字=群机器人
 ```
 
-zip 形态同一套（`_qa/m2-docs2` 与 `_qa/m2-cfg` 各跑过，`config libdemo` → `greeting hi` 后落盘 `greeting=hi`）。
+zip 形态同一套（本轮两处实测，`config libdemo` → `greeting hi` 后落盘 `greeting=hi`）。

@@ -1,7 +1,12 @@
+---
+title: 插件作者指南
+description: 从零写一个插件：包结构、plugin.json、入口类、生命周期、配置与数据落点。
+---
+
 # ZXM 插件开发指南
 
 > 面向第一次写 ZXM 插件的人：你只写源码，宿主负责编译、加载与调用。
-> 契约细节与宿主承诺见 `CONTRACT.md`（F 版冻结契约），运维视角见 `OPS.md`；本文只讲怎么从零写一个插件。
+> 契约细节与宿主承诺见 [[CONTRACT.md](contract)](contract)（F 版冻结契约），运维视角见 [[OPS.md](ops)](ops)；本文只讲怎么从零写一个插件。
 > 三份文档与代码冲突时，以 `ZincXManagerServer/Plugins` 与 `ZincXManager.PluginApi` 的实现为准。
 
 ## 一、五分钟写第一个插件
@@ -144,6 +149,8 @@ public sealed class QqBotPlugin : IZxmPlugin
 生成器报错的编号分两族：提供方（`[ZxmService]` 一侧）是 ZXMGEN010–017，消费方（`[ZxmProxy]` 一侧）是 ZXMGEN021–027；同类问题两边编号不同，都在日志里以 E130 出现。
 契约文件用到 `Action<>`、`List<>` 这类 System 类型时必须自己写 `using System;`、`using System.Collections.Generic;`：宿主只把导出命名空间的成员注入给消费者，不注入全局 using。
 
+**想跑后台任务**：插件是类库，没有 `Main`，也不接受顶层语句（程序形态一律 `E143`）。常驻轮询、外置安全检查线程这类活，在 `Enter` 里 `new Thread(...)` / `Task.Run(...)` 起来，线程、取消令牌、定时器都交给 `ctx.Track(...)` 登记，退出时按逆序撤销；别在 `Enter` 里写死循环，启动顺序会被卡住。
+
 ## 五、依赖别的插件
 
 三步缺一不可：清单声明 `requires`、契约文件里自己写 `using`、写一个 `[ZxmProxy]` 类。
@@ -223,7 +230,7 @@ public sealed class HelloPlugin : IZxmPlugin
 1. 键名随插件定，中文也行；值就是原样文本，宿主不解析、不转义。控制台里敲的值走同一条通道。
 2. `Set(key, null)` 删除该键。键不存在时 `Get` 返回 `null`，没有默认值概念。
 3. 只有文件里写过的键才存在。控制台 `config <id>` 能看能改已有键，不能新增，也不能删；插件侧 `Set` 可以新增。
-4. 文件位置 `<ZXMS 目录>/Config/<id>.ini`，格式与 `config.ini` 同构：一行一条 `键=值`，值后面可以跟 ` #中文名`，中文名只用于控制台表格显示。整份读进内存、整份重写（先落 `.tmp` 再改名）。同一进程里插件看到的与控制台 `config <id>` 看到的是同一份。
+4. 文件位置 `<ZXMS 目录>/Config/<id>.ini`，这是插件配置的写法，与全局 `config.ini` 不是同一套：全局用 `&中文名`，这里用 `#中文名`。一行一条 `键=值`，值后面可以跟 ` #中文名`，中文名只用于控制台表格显示。整份读进内存、整份重写（先落 `.tmp` 再改名）。同一进程里插件看到的与控制台 `config <id>` 看到的是同一份。
 5. 读不懂的行跳过并记一条 Warn（不是「键=值」、键为空）；空行与 `#`/`;` 开头的整行注释不算配置项；同一个键写多次按最后一行为准。文件坏了不挡启动。
 6. `ctx.Data.Directory` 是数据目录的绝对路径，宿主保证已创建；放数据库文件、缓存、导出物都在这。
 
@@ -233,7 +240,7 @@ public sealed class HelloPlugin : IZxmPlugin
 
 ## 七、调试与常见错误码
 
-日志前缀是 `[plugin:<id>]`。编译失败记 Error「[plugin:<id>] 编译失败 E130：{detail}」，`detail` 里带 `文件(行,列): error CSxxxx: 说明` 与源码行、脱字符，最多列 5 条，超出追加「…另有 N 条错误未列出」。文件路径是合成名：zip 形态 `<id>.zip!<包内路径>`，目录形态 `<id>/!<包内路径>`。
+日志前缀是 `[plugin:<id>]`。编译失败记 Error「[plugin:&lt;id>] 编译失败 E130：{detail}」，`detail` 里带 `文件(行,列): error CSxxxx: 说明` 与源码行、脱字符，最多列 5 条，超出追加「…另有 N 条错误未列出」。文件路径是合成名：zip 形态 `<id>.zip!<包内路径>`，目录形态 `<id>/!<包内路径>`。
 
 | 码 | 常量名 | 什么情况下出现 | 怎么改 |
 |---|---|---|---|
@@ -267,7 +274,7 @@ public sealed class HelloPlugin : IZxmPlugin
 
 1. zip 形态：`plugin.json` 必须在压缩包最外层，不许再套一层目录；扩展名必须是 `.zip`。
 2. 目录形态：目录名随意，`plugin.json` 在目录里。
-3. 同 id 多份：按路径排序，排在前面的先占 id；后到的 zip 若输给目录，记 `[plugin] {id}：已忽略同名 zip 包（改用目录）`，其余情况报 E103「id 已被占用」。
+3. 同 id 多份：按清单里的 `id` 判，不管形态组合，报 E103「出现多份：…」并点名每一个包——一个都不进。只留一份才能加载。
 4. 关闭 zip 插件：`plugins disable <id>`，包改名为 `hello.zip.dis`，当场停宿主、沿 `requires` 级联下游；重启后仍是关闭态。`plugins enable <id>` 装回原名。
 5. 关闭目录插件：`plugins disable <id>`，改不了名，只记内存态；重启后恢复加载。手写改名不是开关，改后缀只会让包不被发现。
 6. `lib/*.dll` 是自带库通道：编译时连同全量 TPA 一起进引用集，源码可以直接 `using`；运行期按包内那份字节载入，宿主没有同名程序集时命中包内这份。zip 与目录两种形态都支持。把 `.dll` 写进 `files[]` 反而报 E144。
@@ -278,9 +285,9 @@ public sealed class HelloPlugin : IZxmPlugin
 
 1. `IZxmPlugin.cs` 的 `Exit` 注释写「退出：宿主撤销完所有 Track 资源后调用一次」，实现里是先 `Exit()` 再 `Dispose()` 再清 `Track`；本文按实现写。
 2. `ctx.Service<T>` 的代理工厂表已接线：`PluginRegistry.CreateHost` 用 `ReadProxyFactories` 反射读 `ZincXManager.PluginApi.Generated.PluginBootstrap.ProxyFactories`，`GeneratorSuite` 与真机各验一遍。
-3. E162 目前只有常量定义，没有任何产码点；表里那条是设计意图。
+3. E162 已有产码点：`ObservedService.Invoke` 抛异常时记一条诊断再重抛（2026-11-29 `a882a77` 补上）；「只有常量」的说法已过时。
 4. `config <插件ID>` 的交互部分已真机跑通（目录形态与 zip 形态各一次）：五列表格、`<键名|中文名> <键值>` 写盘、`exitc` 退出、`config LIBDEMO` 大小写不敏感、`config <不存在的 id>` 报错都有实测记录；中文名从行尾 ` #中文名` 读、改键后中文名保留、类型按值推断（数字/开关/字符串），2026-11-28 21:36 真机日志可查。
 5. `lib/*.dll` 两形态都已实测命中包内那份；包内同名多份（`lib/A.dll` 与 `lib/sub/A.dll`）只认先登记的那份，只有源码注释这么说，未实测。
 6. `PluginIdentity` 只剩 `Id` 与 `DisplayName`（F 版没有 api 世代号这个概念）。
-7. 契约 `interface` 里写事件会被门 4 拒（E160）；`03-示例包` 的 `qqbot` 契约已改成 `Send` + `LastMessage`，可直接当前置。
-8. 命令与清单的其它条目都已实现：`reload`、`reload <id>`、`plugins info <id>`、`plugins mem`、`plugins errors`、`plugins disable/enable`、`config`、`config <插件ID>`；`hotReload` 为 `false` 的包不许 `reload <id>` 与 `plugins enable`，但 `plugins disable` 照样能关。清单字段与拒收文案以 `CONTRACT.md` 第八节为准。
+7. 契约 `interface` 里写事件会被门 4 拒（E160）；示例包的 `qqbot` 契约已改成 `Send` + `LastMessage`，可直接当前置。
+8. 命令与清单的其它条目都已实现：`reload`、`reload <id>`、`plugins info <id>`、`plugins mem`、`plugins errors`、`plugins disable/enable`、`config`、`config <插件ID>`；`hotReload` 为 `false` 的包不许 `reload <id>` 与 `plugins enable`，但 `plugins disable` 照样能关。清单字段与拒收文案以 [[CONTRACT.md](contract)](contract) 第八节为准。

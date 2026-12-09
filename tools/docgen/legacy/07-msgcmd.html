@@ -1,0 +1,68 @@
+<h2 id="msgcmd">消息命令参数(msg notice / msg push)</h2>
+<p class="lead">消息卡片现在统一走 <span class="mono">msg</span> 父命令,参数用空格分开。<b>标题和正文里不能带空格</b> —— 空格就是参数分隔符,要空格用下划线或全角空格替代。</p>
+
+<pre><code>msg notice &lt;种类&gt; &lt;标题&gt; &lt;正文&gt; [主动作] [次动作] [选项]
+msg push &lt;目标&gt; &lt;种类&gt; &lt;标题&gt; &lt;正文&gt; [主动作] [次动作] [选项]</code></pre>
+
+<table>
+<tr><th style="width:110px">参数</th><th style="width:80px">必填</th><th>说明</th></tr>
+<tr><td class="mono">种类</td><td>是</td><td><span class="mono">text</span> 纯文本 / <span class="mono">update</span> 更新公告 / <span class="mono">choice</span> 二选一 / <span class="mono">input</span> 要输入 / <span class="mono">select</span> 多选一</td></tr>
+<tr><td class="mono">标题</td><td>是</td><td>卡片标题,不能为空,不能带空格</td></tr>
+<tr><td class="mono">正文</td><td>是</td><td>卡片正文,最长 500 字,不能带空格</td></tr>
+<tr><td class="mono">主动作</td><td>否</td><td>主动作按钮的文字(比如「是」);不写就没有这个按钮</td></tr>
+<tr><td class="mono">次动作</td><td>否</td><td>次要按钮的文字(比如「否」);不写就没有</td></tr>
+<tr><td class="mono">选项</td><td>否</td><td>只有 <span class="mono">select</span> 用,逗号分隔,例如 <span class="mono">1.21.1,1.21,1.20.6</span></td></tr>
+</table>
+
+<p><b>目标(target)写法</b>(仅 ZXMOS 有这几种):</p>
+<table>
+<tr><th style="width:180px">写法</th><th>含义</th></tr>
+<tr><td class="mono">账号名</td><td>指定某个玩家</td></tr>
+<tr><td class="mono">@all</td><td>所有在线客户端</td></tr>
+<tr><td class="mono">@server:子服账号</td><td>只发给那个子服务端自己,不转给玩家</td></tr>
+<tr><td class="mono">@clients:子服账号</td><td>发给那个子服名下的所有玩家</td></tr>
+</table>
+
+<pre><code># ZXMS:全服公告(二选一卡片)
+msg notice choice 是否同意 新协议要点见附件 是 否
+
+# ZXMS:只推给某个玩家(多选一)
+msg push 猫娘 select 版本选择 请选一个版本
+
+# ZXMOS:给自己名下所有子服的玩家
+msg push @clients:ZXMS-Test text 本服公告 今晚维护
+
+# ZXMOS:只给某个子服自己
+msg push @server:ZXMS-Test text 通知 请检查配置</code></pre>
+
+<h3 id="megback">玩家返回记录(Data/MegBack.txt)</h3>
+<h3 id="backget">查玩家返回(msg backget)</h3>
+<p>服务端控制台直接查 <span class="mono">Data/MegBack.txt</span>,按条件过滤后打成列表。</p>
+<pre><code>msg backget                              # 最新 N 条(N = config 的 backgetcount,默认 50)
+msg backget d &lt;起&gt; &lt;止&gt;              # 按日期:26/10/23、26/10、26 都行
+msg backget t &lt;起&gt; &lt;止&gt;              # 按时刻:10/3/23 = 10 时 3 分 23 秒
+msg backget m &lt;消息ID&gt;                 # 某条消息的全部返回
+msg backget p &lt;玩家ID或名称&gt;           # 某个玩家的全部返回</code></pre>
+<table>
+<tr><th style="width:150px">配置项</th><th>说明</th></tr>
+<tr><td class="mono">backgetcount</td><td><span class="mono">msg backget</span> 不带参数时返回多少条,默认 50,范围 1~1000</td></tr>
+</table>
+<p>列表每行:<span class="mono">日期/时间 · 消息ID · 玩家 · 标题 · 目标 · 返回内容</span>。玩家名走账号表的 ID→名称映射,不每次翻目录。</p>
+<p><b>查官方端(ZXMS 才有):</b>命令尾部加 <span class="mono">-os</span>,会转发给 ZXMOS 去查它那份记录。只能查本子服名下的账号:</p>
+<pre><code>msg backget -os                              # 官方端最新 N 条(只含本服账号)
+msg backget m 12 -os                         # 这条消息在本服账号里的返回
+msg backget p 猫娘 -os                        # 这个玩家(必须属于本服)
+msg backget d 26/10/23 26/10/24 -os          # 按日期</code></pre>
+<p>协议:ZXMS 发 <span class="mono">508 MegBackReq</span>(负载 = 查询参数),ZXMOS 回 <span class="mono">509 MegBackAck</span>(纯文本,一行一条);超时 6 秒。</p>
+
+
+<p>玩家在卡片上点了按钮(或填空提交),服务端会把这条返回单独记一份,方便事后查"谁选了什么"。</p>
+<ul>
+  <li>文件:<span class="mono">Data/MegBack.txt</span>(服务端工作目录下,一行一条,追加写)</li>
+  <li>格式:<span class="mono">[年/月/日][时/分/秒][消息ID][造成这次返回的目标] 返回内容</span></li>
+  <li>目标:公告写卡片的来源标签(如 <span class="mono">ZXMS-锌能源服务器</span>);定向推送写 <span class="mono">@all</span> / 玩家名 / <span class="mono">@clients:子服账号</span></li>
+  <li>消息ID:卡片对应的存档消息号(拿不到就是 <span class="mono">0</span>)</li>
+</ul>
+<pre><code>[2026/10/24][15:47:54][1][ZXMS-CSharp-消息服] 是
+[2026/10/24][15:52:10][3][猫娘] 1.21.1
+[2026/10/24][15:53:02][5][@clients:ZXMS-Test] 参加</code></pre>

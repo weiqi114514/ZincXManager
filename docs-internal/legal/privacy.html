@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>用户隐私政策 — ZincXManager</title>
+<meta name="description" content="ZincXManager（锌X管理面板）用户隐私政策">
+<meta name="theme-color" content="#07090c">
+<link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
+<style>
+/* 政策页自带全部样式：不依赖站点 CSS，单独打开也不会掉色或错位 */
+:root{
+  --bg:#0e1116; --panel:#151b23; --line:#232c38;
+  --fg:#e6edf3; --dim:#8b98a9; --accent:#4cc2ff; --accent2:#7ee787;
+  --max:1080px;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.6 "Segoe UI","Microsoft YaHei",system-ui,sans-serif}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+.wrap{width:100%;max-width:var(--max);margin:0 auto;padding:0 28px}
+
+nav.top{position:sticky;top:0;z-index:20;background:rgba(14,17,22,.96);border-bottom:1px solid var(--line)}
+nav.top .in{display:flex;align-items:center;gap:22px;flex-wrap:wrap;padding:12px 28px;max-width:var(--max);margin:0 auto}
+nav.top .brand{font-weight:700;font-size:15.5px;color:var(--fg);letter-spacing:.02em}
+nav.top a{font-size:13.5px;color:var(--dim)}
+nav.top a:hover{color:var(--fg);text-decoration:none}
+nav.top .cta{margin-left:auto;border:1px solid var(--line);padding:7px 16px;color:var(--fg)}
+nav.top .cta:hover{border-color:var(--accent);color:var(--accent)}
+
+header.hero{background:var(--panel);border-bottom:1px solid var(--line);padding:58px 0 42px}
+header.hero .wrap{max-width:900px}
+header.hero h1{font-size:31px;margin:0;letter-spacing:.01em}
+header.hero p{margin:10px 0 0;font-size:13.5px;color:var(--dim)}
+
+main{padding:38px 0 72px}
+main .wrap{max-width:900px}
+
+nav.toc{display:flex;flex-wrap:wrap;gap:8px 20px;padding:16px 20px;border:1px solid var(--line);background:var(--panel);margin:0 0 34px}
+nav.toc .h{font-size:11.5px;letter-spacing:.14em;color:var(--accent);align-self:center}
+nav.toc a{font-size:13.5px;color:var(--dim)}
+nav.toc a:hover{color:var(--fg);text-decoration:none;border-bottom:1px solid var(--accent)}
+
+h2{font-size:20px;margin:40px 0 12px;padding-bottom:9px;border-bottom:1px solid var(--line)}
+h3{font-size:15.5px;margin:26px 0 8px;color:var(--accent2)}
+p,li{font-size:14.5px;line-height:1.9;color:var(--dim)}
+strong{color:var(--fg);font-weight:600}
+ul,ol{margin:10px 0 16px;padding-left:23px}
+li{margin:5px 0}
+table{width:100%;border-collapse:collapse;margin:18px 0;font-size:13.5px;background:var(--panel)}
+th,td{border:1px solid var(--line);padding:9px 12px;text-align:left;vertical-align:top}
+th{background:#1b2430;color:var(--fg);font-weight:600;white-space:nowrap}
+td{color:var(--dim)}
+code{background:#1b2430;padding:1px 6px;border-radius:4px;font-size:13px;color:#9fb3c8;font-family:Consolas,"Cascadia Mono",monospace}
+pre{background:#0d141c;border:1px solid var(--line);padding:14px 16px;overflow:auto;margin:16px 0}
+pre code{background:none;padding:0}
+blockquote{border-left:2px solid var(--accent);margin:16px 0;padding:2px 0 2px 16px;color:var(--dim)}
+hr{border:none;border-top:1px solid var(--line);margin:36px 0}
+
+footer{border-top:1px solid var(--line);background:var(--panel);padding:32px 0 26px}
+footer .wrap{max-width:900px}
+footer .cols{display:flex;flex-wrap:wrap;gap:36px}
+footer .cols>div{min-width:140px}
+footer h5{margin:0 0 10px;font-size:12px;letter-spacing:.1em;color:var(--accent);text-transform:uppercase}
+footer a{display:block;font-size:13px;color:var(--dim);margin:5px 0}
+footer a:hover{color:var(--fg);text-decoration:none}
+footer .bot{margin-top:24px;padding-top:16px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;font-size:12.5px;color:var(--dim)}
+
+@media (max-width:760px){
+  .wrap{padding:0 18px}
+  header.hero{padding:38px 0 30px}
+  header.hero h1{font-size:24px}
+  h2{font-size:18px}
+  nav.top .in{gap:14px;padding:10px 18px}
+  table{font-size:12.5px}
+  th,td{padding:7px 9px}
+}
+</style>
+</head>
+<body>
+
+<nav class="top">
+  <div class="in">
+    <a class="brand" href="index.html">ZincXManager</a>
+    <a href="index.html">首页</a>
+    <a href="download.html">下载</a>
+    <a href="help.html">文档</a>
+    <a href="changelog.html">更新日志</a>
+    <a href="privacy.html">隐私政策</a>
+    <a href="terms.html">服务协议</a>
+    <a href="third-party-components.html">开源组件</a>
+    <a class="cta" href="download.html">下载客户端</a>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap">
+    <h1>用户隐私政策</h1>
+    <p>ZincXManager · 政策版本 1.0 · 生效日期 2026 年 11 月 18 日 · 最后更新 2026 年 11 月 18 日</p>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <nav class="toc">
+      <span class="h">目录</span>
+      <a href="#一-我们收集哪些信息">一、我们收集哪些信息</a>
+      <a href="#二-信息存放在哪里">二、信息存放在哪里</a>
+      <a href="#三-信息保留多久">三、信息保留多久</a>
+      <a href="#四-信息怎样被使用">四、信息怎样被使用</a>
+      <a href="#五-会不会发给第三方">五、会不会发给第三方</a>
+      <a href="#六-你的权利">六、你的权利</a>
+      <a href="#七-未成年人">七、未成年人</a>
+      <a href="#八-信息安全">八、信息安全</a>
+      <a href="#九-本政策的变更">九、本政策的变更</a>
+      <a href="#十-联系我们">十、联系我们</a>
+      <a href="#附-本政策对应的技术事实">附：本政策对应的技术事实</a>
+    </nav>
+<blockquote>政策版本号独立于软件版本号。软件升级不代表本政策改版；只有本政策条款本身发生变化，才更新上面这两行。</blockquote>
+<p>本政策说明 ZincXManager（以下简称「本软件」）在运行过程中会接触哪些信息、怎样使用、存放在哪里、保留多久，以及你可以怎样处理这些信息。</p>
+<p>本软件的定位是自建服务器工具：你可以自己搭一个子服务端（ZXMS），也可以接入官方服务端（ZXMOS）。<strong>你的数据主要存放在你或服主自己管理的服务端上，而不是全部集中在官方。</strong> 下面各节会分别说明官方服务端和自建子服务端的差别。</p>
+<p><strong>官方服务端属于额外功能，不是必选项。</strong> 只用 ZXMC 连自建子服务端也能完整使用：注册登录、好友、聊天、控制台都在你自己那台服务器上跑，数据一步也不出你的机器。只有你主动选择连接官方服务端时，才会产生官方那边的账号与数据，也才会出现本政策「数据存储地点与跨境提供」一节讲的个人信息出境。两种用法的差别见「两种用法的数据流向对照」一节。</p>
+<p>请在使用前读完本政策。本软件的源代码以 GPL-2.0 发布，你可以自行获取、阅读、修改与分发源代码；代码的公开不影响本政策对<strong>官方服务端</strong>数据处理活动的约束。你开始使用本软件，即表示你已理解并接受本政策。</p>
+<hr>
+<h2 id="一-我们收集哪些信息">一、我们收集哪些信息</h2>
+<h3 id="1-1-账号信息">1.1 账号信息</h3>
+<table>
+<tr><th>收集内容</th><th>用途</th><th>说明</th></tr>
+<tr><td>账号名</td><td>登录、识别身份、显示给好友</td><td>你自己填写</td></tr>
+<tr><td>密码</td><td>登录验证</td><td>服务端只保存不可逆的加密摘要，<strong>不保存密码原文</strong></td></tr>
+<tr><td>账号等级</td><td>决定你能进入哪些界面</td><td>注册时默认是「普通玩家」</td></tr>
+<tr><td>注册时间、最近登录时间</td><td>账号管理、风控</td><td>由服务端自动记录</td></tr>
+<tr><td>账号编号</td><td>内部标识</td><td>由服务端自动分配</td></tr>
+</table>
+<p>密码使用 PBKDF2-SHA256 算法加盐后存储，摘要不可还原成原始密码。即使是服主或官方维护者，也无法从存储内容反推出你的密码。</p>
+<h3 id="1-2-设备标识-机器码">1.2 设备标识（机器码）</h3>
+<p>为了识别「同一台电脑」，本软件会读取以下四项：</p>
+<ul>
+<li>计算机名</li>
+<li>第一块网卡的物理地址（MAC 地址）</li>
+<li>系统盘卷序列号</li>
+<li>操作系统版本号</li>
+</ul>
+<p>这四项拼在一起做一次 SHA-256 运算，得到一串 64 位的十六进制字符，作为本机的机器码上传给服务端。</p>
+<p><strong>原始的四项信息不会上传，也不保存在服务端</strong>，服务端只收到运算后的结果。这个机器码用于两件事：一是同一账号在新设备登录时的安全校验，二是对严重违规者封禁设备。</p>
+<p>机器码在同一台机器上保持不变；换电脑或换硬盘后会变。</p>
+<h3 id="1-3-网络信息">1.3 网络信息</h3>
+<p>你连接服务端时，服务端会记录你的来源 IP 地址与端口，写进运行日志。用途是排查连接问题、识别异常登录与攻击行为。</p>
+<p><strong>官方服务端不会把你的 IP 地址分享给其他玩家。</strong> 自建子服务端的服主可以看到自己服务器上的这些记录，这是自建服务器本身的特性。</p>
+<h3 id="1-4-与-minecraft-账号的绑定信息">1.4 与 Minecraft 账号的绑定信息</h3>
+<p>如果你把 ZXM 账号与 Minecraft 账号绑定，服务端会保存：</p>
+<ul>
+<li>Minecraft 玩家名</li>
+<li>Minecraft 账号的唯一标识（UUID）</li>
+</ul>
+<p>用途是让你进服时免去重复确认，以及在服务器内显示你的身份。</p>
+<h3 id="1-5-头像">1.5 头像</h3>
+<p>你可以上传一张图片作为头像。头像保存在你所用服务端的服务器上，并会展示给你的好友和同一服务器内的其他用户。</p>
+<p>请不要上传含有违法、侵权或他人肖像的图片。</p>
+<h3 id="1-6-好友关系与消息">1.6 好友关系与消息</h3>
+<ul>
+<li>好友关系：你添加了谁、谁添加了你、申请时间与处理结果。</li>
+<li>消息内容：你发出的私聊与频道消息正文、发送时间。</li>
+</ul>
+<p>这些内容保存在服务端，用于把消息投递给你和对方。</p>
+<h3 id="1-7-服务器连接表">1.7 服务器连接表</h3>
+<p>如果你是管理员，你在管理界面登记的各台 Minecraft 服务器的地址、端口、连接令牌会保存在服务端，用于让控制台能连上那台服务器。</p>
+<p>连接令牌属于敏感信息，请不要把服务端的数据目录分享给他人。</p>
+<h3 id="1-8-我们不会收集的信息">1.8 我们不会收集的信息</h3>
+<ul>
+<li>不会读取你电脑上的其他文件。</li>
+<li>不会记录你在 Minecraft 里的操作、位置、物品栏。</li>
+<li>不会收集你的通讯录、短信、照片库、通话记录。</li>
+<li>不会在后台静默开启麦克风或摄像头。</li>
+<li>不会收集你的身份证件、人脸、指纹等生物识别信息。</li>
+</ul>
+<hr>
+<h2 id="二-信息存放在哪里">二、信息存放在哪里</h2>
+<h3 id="2-1-官方服务端-zxmos">2.1 官方服务端（ZXMOS）</h3>
+<table>
+<tr><th>内容</th><th>存放位置</th></tr>
+<tr><td>账号表</td><td>服务端数据目录下的账号列表文件</td></tr>
+<tr><td>账号详情</td><td>服务端数据目录下按账号编号命名的文件</td></tr>
+<tr><td>头像</td><td>服务端数据目录下的头像存储区</td></tr>
+<tr><td>聊天记录</td><td>服务端数据目录下的消息存档</td></tr>
+<tr><td>运行日志</td><td>服务端 <code>logs</code> 目录</td></tr>
+</table>
+<h3 id="2-2-你自己的客户端">2.2 你自己的客户端</h3>
+<table>
+<tr><th>内容</th><th>存放位置</th></tr>
+<tr><td>连接参数（服务器地址、端口、上次使用的账号）</td><td>客户端目录下的配置文件</td></tr>
+<tr><td>本地消息记录</td><td>客户端目录下的消息文件</td></tr>
+<tr><td>本地日志</td><td>客户端 <code>logs</code> 目录</td></tr>
+</table>
+<p>客户端配置文件里如果勾选了「记住密码」，密码会以加密形式保存在本机。<strong>不要在公用电脑上勾选这一项。</strong></p>
+<h3 id="2-3-自建子服务端-zxms">2.3 自建子服务端（ZXMS）</h3>
+<p>如果你或服主自己搭了子服务端，上述数据就存放在那台服务器上。该服务器的运营者（服主）对数据的保管、备份、删除负责，官方无法访问也不能代为删除。</p>
+<h3 id="2-4-数据存储地点与跨境提供-仅在你连接官方服务端时适用">2.4 数据存储地点与跨境提供（仅在你连接官方服务端时适用）</h3>
+<p><strong>如果你只连接自建子服务端，本节与你无关，可以直接跳到 2.5。</strong> 那种情况下数据全部停留在你或服主自己的机器上，不存在任何跨境传输。</p>
+<p>官方服务端（ZXMOS）部署在<strong>中华人民共和国境外</strong>。你<strong>主动选择连接</strong>官方服务端之后，你在其上的账号信息、头像、聊天记录与运行日志，会经过加密通道传输并存储到境外服务器上。按《中华人民共和国个人信息保护法》的定义，这属于「向境外提供个人信息」，因此本节把该法第三十九条要求告知的事项逐项列出。</p>
+<p><strong>境外接收方</strong>：ZincXManager 官方服务端的运营方，也就是本软件的开发者。联系方式见本政策「联系我们」一节。</p>
+<p><strong>出境目的</strong>：只用于向你提供账号登录、好友关系、消息分发、头像展示这几项基础功能，不用于其他用途。</p>
+<p><strong>处理方式</strong>：通过加密通道传输到境外服务器后存储与查询；除本政策「信息保留多久」一节列明的保留期限外不做长期留存；不向任何其他第三方转提供。</p>
+<p><strong>个人信息种类</strong>：</p>
+<ul>
+<li>账号名与密码摘要、账号编号与等级、注册时间与最近登录时间</li>
+<li>机器码哈希（不包含原始的设备名、网卡地址、卷序列号）</li>
+<li>绑定的 Minecraft 玩家名与 UUID</li>
+<li>头像图片</li>
+<li>聊天记录</li>
+<li>连接来源 IP 地址与端口</li>
+<li>管理员登记的各台 Minecraft 服务器连接参数</li>
+</ul>
+<p><strong>你行使权利的方式</strong>：本政策「你的权利」一节列出的查看、更正、删除、注销、撤回同意，都可以通过「联系我们」一节列出的渠道提出，我们会同样在境外服务器上执行，不因数据在境外而打折扣。</p>
+<p><strong>单独同意</strong>：按第三十九条的要求，我们就上述出境事项单独征求你的同意，不以捆绑方式取得。你在注册或首次登录官方服务端时会看到单独提示；不同意不影响你使用自建子服务端（ZXMS），但无法登录官方服务端。</p>
+<p><strong>这是连接官方服务端的前置条件，不是使用本软件的前置条件。</strong> 你可以一直不连接官方服务端，那样本节的告知与同意一次都不会触发，也不会有任何数据出境。</p>
+<p><strong>合规路径</strong>：我们属于《促进和规范数据跨境流动规定》第五条第七项规定的免于办理情形 —— 作为关键信息基础设施运营者以外的数据处理者，当年累计向境外提供不满十万人个人信息，且不包含敏感个人信息。因此我们不申报数据出境安全评估、不订立个人信息出境标准合同、不申请个人信息保护认证，仅按《个人信息保护法》第三十九条履行告知并取得你的单独同意。如未来出境规模超出该情形，我们会先行完成相应手续，再继续提供官方服务端。</p>
+<p><strong>同意如何留痕</strong>：取得你的单独同意时，服务端会记录同意的对象、时间、来源 IP 与当时的政策版本号，作为同意的凭证。该记录与账号一起保留，账号注销后按本政策「信息保留多久」一节的方式从业务数据中删除，但同意记录本身另行留存三年备查（用于证明我们曾依法取得同意），期满后删除。撤回同意的方式见 6.3。</p>
+<p>自建子服务端（ZXMS）部署在哪里由服主自己决定。如果服主把它放在境外，跨境提供的告知与取得同意由该服主负责，我们既不参与也无法代为履行。</p>
+<h3 id="2-5-账号数据的归属">2.5 账号数据的归属</h3>
+<p><strong>官方服务端上的账号及其数据，所有权归官方所有。</strong> 你依《用户服务协议》取得使用权：可以登录、查看、修改自己可修改的部分（头像、昵称等）、申请删除。所有权与使用权分开，不影响你行使本政策「你的权利」一节列出的各项权利 —— 删除权、更正权、注销权都不因「所有权不在你」而受限。</p>
+<p><strong>子服务端上的账号与数据归该子服务端的服主所有。</strong> 服主授予使用者管理权与使用权；服主与使用者之间的权限划分、数据归属另有约定的，从其约定，官方不介入也不承担连带责任。</p>
+<p>你产生的内容（聊天消息、头像图片、帖子）的著作权仍归你所有，这一点与《用户服务协议》的知识产权条款一致。</p>
+<h3 id="2-6-非官方版本的风险提示">2.6 非官方版本的风险提示</h3>
+<p>本软件由官方发布的版本包括 ZXMC（客户端）、ZXMS（子服务端）、ZXMOS（官方服务端）、ZXMTL（许可证工具）、ZXMM（Minecraft 模组）。<strong>如果你使用的不是官方发布的版本 —— 第三方二次修改版、重新打包版、反编译后重编译的版本、来路不明的整合包 —— 本政策对你的数据安全承诺不适用。</strong></p>
+<p>非官方版本可能改动数据的上传范围、存储位置、加密方式，甚至植入了我们无从知晓的收集逻辑。这类版本收集了什么、发到哪里，由修改者决定，我们既不知道也无法控制，因此无法为它造成的个人信息泄露、滥用或买卖承担责任。</p>
+<p>同理，你把官方客户端连接到某一个第三方运营的 ZXMS 或 ZXMOS 上时，那台服务器上你的数据由该服务器的运营者负责，处理规则以该运营者公布的隐私政策为准，不是本政策。</p>
+<p>判断是否为官方版本的依据，以官网公布的下载地址与校验值为准。发现伪造版本，欢迎通过本政策「联系我们」一节列出的渠道告知我们。</p>
+<h3 id="2-7-源代码公开与数据的区别">2.7 源代码公开与数据的区别</h3>
+<p>本软件的源代码以 GPL-2.0 公开发布，但<strong>代码公开不等于数据公开</strong>。官方服务端上你的账号、头像、聊天记录都不在任何公开渠道，也不会因为项目开源而被读取。源代码公开只意味着任何人都能自行部署一套服务端、自行收集数据 —— 那种情况下收集者是自己部署的人，适用他的隐私政策，不是本政策。</p>
+<h3 id="2-8-两种用法的数据流向对照">2.8 两种用法的数据流向对照</h3>
+<p>官方服务端在程序里是一个可选的连接开关：子服务端的配置项 <code>connectOS</code> 填 <code>0</code> 就不连官方端，本软件照样完整运行。下表把两种用法的差别摆在一起，你可以据此选择。</p>
+<table>
+<tr><th>环节</th><th>只连自建子服务端（<code>connectOS=0</code>）</th><th>连官方服务端（<code>connectOS=1</code>，官方版默认）</th></tr>
+<tr><td>注册与登录</td><td>账号建在你自己的服务端上，本机校验</td><td>先送到官方服务端校验，官方端不可达时才回落到本机</td></tr>
+<tr><td>好友搜索</td><td>只搜本服账号表里的人</td><td>可搜到官方网络上其他服务器的人</td></tr>
+<tr><td>添加好友、聊天</td><td>只在本服内</td><td>可跨服，消息经官方服务端中转</td></tr>
+<tr><td>头像</td><td>存在你自己的服务端上</td><td>存在官方服务端上，可跨服显示</td></tr>
+<tr><td>历史消息补发</td><td>只补本服的存档</td><td>可补官方服务端上的存档</td></tr>
+<tr><td>管理员登录 ZXMOS 管理账号</td><td>不支持</td><td>支持</td></tr>
+<tr><td>数据是否出境</td><td><strong>不出境</strong></td><td>出境，适用「数据存储地点与跨境提供」一节</td></tr>
+<tr><td>数据由谁负责</td><td>你或服主</td><td>官方（见「账号数据的归属」一节）</td></tr>
+</table>
+<p>子服务端的管理员可以随时改这个开关。如果你不确定自己连的是哪一种，可以看客户端连接页显示的目标地址，或问你所连服务器的管理员。</p>
+<hr>
+<h2 id="三-信息保留多久">三、信息保留多久</h2>
+<table>
+<tr><th>内容</th><th>保留期限</th></tr>
+<tr><td>账号信息</td><td>账号存在期间一直保留；注销后删除</td></tr>
+<tr><td>同意记录（含对象、时间、来源 IP、政策版本号）</td><td>注销后另行留存三年备查，期满删除，见 2.4</td></tr>
+<tr><td>好友关系</td><td>同上</td></tr>
+<tr><td>聊天记录</td><td>默认 7 天，服主可以在 1 到 365 天之间调整</td></tr>
+<tr><td>头像</td><td>直到你更换或删除</td></tr>
+<tr><td>运行日志</td><td>由服务端按日志轮转策略保留，默认保留最近的日志文件</td></tr>
+<tr><td>机器码</td><td>与账号关联保留，用于安全校验与封禁</td></tr>
+</table>
+<p>聊天记录的保留天数由服务端配置决定，客户端会显示当前服务器设定的天数。超过期限的记录会被清理，清理后无法恢复。</p>
+<hr>
+<h2 id="四-信息怎样被使用">四、信息怎样被使用</h2>
+<p>我们只把上述信息用于以下目的：</p>
+<ol>
+<li>让你能登录、能进服、能和好友通信。</li>
+<li>识别同一账号在不同设备上的登录，防止账号被盗用。</li>
+<li>排查故障：连接失败、消息发不出、版本不匹配时，靠日志定位问题。</li>
+<li>处理违规：确认是谁在什么时间做了什么，据此作出处罚。</li>
+<li>统计：了解大概有多少人在用、哪些功能有问题。</li>
+</ol>
+<p><strong>我们不会</strong>把你的信息用于广告投放，不会出售、出租你的信息，不会把它提供给与你无关的第三方。</p>
+<hr>
+<h2 id="五-会不会发给第三方">五、会不会发给第三方</h2>
+<h3 id="5-1-检查更新">5.1 检查更新</h3>
+<p>客户端启动时会向 GitHub 的公开接口查询最新版本号：</p>
+<pre><code>
+https://api.github.com/repos/weiqi114514/ZincXManager/releases/latest
+</code></pre>
+<p>这个请求只带客户端版本号作为标识，不携带你的账号、密码、机器码或任何个人信息。GitHub 会按它自己的隐私政策处理访问记录。项目仓库迁移时接口地址会随之变化，以官网与仓库 README 公布的地址为准。</p>
+<h3 id="5-2-下载加速镜像">5.2 下载加速镜像</h3>
+<p>如果下载速度慢，你可以在设置里选用 GitHub 加速镜像（例如 gh-proxy、sixyin、ghfast、ghproxy）。<strong>这些镜像是可选项，默认只启用其中部分，你可以全部关掉。</strong> 一旦启用，下载请求会经过该镜像服务器，镜像运营方能看到你的 IP 和下载内容。是否启用由你决定。</p>
+<h3 id="5-3-你主动打开的链接">5.3 你主动打开的链接</h3>
+<p>点击「官网」「帮助文档」「问题反馈」会打开浏览器访问对应网站，之后的行为受该网站自己的隐私政策约束。</p>
+<h3 id="5-4-除此之外">5.4 除此之外</h3>
+<p>除下列情形外，我们不会向任何第三方提供你的信息：</p>
+<ul>
+<li>你明确同意。</li>
+<li>法律法规要求，或司法机关、行政机关依法定程序要求。</li>
+<li>为保护用户或公众的人身、财产安全所必需。</li>
+</ul>
+<hr>
+<h2 id="六-你的权利">六、你的权利</h2>
+<h3 id="6-1-查看与更正">6.1 查看与更正</h3>
+<p>你可以在客户端里查看自己的账号名、等级、头像、好友列表，并可以随时修改头像。</p>
+<h3 id="6-2-删除">6.2 删除</h3>
+<ul>
+<li>删除好友：在好友列表里操作，关系立即解除。</li>
+<li>清空本地记录：删除客户端目录下的消息文件即可。</li>
+<li>注销账号：联系官方提出申请。注销后账号表、好友关系、头像会被删除，聊天记录按保留期限自然过期。</li>
+</ul>
+<h3 id="6-3-撤回同意">6.3 撤回同意</h3>
+<p>你可以停止使用并卸载本软件。卸载会删除客户端本地的配置、消息与日志，服务端上的数据需要按 6.2 的方式单独申请删除。</p>
+<h3 id="6-4-屏蔽更新检查">6.4 屏蔽更新检查</h3>
+<p>如果你不希望客户端联网检查更新，可以在设置里关闭自动检查，改为手动下载新版本。</p>
+<h3 id="6-5-获取副本">6.5 获取副本</h3>
+<p>你可以要求我们把官方服务端上属于你的信息整理一份给你，包括账号名与编号、绑定的 MC 玩家名、好友列表、头像、在自己设备上的登录记录、机器码（用于安全校验的那串哈希）。交付格式是 JSON 或纯文本，不收费用。</p>
+<p>申请方式见本政策「联系我们」一节。我们会在收到后 15 个工作日内交付；数据量特别大的，会先告诉你预计时间。<strong>客户端目前还没有内置的「一键导出」按钮</strong>，需要人工整理，这一点如实说明，不做「有按钮」的暗示。</p>
+<p><strong>服务停止运营时</strong>，取回数据的安排写在《用户服务协议》中「官方服务端停止运营时的数据处理」一款，与本条配合使用。</p>
+<h3 id="6-6-转移">6.6 转移</h3>
+<p>你可以把这份副本带到别处去。本软件开源，任何人都能自行部署服务端，你带着自己的数据过去不需要经过我们同意。官方服务端上的账号本身不随之转移。</p>
+<hr>
+<h2 id="七-未成年人">七、未成年人</h2>
+<p>本软件不是面向儿童设计的产品。未满 18 周岁的用户，建议在监护人的同意与指导下使用。</p>
+<p>监护人如果发现未成年人未经同意使用了本软件，可以联系官方申请删除相关账号与数据。</p>
+<hr>
+<h2 id="八-信息安全">八、信息安全</h2>
+<p>我们采取了以下措施保护你的信息：</p>
+<ul>
+<li>登录与消息传输使用加密通道，防止在链路上被窃听或篡改。</li>
+<li>密码加盐哈希存储，不可逆。</li>
+<li>消息长度与连接数有上限，防止恶意构造的超大请求拖垮服务。</li>
+<li>管理类操作只对特定等级账号开放，并记录操作日志。</li>
+</ul>
+<p>但请理解：任何系统都无法做到绝对安全。自建子服务端的安全性取决于服主的配置与运维水平，官方无法对此作出保证。</p>
+<hr>
+<h2 id="九-本政策的变更">九、本政策的变更</h2>
+<p>本政策可能随功能调整而更新。更新后会修改文首的政策版本号与最后更新日期，并在官网与客户端更新日志中说明改了哪几条、为什么改。</p>
+<p><strong>政策版本号独立于软件版本号</strong>：软件每发布一个新版本，例如从 b0.4.0 到 b0.5.0，都不代表本政策改版。只有数据处理的范围、目的、存储地点、保留期限、共享对象、你的权利发生实际变化，才更新政策版本号。</p>
+<p>如果变更涉及你权利的实质缩减，我们会在生效前通过官网公告提示，并在必要时通过「联系我们」一节列出的渠道单独征求你的同意。你继续使用即视为接受更新后的政策；你不同意可以停止使用并申请注销。</p>
+<p><strong>不溯及既往</strong>：更新只适用于生效日之后的数据处理活动。生效日之前已经完成处理的数据，按当时有效的政策版本认定。</p>
+<hr>
+<h2 id="十-联系我们">十、联系我们</h2>
+<ul>
+<li>官网：以项目仓库 README 与官网首页公布的地址为准</li>
+<li>问题反馈与私密报告：项目仓库的 Issues 页与 Security 页</li>
+<li>其他联系方式（含邮箱、即时通讯账号）：见官网「联系我们」页</li>
+</ul>
+<p><strong>这些地址与账号可能变更，变更后以官网公布的最新信息为准，不影响本政策其他条款的效力。</strong></p>
+<p>对本政策有疑问，或需要行使上述权利，可以通过以上方式联系。</p>
+<hr>
+<h2 id="附-本政策对应的技术事实">附：本政策对应的技术事实</h2>
+<p>本政策中每一条数据项都能在程序里找到出处，便于服主自查与后续修订：</p>
+<table>
+<tr><th>政策条目</th><th>程序实现位置</th></tr>
+<tr><td>密码加盐哈希</td><td>共享层账号模块的密码哈希实现，使用 PBKDF2-SHA256</td></tr>
+<tr><td>机器码算法</td><td>客户端 <code>MachineCode.cs</code>，四项拼接后 SHA-256</td></tr>
+<tr><td>头像的读与写</td><td>服务端子服务端 <code>Program.cs</code> 中的头像存取分支</td></tr>
+<tr><td>消息保留天数</td><td>服务端 <code>msgdays</code>（下发给客户端）与 <code>srvmsgdays</code>（服务端存档），默认 7 天，范围 1 到 365</td></tr>
+<tr><td>好友与消息编码</td><td>共享层好友编解码模块</td></tr>
+<tr><td>更新检查地址</td><td>客户端 <code>Services/UpdateService.cs</code></td></tr>
+<tr><td>下载镜像列表</td><td>客户端 <code>Services/MirrorSettingsStore.cs</code></td></tr>
+<tr><td>服务器连接表</td><td>服务端数据目录下的 <code>ZXMMC.dat</code></td></tr>
+<tr><td>账号表与账号详情</td><td>服务端数据目录下的账号列表与按编号命名的账号文件</td></tr>
+<tr><td>官方端是否为必选项</td><td>子服务端配置项 <code>connectOS</code>：<code>1</code> 连接官方端，<code>0</code> 不连接；玩家账号官方优先的判定在客户端 <code>Models/AccountLevels.cs</code> 的 <code>SideFor</code></td></tr>
+<tr><td>断连后的回落行为</td><td>服务端 <code>Program.cs</code>：注册与登录中转失败后写在本端，好友搜索只查本服，历史补发只补本服</td></tr>
+<tr><td>好友与跨服中转</td><td>服务端 <code>Friends/FriendRelay.cs</code>，官方端不在线时返回「先只能加本服的人」</td></tr>
+</table>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="cols">
+      <div>
+        <h5>产品</h5>
+        <a href="index.html">首页</a>
+        <a href="download.html">下载</a>
+        <a href="changelog.html">更新日志</a>
+      </div>
+      <div>
+        <h5>文档</h5>
+        <a href="help.html">文档与帮助</a>
+        <a href="deploy.html">部署</a>
+        <a href="zxmm.html">ZXMM 模组</a>
+      </div>
+      <div>
+        <h5>法律</h5>
+        <a href="privacy.html">隐私政策</a>
+        <a href="terms.html">服务协议</a>
+        <a href="third-party-components.html">开源组件清单</a>
+      </div>
+      <div>
+        <h5>其他</h5>
+        <a href="https://github.com/weiqi114514/ZincXManager" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/weiqi114514/ZincXManager/issues" target="_blank" rel="noopener">问题反馈</a>
+      </div>
+    </div>
+    <div class="bot">
+      <span>© 2026 ZincXManager · 锌X管理面板</span>
+      <span>交流群 (QQ) 1129776132</span>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>

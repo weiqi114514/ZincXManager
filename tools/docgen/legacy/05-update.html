@@ -1,0 +1,56 @@
+<h2 id="update">客户端自动更新(ZXMC)</h2>
+<p class="lead">客户端启动后按设置查 GitHub 最新发布版,有新版弹「更新提示」;点「立刻更新」全自动下载并按安装形态装好,用户只需关掉程序再打开。</p>
+
+<h3 id="update-flow">整条链路</h3>
+<ol>
+<li>读设置 <span class="mono">update.mode</span>:<span class="mono">off</span> = 完全不查,<span class="mono">prompt</span> = 启动时查(默认)。</li>
+<li>查 <span class="mono">api.github.com/repos/weiqi114514/ZincXManager/releases/latest</span>,24 小时内用缓存(避免限流)。</li>
+<li>版本比较:按命名规则 <span class="mono">[版本类型][大版本][中版本][小版本][极小更新/修复更新]</span> 逐段比 —— 版本类型只有 <span class="mono">a &lt; b &lt; c &lt; r</span> 四种;类型相同时比大 / 中 / 小版本数字;最后比极小更新号(<span class="mono">a</span> 到 <span class="mono">z</span>,无修复号最旧)。所以 <span class="mono">b9.9.9 &lt; c0.1.0</span>、<span class="mono">b0.1.2b &lt; b0.1.3</span>、<span class="mono">b0.1.3 &lt; b0.1.3a &lt; b0.1.3z</span>。规则在共享库 <span class="mono">ZincXManagerShared/Update/VersionRules.cs</span>,客户端与回归测试直接用同一份实现;查到的更新还会按规则分级(<span class="mono">Level</span> → 极小更新 / 小版本 / 中版本 / 大版本 / 类型变更)写进日志。</li>
+<li>有新版 → 弹「更新提示」(当前版本 → 新版本 + 更新日志链接 + 取消/立刻更新);没网/接口失败 → 弹 Toast,不挡启动。</li>
+<li>点「立刻更新」→ 按表格顺序试镜像下载,SHA256 校验,按形态装。</li>
+</ol>
+
+<h3 id="update-install">两种安装形态</h3>
+<table><thead><tr><th>形态</th><th>判断依据</th><th>怎么装</th></tr></thead><tbody>
+<tr><td>MSI 安装版</td><td>exe 在 Program Files 下,或注册表卸载项里有 ZincXManager</td><td>下 <span class="mono">*.msi</span> → <span class="mono">msiexec /i /qb /norestart</span>;程序关掉后安装自动继续</td></tr>
+<tr><td>便携版(zip)</td><td>其它情况</td><td>下 <span class="mono">*-portable.zip</span> → 解压到临时目录 → 生成 <span class="mono">apply-update.cmd</span>(等进程退出 → robocopy 覆盖 → 按开关重新拉起)</td></tr>
+</tbody></table>
+<p class="tips">两种都提示「请关闭本程序,更新会在关闭后完成,重开即新版本」—— exe 运行时文件被锁,安装没法直接覆盖。</p>
+
+<h3 id="update-msi">MSI 版本与安装位置</h3>
+<p>安装包的 ProductVersion 只能是三段纯数字,而项目版本带字母后缀(<span class="mono">b0.1.2b</span>)。打包脚本把字母编进第三段,保证每次发版都单调递增:</p>
+<table><thead><tr><th>客户端版本</th><th>MSI ProductVersion</th><th>说明</th></tr></thead><tbody>
+<tr><td class="mono">b0.1.2</td><td class="mono">0.1.200</td><td>无后缀 = 0</td></tr>
+<tr><td class="mono">b0.1.2a</td><td class="mono">0.1.201</td><td>a = 1</td></tr>
+<tr><td class="mono">b0.1.2b</td><td class="mono">0.1.202</td><td>b = 2,依此类推 a–z</td></tr>
+<tr><td class="mono">b0.1.10</td><td class="mono">0.1.1000</td><td>第三段 = patch × 100 + 字母序号(上限 65535)</td></tr>
+</tbody></table>
+<p>MSI 里有相同的 UpgradeCode 和 <span class="mono">MajorUpgrade</span>,只要版本号变大就会「先卸旧版再装新版」(RemoveExistingProducts)。<b>如果 ProductVersion 相同,升级不触发</b>——旧版删不掉,新文件又撞上同一个组件 GUID,所以自动更新会失败,这正是 b0.1.2b 修掉的问题。</p>
+<table><thead><tr><th>安装位置相关</th><th>值 / 行为</th></tr></thead><tbody>
+<tr><td>默认目录</td><td><span class="mono">D:\ZincXManager</span>(<span class="mono">SetDirectory</span> 写进 <span class="mono">INSTALLFOLDER</span>,目录页显示它)</td></tr>
+<tr><td>改位置</td><td>向导「安装位置」页点 <span class="mono">Change…</span> 或直接改路径框,<b>任意盘符 / 任意目录</b>都行,执行序列按用户输入安装</td></tr>
+<tr><td>路径校验</td><td><span class="mono">WIXUI_DONTVALIDATEPATH=1</span> 关掉 WixUI 的严格校验;否则默认路径不在目录表里会被判「无效目录」,表现就是「改不了安装位置」</td></tr>
+</tbody></table>
+
+<h3 id="update-log">客户端里的「更新日志」页签</h3>
+<p>ZXMC 主界面 →「更新日志」页签读程序根目录的 <span class="mono">UpdateLog.MD</span>(安装包与 AOT 交付包里都带,内容从仓库 <span class="mono">CHANGELOG.md</span> 当前版本段抽出)。文件不存在时页签提示「还没有更新日志」。</p>
+
+<h3 id="update-mirror">下载镜像(表格)</h3>
+<p>设置 → 高级 → 下载镜像 →「设置镜像…」弹表格窗:每行 = 地址 / 名称(可选) / 优先级(<span class="mono">▲▼</span> 交换) / 启用;底部「+ 添加镜像源」,右下「取消 / 保存」。</p>
+<table><thead><tr><th>规则</th><th>说明</th></tr></thead><tbody>
+<tr><td>顺序</td><td>表格从上到下就是尝试顺序,只算启用行</td></tr>
+<tr><td>拼接</td><td>下载地址 = 镜像前缀 + 原 GitHub 地址(如 <span class="mono">https://gh-proxy.com/https://github.com/...</span>)</td></tr>
+<tr><td>兜底</td><td>所有镜像都失败 → 自动退回官方源,不用用户干预</td></tr>
+<tr><td>存储</td><td><span class="mono">config.ini</span> 的 <span class="mono">update.mirrors</span>(<span class="mono">地址|名称|启用</span> 用 <span class="mono">;</span> 分隔);旧 <span class="mono">update.mirror</span> 打开窗口时自动迁移</td></tr>
+</tbody></table>
+
+<h3 id="update-settings">设置项</h3>
+<table><thead><tr><th>位置</th><th>项</th><th>作用</th></tr></thead><tbody>
+<tr><td>高级</td><td>启动时检查更新</td><td>关掉 = 完全不查(<span class="mono">update.mode=off</span>)</td></tr>
+<tr><td>高级</td><td>更新完成后自动打开程序</td><td>只对便携版生效(<span class="mono">update.relaunch</span>);MSI 版装完自己打开</td></tr>
+<tr><td>高级</td><td>设置镜像…</td><td>表格编辑镜像清单(<span class="mono">update.mirrors</span>);旁边还有「镜像测速换源」的四个参数</td></tr>
+<tr><td>下载</td><td>目前版本 + 检查更新</td><td>手动查一次:检查中显示「正在检查更新…」;有新版弹提示窗,没有弹「已经是最新版本」,失败弹「无法获取更新信息」</td></tr>
+</tbody></table>
+
+<h3 id="update-zxmm">ZXMM 通道的重连策略</h3>
+<p>ZXMS 连 ZXMM 的 21200 专用通道:<b>5 秒一轮,最多 5 次</b>;5 次都连不上就<b>停止自动重连并报错</b>,之后用控制台 <span class="mono">zxmm connect</span> 手动重连,<span class="mono">zxmm status</span> 看状态。</p>

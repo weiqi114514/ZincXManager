@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>子服务端部署手册 — ZincXManager</title>
+<link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/css/flat.css">
+</head><body>
+<header class="nav">
+  <div class="wrap nav-in">
+    <a class="brand" href="index.html">
+      <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 9" width="104" height="26" role="img"><svg x="0" y="0" width="36" height="7" viewBox="0.756 0.541 36.472 7.899" preserveAspectRatio="none"><path d="M10.788,0.7l-9.788,0v0.6h8.134l-8.378,7h10.992l6.2,-6.864l6.983,7.004l6.079,-6.981l5.762,6.736l0.456,-0.39l-6.214,-7.264l-6.113,7.019l-6.975,-6.996l-6.445,7.136h-9.072z" fill="currentColor"/></svg><svg x="10" y="0" width="8" height="7" viewBox="0.803 0.773 8.402 7.445" preserveAspectRatio="none"><path d="M4.045,4.058l-3.242,-2.833l0.395,-0.452l3.242,2.833zM8.794,8.218c-0.782,-0.736 -1.934,-1.769 -3.456,-3.101l0.395,-0.452c1.528,1.336 2.685,2.375 3.472,3.116z" fill="currentColor" opacity="0.62"/></svg></svg></span>
+      <span>ZincXManager</span>
+    </a>
+    <nav class="nav-links">
+      <a href="#arch">架构</a>
+      <a href="#features">功能</a>
+      <a href="download.html">下载</a>
+      <a href="help.html">文档</a>
+      <a href="changelog.html">更新日志</a>
+    </nav>
+    <a class="nav-cta" href="download.html">下载客户端</a>
+  </div>
+</header>
+<main>
+  <section class="doc-hero grid-bg"><div class="wrap">
+    <div class="k">Guide 03</div>
+    <h1>子服务端部署手册</h1>
+    <p>config.ini 逐项、首次启动自动注册、让玩家连上、控制台命令、常见问题。</p>
+  </div></section>
+  <section class="doc-body"><div class="wrap doc-main">
+<h2>ZXM ③ 子服务端部署手册</h2>
+<blockquote>分类导航:① 认识与安装 · ② 客户端使用手册 · ③ 子服务端部署手册</blockquote>
+<blockquote>官网 &lt;http://zxm.zincms.top/&gt; · 帮助页 &lt;http://zxm.zincms.top/help.html&gt; · 交流群 QQ <code>1129776132</code></blockquote>
+
+<h2>六、子服务端 ZXMS:部署与使用</h2>
+<h3>6.1 拿到程序</h3>
+<p>官网下载页 → 「子服务端 ZXMS」压缩包,解压到任意目录(别放需要管理员权限的目录,免得日志写不进去)。里面有:</p>
+<pre><code>ZincXManagerServer.exe     主程序(双击运行,带控制台)
+config.ini                 配置(第一次运行会自动补全缺失项)
+说明.txt                   同内容速查</code></pre>
+<p>运行后会生成:<code>users.json</code>(本服玩家账号)、<code>bans.json</code>(封禁)、<code>messages.json</code>(消息存档)、<code>logs\</code>(日志)。</p>
+<h3>6.2 配置 config.ini</h3>
+<p>| 键 | 含义 | 默认 |</p>
+<p>| --- | --- | --- |</p>
+<p>| <code>name</code> | 本服显示名(会下发给客户端,玩家看到的就是它) | 我的子服 |</p>
+<p>| <code>czport</code> | <b>玩家接入端口</b>(防火墙要放行;ZXMC 与 ZXMM 都连这里) | 21000(示例) |</p>
+<p>| <code>connectOS</code> | <b>1 = 启动就连官方服务端;0 = 不连</b> | 1 |</p>
+<p>| <code>ozip</code> | 官方服务端地址(<b>可以写域名</b>) | 127.0.0.1 |</p>
+<p>| <code>ozport</code> | 官方服务端端口 | 25000 |</p>
+<p>| <code>osuser</code> | 你在官方端的账号名(第一次连上会<b>自动注册</b>) | 空 |</p>
+<p>| <code>oshash</code> | 密码密文(启动时问一次明文,只存密文) | 空 |</p>
+<p>| <code>msgdays</code> | 本服消息保留天数(下发给客户端) | 7 |</p>
+<p>| <code>servercode</code> | 本实例身份证(32 位十六进制,<b>首次自动生成</b>) | 自动 |</p>
+<p>| <code>zxmmapi</code> | ZXMM 模组的专用通道地址(格式 <code>地址:端口</code>) | 127.0.0.1:21200 |</p>
+<p>| <code>zxmmtoken</code> | 和模组 <code>api.token</code> 一致的共享令牌(空 = 不校验) | 空 |</p>
+<p>| <code>forceupdate</code> | <b>强制更新开关</b>:1 = 开启,0 = 不检查 | 0 |</p>
+<p>| <code>minversion</code> | 最低允许的 ZXMC 版本号(如 <code>b0.3.2a</code>);<b>留空 = 用 ZXMS 自己的版本号</b> | 空 |</p>
+<blockquote>⚠️ <code>connectOS</code> 的 1/0 是和「配置版本 2」一起改过来的:现在是 <b>1 = 连、0 = 不连</b>。老配置里反着写的会被自动迁移,你手改时别按老习惯填反。</blockquote>
+<blockquote>⚠️ <code>czport</code> 这一项缺省时会在启动时问你;直接回车用的是程序内置默认值,和本文示例的 21000 不一定相同 —— 以你填进去、日志里打印出来的为准。</blockquote>
+<blockquote>⚠️ <b><code>servercode</code> 和 <code>oshash</code> 千万别手改</b>:</blockquote>
+<blockquote>改显示名用控制台 <code>name 新名字</code>;改官方端账号/密码用 <code>osuser 新账号 新密码</code>(写成同名就只改密码)。</blockquote>
+<blockquote>直接改 config 会被官方端判成"换了台实例",接入时报「身份不一致」。</blockquote>
+<h3>6.3 第一次启动</h3>
+<ul>
+<li>双击 <code>ZincXManagerServer.exe</code> → 黑底控制台(管理入口就是这个控制台);</li>
+<li>缺 <code>osuser</code> / <code>oshash</code> 时会<b>问一次账号名与密码</b>,问完写回 config(只存密文);</li>
+<li>它会自动连官方服务端:<b>账号不存在就自动注册</b>;</li>
+<li>看到这一行就成功了:</li>
+</ul>
+<pre><code>[ZXMOS] 账号认证通过:你的账号名|1|-</code></pre>
+<h3>6.4 让玩家连上你的子服</h3>
+<p>玩家客户端:设置 → 模式与数据源 → 连接方式 <b>SAOS</b> → 数据源地址填 <code>&lt;你的域名或IP&gt;:&lt;czport&gt;</code> → 重连即可。</p>
+<h3>6.5 控制台命令(每条都有示例)</h3>
+<blockquote>在子服那个黑窗口里直接敲、回车执行。示例里 <code>&gt;</code> 后面是你要敲的,<b>它下面的 <code>输出:</code> 是正常会看到的东西</b>;</blockquote>
+<blockquote><code>&lt; &gt;</code> 是占位符,不要照抄尖括号。想先看全部命令:敲 <code>help</code>。</blockquote>
+<h4>① 看状态</h4>
+<p><b><code>help</code></b> —— 列出所有命令与用法</p>
+<pre><code>&gt; help
+输出:
+  net  &lt;子命令&gt;:网络相关
+    status        查看 ZXMOS 连接与客户端接入情况
+    clients       查看连接登记表(身份 / 账号 / 等级 / 地址 / 在线 / 收包)
+    reconnect     断开并重新连接官方服务端
+  info            查看本端身份:名称 / 账号 / 服务端码 / 机器码 / 连接状态
+  name &lt;新名称&gt;    改本端显示名(会下发给客户端)
+  ...</code></pre>
+<p><b><code>net status</code></b> —— 官方端连接 + 客户端接入情况</p>
+<pre><code>&gt; net status
+输出:
+[消息] 官方服务端:zxm.zincms.top:25000(已认证)
+[消息] 客户端接入:0.0.0.0:21000 · 当前在线 3</code></pre>
+<p><b><code>net clients</code></b> —— 在线登记表(身份 / 账号 / 等级 / 地址 / 在线 / 收包)</p>
+<pre><code>&gt; net clients
+输出:
+身份        账号        等级     地址                在线      收包
+ZXMC        xiaoming    Player   192.168.1.30:51234  00:12:31  48
+ZXMC        admin       HAdmin   192.168.1.31:51240  00:03:02  12</code></pre>
+<p><b><code>info</code></b> —— 本端身份一览(排错第一步)</p>
+<pre><code>&gt; info
+输出:
+名称        锌能源子服
+账号        ZXMS-Test
+服务端码     ba97eb4c40f6c868c8698cfbf91aa3aa
+机器码       9b2b9f53c975b7e78d2a6ac22bd9f865cd4924b774778ffe329eaedcf1abc2f5
+连接状态     已连接 zxm.zincms.top:25000(已认证)</code></pre>
+<p><b><code>net reconnect</code></b> —— 断开并重连官方端(改完网络/配置后用)</p>
+<pre><code>&gt; net reconnect
+输出:
+[ZXMOS] 连接失败: ...(若真的连不上)
+[ZXMOS] 握手成功: ZXMOS ok
+[ZXMOS] 账号认证通过:ZXMS-Test|1|-</code></pre>
+<p><b><code>srv show</code></b> —— 看本端接入官方端用的账号名</p>
+<pre><code>&gt; srv show
+输出:
+接入官方服务端的账号:ZXMS-Test</code></pre>
+<h4>② 改配置(别手改 config.ini)</h4>
+<p><b><code>name &lt;新名称&gt;</code></b> —— 改显示名(对新接入的客户端立刻生效)</p>
+<pre><code>&gt; name 锌能源二服
+输出:
+[配置] 名称已改为 锌能源二服(新接入的客户端会看到新名字)</code></pre>
+<p><b><code>osuser &lt;新账号&gt; &lt;新密码&gt;</code></b> —— 改本端在官方端的账号/密码(需已连上官方端)</p>
+<pre><code>&gt; osuser ZXMS-Test 新密码123
+输出:
+[ZXMOS] 改名成功:ZXMS-Test → ZXMS-Test
+
+# 只想改密码:名字写成一样的即可
+&gt; osuser ZXMS-Test 另一个新密码
+输出:
+[ZXMOS] 改名成功:ZXMS-Test → ZXMS-Test</code></pre>
+<p><b><code>msgdays &lt;1-365&gt;</code></b> —— 本服消息保留天数(下发给客户端)</p>
+<pre><code>&gt; msgdays 14
+输出:
+[消息] 本服消息保留天数已设为 14 天,已通知 3 个在线客户端</code></pre>
+<h4>③ 发消息(公告 / 定向推送)</h4>
+<p>命令是 <code>msg notice</code> 与 <code>msg push</code>,<b>参数用空格分开,不是竖线</b>(老文档里那种 <code>notice 标题|正文</code> 的写法已经不认了)。参数顺序:</p>
+<pre><code>msg notice &lt;种类&gt; &lt;标题&gt; &lt;正文&gt; [主动作] [次动作] [选项]
+msg push &lt;目标账号&gt; &lt;种类&gt; &lt;标题&gt; &lt;正文&gt; [主动作] [次动作] [选项]</code></pre>
+<p>种类只有五种:</p>
+<table><thead><tr><th>种类</th><th>长什么样</th><th>要填的后续参数</th></tr></thead><tbody>
+<tr><td><code>text</code></td><td>纯文本卡片</td><td>无</td></tr>
+<tr><td><code>update</code></td><td>一个链接按钮</td><td>主动作 = 按钮文字</td></tr>
+<tr><td><code>choice</code></td><td>两个按钮</td><td>主动作 = 左按钮文字,次动作 = 右按钮文字</td></tr>
+<tr><td><code>input</code></td><td>输入框 + 确认按钮</td><td>主动作 = 确认按钮文字</td></tr>
+<tr><td><code>select</code></td><td>下拉框 + 确认按钮</td><td>主动作与次动作用 <code>-</code> 占位,选项写在第 6 段、用英文逗号分隔</td></tr>
+</tbody></table>
+<p>标题和正文都<b>不能带空格</b>(空格是参数分隔符)。正文里要留空的,用下划线或直接换个说法。</p>
+<pre><code># 纯文本公告(发送方看到的是这一行)
+&gt; msg notice text 维护公告 今晚23:00停机维护10分钟
+输出:
+[消息] 公告(text)已发出,本服 3 个客户端收到
+
+# 两个按钮
+&gt; msg notice choice 是否同意 新协议要点见附件 是 否
+输出:
+[消息] 公告(choice)已发出,本服 3 个客户端收到
+
+# 带链接按钮的更新提示
+&gt; msg notice update 更新提示 加入新功能并修复已知BUG 立刻下载并更新
+输出:
+[消息] 公告(update)已发出,本服 3 个客户端收到
+
+# 填空(玩家填完点确认,内容会回报给你)
+&gt; msg notice input 你的省份 请填写你所在的省份 确认
+输出:
+[消息] 公告(input)已发出,本服 3 个客户端收到
+
+# 下拉选择:第 4、5 段用 - 占位,选项在第 6 段
+&gt; msg notice select 版本选择 请选择你游玩的版本 - - 1.21.1,1.21,1.20.6
+输出:
+[消息] 公告(select)已发出,本服 3 个客户端收到</code></pre>
+<p>没人收到时输出会变成 <code>[消息] 公告(text)已发出,但本服现在没有客户端在线</code>。参数不够会直接报错并给出完整写法:</p>
+<pre><code>输出:
+[消息] 至少写 种类 标题 正文(完整:种类 标题 正文 [主动作] [次动作] [选项]);用法:msg notice &lt;种类&gt; &lt;标题&gt; &lt;正文&gt; [主动作] [次动作] [选项]</code></pre>
+<p>玩家点了按钮之后,你这边会看到<b>动作回执</b>:</p>
+<pre><code>输出:
+[消息] xiaoming 在卡片「是否同意」上点了「否」(本服卡片)</code></pre>
+<p><b><code>msg push</code></b> —— 只发给某个玩家,参数一样,只是在种类前面多一个账号:</p>
+<pre><code>&gt; msg push xiaoming select 版本选择 请选一个版本 - - 1.21.1,1.21
+输出:
+[消息] 已推给 xiaoming(select 卡片),本服 1 个客户端收到
+
+&gt; msg push xiaoming text 私信 你申请的补偿已到账
+输出:
+[消息] 已推给 xiaoming(text 卡片),本服 1 个客户端收到
+
+# 人不在线
+&gt; msg push relay03 text 维护通知 今晚停服
+输出:
+[消息] relay03 不在本服在线,已忽略</code></pre>
+<p><b><code>msg backget [关键字] [-os]</code></b> —— 查玩家在卡片里填/选的返回记录。默认查本服(<code>Data/MegBack.txt</code>),尾部加 <code>-os</code> 查官方端的记录(只对本服账号有效)。返回条数上限由 <code>backgetcount</code> 控制。</p>
+<h4>④ 账号管理</h4>
+<p><b><code>user list</code></b> —— 列出本服账号</p>
+<pre><code>&gt; user list
+输出:
+ID   名称        等级
+1    xiaoming    Player
+2    admin       HAdmin</code></pre>
+<p><b><code>user reg &lt;名称&gt; &lt;密码&gt; &lt;等级&gt;</code></b> —— 新建账号(等级 = Player / LAdmin / HAdmin / System)</p>
+<pre><code>&gt; user reg xiaoming 密码123 Player
+输出:
+[账号] 已创建 xiaoming(ID 1,等级 Player)
+
+&gt; user reg admin 管理员密码 LAdmin
+输出:
+[账号] 已创建 admin(ID 2,等级 LAdmin)</code></pre>
+<p><b><code>user rep &lt;名称或ID&gt; &lt;新密码&gt;</code></b> —— 改密码(玩家忘记密码就用它)</p>
+<pre><code>&gt; user rep xiaoming 新密码456
+输出:
+[账号] 已修改 xiaoming 的密码</code></pre>
+<p><b><code>user rel &lt;名称或ID&gt; &lt;新等级&gt;</code></b> —— 改等级</p>
+<pre><code>&gt; user rel xiaoming HAdmin
+输出:
+[账号] xiaoming 的等级已改为 HAdmin</code></pre>
+<p><b><code>user del &lt;名称或ID&gt;</code></b> —— 删账号</p>
+<pre><code>&gt; user del xiaoming
+输出:
+[账号] 已删除 xiaoming</code></pre>
+<h4>⑤ 封禁</h4>
+<p><b><code>ban user &lt;名称或ID&gt; [时长] [原因] [--ip] [--machine]</code></b> —— 封号(可连坐 IP / 机器码)</p>
+<pre><code># 只封账号
+&gt; ban user xiaoming
+输出:
+[封禁] 已封禁账号 xiaoming(永久)
+
+# 封 3 天,带原因
+&gt; ban user xiaoming 3d 刷物品
+输出:
+[封禁] 已封禁账号 xiaoming(3 天),原因:刷物品
+
+# 连坐:账号 + IP + 机器码一起封
+&gt; ban user xiaoming 7d 小号刷屏 --ip --machine
+输出:
+[封禁] 已封禁账号 xiaoming(7 天),并连坐 IP 与机器码</code></pre>
+<p><b><code>ban add</code></b> —— 手动加一条封禁(按 IP / 机器码 / 账号)</p>
+<pre><code>&gt; ban add ip 192.168.1.30 3d 攻击服务器
+输出:
+[封禁] 已加入:IP 192.168.1.30(3 天)</code></pre>
+<p><b><code>ban list</code></b> —— 查封禁表</p>
+<pre><code>&gt; ban list
+输出:
+编号  类型    目标                到期        原因
+1     账号    xiaoming            永久        刷物品
+2     IP      192.168.1.30        2026-10-14  攻击服务器</code></pre>
+<p><b><code>ban del &lt;编号&gt;</code></b> —— 解封</p>
+<pre><code>&gt; ban del 1
+输出:
+[封禁] 已解封第 1 条(账号 xiaoming)</code></pre>
+<p><b><code>exit</code></b> —— 退出程序(会断开与官方端的连接)</p>
+<pre><code>&gt; exit
+输出:
+[Command] 收到退出命令，正在退出...</code></pre>
+<h4>⑥ 示例:一条完整的运营流程</h4>
+<pre><code>&gt; name 锌能源二服                                    # 先改个名字
+&gt; msgdays 14                                        # 本服消息留 14 天
+&gt; user reg admin 管理员密码 LAdmin                    # 建个低管
+&gt; msg notice choice 开服公告 今晚20:00正式开服 收到 没空
+&gt; msg push admin text 值班安排 今天你值班            # 单独通知
+&gt; ban user 破坏者 7d 恶意破坏 --ip --machine
+&gt; net clients                                      # 看看谁在线
+&gt; info                                             # 核对本端身份</code></pre>
+<h3>6.6 强制更新:让旧版客户端进不来</h3>
+<p>两个开关,都在 <code>config.ini</code> 或控制台的 <code>config</code> 模式里改:</p>
+<table><thead><tr><th>键</th><th>中文名</th><th>取值</th><th>作用</th></tr></thead><tbody>
+<tr><td><code>forceupdate</code></td><td>强制更新</td><td><code>1</code> / <code>0</code></td><td><code>1</code> = 开启;<code>0</code> 或没写 = 不检查(默认 0)</td></tr>
+<tr><td><code>minversion</code></td><td>最低版本</td><td>版本号文本,如 <code>b0.3.2a</code></td><td>最低允许的 ZXMC 版本;<b>留空 = 用 ZXMS 自己的版本号</b></td></tr>
+</tbody></table>
+<p><b>用控制台改(推荐,改完立刻生效,不用重启):</b></p>
+<pre><code>&gt; config
+输出:
+配置项(只能改这些,不能增删):
+  中文名          键名          当前值                              类型              作用
+  ...(整张表)
+已进入配置模式:输入 &lt;键名|中文名&gt; &lt;键值&gt; 修改,输入 exitc 退出
+
+&gt; 强制更新 1
+输出:
+forceupdate(强制更新)已设置为 1
+[强制更新] 已开启,门槛 b0.3.2a;正在检查在线客户端
+[强制更新] 在线旧版客户端 2 个已踢下线
+
+&gt; 最低版本 b0.3.2a
+输出:
+minversion(最低版本)已设置为 b0.3.2a
+[强制更新] 门槛已设为 b0.3.2a
+[强制更新] 在线客户端版本都够,没人被踢
+
+&gt; exitc
+输出:
+已退出配置模式,回到正常命令模式</code></pre>
+<ul>
+<li>键名和中文名<b>都能用</b>,不分大小写(<code>forceupdate 1</code> 和 <code>强制更新 1</code> 一样);</li>
+<li>退出是 <code>exitc</code>,<b>不是 <code>exit</code></b> —— 在配置模式里敲 <code>exit</code> 会提示「配置模式下不能用命令 exit:先输入 exitc 退出配置模式,再执行它」;</li>
+<li>填错会直接告诉你:<code>forceupdate 2</code> → 「只能填 1(旧版拒绝登录并踢下线)或 0(不检查)」;<code>minversion abc</code> → 「要填版本号(如 b0.3.2a),留空表示跟本端版本一致」;</li>
+<li><b>想把门槛改回「跟本端版本一致」,不能在配置模式里留空</b>(空值会被当成没写)。停服,把 <code>config.ini</code> 里的 <code>minversion=</code> 后面清空,再启动。</li>
+</ul>
+<p><b>开启之后会发生什么:</b></p>
+<table><thead><tr><th>场景</th><th>ZXMS 怎么做</th><th>玩家看到什么 / 日志</th></tr></thead><tbody>
+<tr><td>旧版客户端登录(600)</td><td>直接回 601 的 <code>err|本服已开启强制更新:请更新到最新版 ZXMC(当前 b0.3.0,本服要求 b0.3.2a)</code>,不去校验密码</td><td>登录窗口弹「登录失败」,正文里写着本服要求的最低版本号;日志 <code>[强制更新] 拒绝登录 名称(客户端=b0.3.0,本条要求 ≥ b0.3.2a)</code></td></tr>
+<tr><td>旧版客户端注册(602)</td><td>同样拒绝,回 603 的 <code>err|…</code></td><td>弹「注册失败」;日志 <code>[强制更新] 拒绝注册 …</code></td></tr>
+<tr><td>版本未知(老客户端根本不报版本)</td><td>按「太旧」处理,一律拒绝</td><td>弹窗里当前版本显示为「未知版本」。这是故意的 —— 否则不发那一段就能绕过开关</td></tr>
+<tr><td>已经在线但版本不够</td><td>先发一个 634 包说明原因,再断开这条连接</td><td>收到提示更新的消息后被断开;日志 <code>[强制更新] 踢下线 2 个旧版客户端(本服要求 ≥ b0.3.2a):甲(b0.3.0)、乙(未知版本)</code></td></tr>
+<tr><td>版本够(新客户端)</td><td>正常放行</td><td>日志 <code>[强制更新] 登录放行 名称(客户端=b0.3.2a ≥ b0.3.2a)</code></td></tr>
+</tbody></table>
+<p>启动时也会打印当前开关状态,一眼能看出来有没有生效:</p>
+<pre><code>[强制更新] 开:客户端版本低于 b0.3.2a 一律拒绝登录并踢下线
+# 或
+[强制更新] 关(config 里 forceupdate=1 可开,门槛用 minversion,留空 = 本端版本 b0.3.2a)</code></pre>
+<p><b>版本号怎么比大小</b>(填 <code>minversion</code> 前务必看清,填错会把人挡在门外):</p>
+<ul>
+<li>格式是 <b>版本类型 + 大.中.小 + 修复字母</b>,例:<code>b0.3.2a</code> = 类型 <code>b</code>、<code>0.3.2</code>、修复 <code>a</code>;</li>
+<li>版本类型只有 <code>a &lt; b &lt; c &lt; r</code> 四种,先比类型 —— <code>a0.9.9</code> 比 <code>b0.0.1</code> <b>旧</b>;</li>
+<li>类型相同才比 大 → 中 → 小;</li>
+<li>数字段全一样时比<b>修复字母</b>:<code>a</code>=1、<code>b</code>=2 …… <code>z</code>=26,<b>没有字母算 0</b>;</li>
+<li>所以 <b><code>b0.3.2a</code> 比 <code>b0.3.2</code> 新</b>,<code>b0.3.2</code> 又比 <code>b0.3.1z</code> 新。</li>
+</ul>
+<blockquote>⚠️ 开这个开关之前,<b>先让玩家能拿到新版</b>。开关一开,所有旧版立刻进不来,在线的也会被踢 —— 玩家手上没有新版链接的话,等于当场把人挡在门外。</blockquote>
+<blockquote>⚠️ 旧版 ZXMC 的登录包里没有版本这一段(这是 b0.3.2a 才加的)。所以<b>先发新版、再开开关</b>;反过来做,所有还在用旧版的人会一起被拒,而且弹窗只写「未知版本」。</blockquote>
+
+<h3>6.7 更新 ZXMS</h3>
+<p>停服 → 用新包覆盖旧文件 → 开服。就这三步:</p>
+<ul>
+<li>停掉正在跑的 <code>ZincXManagerServer.exe</code>(控制台敲 <code>exit</code>,或直接关窗口);</li>
+<li>把新包里<b>同名的文件覆盖过去</b>:<code>ZincXManagerServer.exe</code>;如果新包里带了 <code>ZincXManagerChat.exe</code>,它<b>必须和 ZincXManagerServer.exe 放在同一个目录</b>(缺了日志会报「聊天宿主启动失败:…(好友聊天不可用)」);</li>
+<li>重新启动,第一行会打印版本:<code>当前版本为 ZXMS-b0.3.2a</code>。</li>
+</ul>
+<p><b>不要动的:</b><code>config.ini</code>(里面是 <code>servercode</code> / <code>oshash</code> 这些本实例的身份)、<code>Data\</code>、<code>User\</code>、<code>logs\</code>、<code>bans.json</code>、<code>messages.json</code>。新包解压出来一般不带这些,别顺手把整个目录删了重来 —— <code>servercode</code> 一换,官方端会判成「换了台实例」。</p>
+<p>新版可能会往 <code>config.ini</code> 里补新键(例如 <code>forceupdate</code> / <code>minversion</code>),启动日志会写一行 <code>[CONFIG]forceupdate 未配置,已写入默认值 0(强制更新关)</code>,属正常现象,不用管。</p>
+
+<h3>6.8 子服常见问题</h3>
+<p>| 现象 | 原因与处理 |</p>
+<p>| --- | --- |</p>
+<p>| 接入报「身份不一致」 | 官方端登记的 <code>servercode</code> 和你现在的不一样(通常是 <code>config.ini</code> 被整体覆盖、码丢了)。① 把 <code>servercode</code> 改回原来那个;② 让官方端清掉这个服务端账号,你重连时会自动重新注册 |</p>
+<p>| 接入报「密码错误」 | 控制台敲 <code>osuser 同一个账号名 新密码</code>(这是改子服账号密码的唯一正确方式) |</p>
+<p>| 玩家连不上你的子服 | 检查 <code>czport</code> 有没有被占用、防火墙有没有放行、玩家填的是不是你的公网地址 |</p>
+<p>| 提示「对端不是官方服务端」 | 官方发行的 ZXMS 只连官方服务端;确实要连自建端,在 <code>config.ini</code> 写 <code>officialcheck=0</code>(会记警告) |</p>
+<p>| 想换显示名但不想被当成"新实例" | 别改 config,用 <code>name</code> 命令 |</p>
+<h3>6.9 数据与备份</h3>
+<ul>
+<li>要备份的:<code>config.ini</code>(含 <code>servercode</code> / <code>oshash</code>)、<code>users.json</code>、<code>bans.json</code>、<code>messages.json</code>;</li>
+<li>日志在 <code>logs\</code>,排错时按时间找最新的那份;</li>
+<li>换机器时把整个目录拷走即可(注意 <code>servercode</code> 必须一起带走,否则要重新登记)。</li>
+</ul>
+
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:36px;padding-top:22px;border-top:1px solid var(--line)">
+        <a class="btn" href="download.html">下载服务端</a>
+        <a class="btn" href="help.html">文档中心</a>
+      </div>
+    </div></section>
+</main>
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot-grid">
+      <div>
+        <a class="brand" href="index.html" style="margin-bottom:14px">
+          <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 9" width="104" height="26" role="img"><svg x="0" y="0" width="36" height="7" viewBox="0.756 0.541 36.472 7.899" preserveAspectRatio="none"><path d="M10.788,0.7l-9.788,0v0.6h8.134l-8.378,7h10.992l6.2,-6.864l6.983,7.004l6.079,-6.981l5.762,6.736l0.456,-0.39l-6.214,-7.264l-6.113,7.019l-6.975,-6.996l-6.445,7.136h-9.072z" fill="currentColor"/></svg><svg x="10" y="0" width="8" height="7" viewBox="0.803 0.773 8.402 7.445" preserveAspectRatio="none"><path d="M4.045,4.058l-3.242,-2.833l0.395,-0.452l3.242,2.833zM8.794,8.218c-0.782,-0.736 -1.934,-1.769 -3.456,-3.101l0.395,-0.452c1.528,1.336 2.685,2.375 3.472,3.116z" fill="currentColor" opacity="0.62"/></svg></svg></span>
+        </a>
+        <p style="color:var(--fg-dim);font-size:13.5px;max-width:34ch">面向 Minecraft 服主与社区管理员的一体化管理面板。</p>
+      </div>
+      <div>
+        <h5>产品</h5>
+        <a href="#arch">架构</a>
+        <a href="#features">功能</a>
+        <a href="download.html">下载</a>
+        <a href="changelog.html">更新日志</a>
+      </div>
+      <div>
+        <h5>文档</h5>
+        <a href="help.html">文档与帮助</a>
+        <a href="zxms.html">子服务端教程</a>
+      </div>
+      <div>
+        <h5>其他</h5>
+        <a href="https://github.com/weiqi114514/ZincXManager" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/weiqi114514/ZincXManager/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="deploy.html">部署</a>
+      </div>
+    </div>
+    <div class="foot-bot">
+      <span>© 2026 ZincXManager · 锌X管理面板</span>
+      <span>交流群 (QQ) 1129776132</span>
+    </div>
+  </div>
+</footer>
+</body></html>

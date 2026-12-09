@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>模组 ZXMM 安装教程 — ZincXManager</title>
+<link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/css/flat.css">
+</head><body>
+<header class="nav">
+  <div class="wrap nav-in">
+    <a class="brand" href="index.html">
+      <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 9" width="104" height="26" role="img"><svg x="0" y="0" width="36" height="7" viewBox="0.756 0.541 36.472 7.899" preserveAspectRatio="none"><path d="M10.788,0.7l-9.788,0v0.6h8.134l-8.378,7h10.992l6.2,-6.864l6.983,7.004l6.079,-6.981l5.762,6.736l0.456,-0.39l-6.214,-7.264l-6.113,7.019l-6.975,-6.996l-6.445,7.136h-9.072z" fill="currentColor"/></svg><svg x="10" y="0" width="8" height="7" viewBox="0.803 0.773 8.402 7.445" preserveAspectRatio="none"><path d="M4.045,4.058l-3.242,-2.833l0.395,-0.452l3.242,2.833zM8.794,8.218c-0.782,-0.736 -1.934,-1.769 -3.456,-3.101l0.395,-0.452c1.528,1.336 2.685,2.375 3.472,3.116z" fill="currentColor" opacity="0.62"/></svg></svg></span>
+      <span>ZincXManager</span>
+    </a>
+    <nav class="nav-links">
+      <a href="#arch">架构</a>
+      <a href="#features">功能</a>
+      <a href="download.html">下载</a>
+      <a href="help.html">文档</a>
+      <a href="changelog.html">更新日志</a>
+    </nav>
+    <a class="nav-cta" href="download.html">下载客户端</a>
+  </div>
+</header>
+<main>
+  <section class="doc-hero grid-bg"><div class="wrap">
+    <div class="k">Tutorial</div>
+    <h1>模组 ZXMM 安装教程</h1>
+    <p>把模组装进 MC 服务端，和 ZXMS 对上，让登录校验生效。</p>
+  </div></section>
+  <section class="doc-body"><div class="wrap doc-main">
+<blockquote>官网 &lt;http://zxm.zincms.top/&gt; · 帮助页 &lt;http://zxm.zincms.top/help.html&gt; · 交流群 QQ <code>1129776132</code></blockquote>
+
+<h2>七、模组 ZXMM：让 ZXMS 管得到 MC 服务端</h2>
+<p>ZXMM 是跑在 Minecraft 服务端里的 NeoForge 模组，只做两件事：把「玩家进服」推给 ZXMS；执行 ZXMS 下发的踢人指令。登录数组、持久登录表、绑定关系、封禁、版本校验全部在 ZXMS 判断 —— 模组里没有这些逻辑，所以它装错、装重、连不上 ZXMS 时，表现都是「校验没生效」，而不是「模组自己放行」。</p>
+
+<h3>7.1 前置条件</h3>
+<table><thead><tr><th>项</th><th>要求</th></tr></thead><tbody>
+<tr><td>Minecraft</td><td class="mono">1.21.1</td></tr>
+<tr><td>NeoForge</td><td class="mono">21.1.x</td></tr>
+<tr><td>Java</td><td class="mono">21</td></tr>
+<tr><td>装在哪</td><td>只装 <b>MC 服务端</b>，客户端不用装也不需要（模组元数据里两个依赖都标了 <span class="mono">side = "SERVER"</span>）</td></tr>
+<tr><td>和谁配合</td><td>ZXMS 子服务端（<a href="zxms.html">部署教程</a>）；没有 ZXMS 就没有可校验的对象</td></tr>
+</tbody></table>
+<p>模组元数据里写死的是 <span class="mono">neoforge [21.1.0,)</span> 与 <span class="mono">minecraft [1.21.1,1.22)</span>：NeoForge 21.1.x 的任意小版本都行，MC 不是 1.21.1 就加载不起来。</p>
+
+<h3>7.2 安装</h3>
+<ul>
+<li>先<b>关掉 MC 服务端</b>；</li>
+<li>把 <code>ZXMM-b0.3.2a.jar</code> 放进<b>服务端根目录</b>的 <code>mods\</code> 里（<span class="mono">mods</span> 里只能有一份 ZXMM 的 jar，旧的先删掉）；</li>
+<li>开服，控制台里看到这一行就装上了：</li>
+</ul>
+<pre><code>[ZXMM] 已加载 b0.3.2a，专用通道 127.0.0.1:21200，校验开，令牌未启用</code></pre>
+<p>第一次启动会顺手生成 <code>config/zxmm.properties</code>（带注释的默认配置）。日志里这一行的「校验开/关」来自 <span class="mono">check.enabled</span>，「令牌未启用/已启用」来自 <span class="mono">api.token</span>，先核对这两个再往下做。</p>
+<blockquote>⚠️ 不要装到客户端：客户端装了不起作用，也拿不到任何好处。要拦玩家进服，得装在<b>玩家实际连的那台 MC 服务端</b>上。</blockquote>
+
+<h3>7.3 配置 config/zxmm.properties</h3>
+<p>文件位置是 MC 服务端根目录下的 <span class="mono">config/zxmm.properties</span>，一共四个键：</p>
+<table><thead><tr><th>键</th><th>默认</th><th>说明</th></tr></thead><tbody>
+<tr><td class="mono">api.host</td><td class="mono">127.0.0.1</td><td>ZXMS 连进来的地址。<b>默认只听本机</b>；改成 <span class="mono">0.0.0.0</span> 等于把「踢人」接口开到公网</td></tr>
+<tr><td class="mono">api.port</td><td class="mono">21200</td><td>专用通道端口，要和 ZXMS 的 <span class="mono">zxmmapi</span> 对齐；填 1-65535 之外的值会退回 21200</td></tr>
+<tr><td class="mono">api.token</td><td>空</td><td>和 ZXMS 的 <span class="mono">zxmmtoken</span> 一致才校验；<b>两边都空 = 不校验</b>（只适合纯本机部署）</td></tr>
+<tr><td class="mono">check.enabled</td><td class="mono">true</td><td>总开关。<span class="mono">false</span> = 完全不校验（调试用）：不上报进服、也不踢人</td></tr>
+</tbody></table>
+<blockquote>改完<b>重启 MC 服务端</b>才生效 —— 这四个键只在启动时读一次。</blockquote>
+<p>旧版本的五个键 <span class="mono">zxms.host</span> / <span class="mono">zxms.port</span> / <span class="mono">check.remember</span> / <span class="mono">check.failopen</span> / <span class="mono">check.grace</span> 已经不用了：启动时读到就删掉，并把文件重写成带注释的新格式。你填过的有效值会保留，但旧键别再往回加，加了也不认。</p>
+
+<h3>7.4 和 ZXMS 对接（最容易配错的一步）</h3>
+<p>两边各有一半配置，<b>必须对上</b>。推荐顺序：</p>
+<ol>
+<li>先开 <b>MC 服务端</b>（带 ZXMM），日志里确认专用通道已在 <span class="mono">127.0.0.1:21200</span> 监听；</li>
+<li>再开 <b>ZXMS</b>，它的 <code>config.ini</code> 里有这两项；</li>
+<li>到 ZXMS 控制台敲 <code>zxmm status</code>，回 <span class="mono">[ZXMM] 专用通道:已连接</span> 就通了；</li>
+<li>随便一个玩家进服，两台机器的日志里应各出现一行进服上报。</li>
+</ol>
+<table><thead><tr><th>模组 config/zxmm.properties</th><th>ZXMS config.ini</th><th>要求</th></tr></thead><tbody>
+<tr><td class="mono">api.port = 21200</td><td class="mono">zxmmapi = 127.0.0.1:21200</td><td>地址和端口都写在 <span class="mono">zxmmapi</span> 里，格式 <span class="mono">地址:端口</span>（IPv6 写成 <span class="mono">[::1]:21200</span>）；ZXMS 不写这项时会自动补 <span class="mono">127.0.0.1:21200</span></td></tr>
+<tr><td class="mono">api.token = 你的令牌</td><td class="mono">zxmmtoken = 你的令牌</td><td>两边一样才校验。ZXMS 不写这项时按空处理</td></tr>
+<tr><td class="mono">api.host = 127.0.0.1</td><td>—</td><td>ZXMS 和 MC 服务端<b>在同一台机器</b>上时用这个；分两台机器才需要改（并配令牌 + 防火墙只放行 ZXMS 的 IP）</td></tr>
+</tbody></table>
+<p>令牌这一项的不对称是常见坑，说清楚：</p>
+<ul>
+<li><b>模组填了、ZXMS 空着</b> → 一直连不上。ZXMS 只有在自己 <span class="mono">zxmmtoken</span> 非空时才发 <span class="mono">hello|令牌</span>，模组在等这一步，5 秒等不到就断开，日志是<span class="mono">连接 … 5 秒内没上报令牌，已断开</span>，然后 ZXMS 再连、再断。</li>
+<li><b>ZXMS 填了、模组空着</b> → 能连上，但等于没校验（模组只在自身 <span class="mono">api.token</span> 非空时才验 hello）。</li>
+<li>要校验就<b>两边填一样</b>；不校验就<b>两边都空</b>。只填一边的结果不是「半开」，而是上面两种之一。</li>
+</ul>
+<p>ZXMS 启动时会把它对这项的判断打出来，按这两行核对：</p>
+<pre><code>[ZXMM] 专用通道地址:127.0.0.1:21200
+[ZXMM] 令牌校验:开(config 里 zxmmtoken 非空)</code></pre>
+
+<h3>7.5 更新</h3>
+<ul>
+<li>停服 → 删掉 <code>mods\</code> 里的旧 <code>ZXMM-*.jar</code> → 放进新的 <code>ZXMM-b0.3.2a.jar</code> → 开服；</li>
+<li><code>config/zxmm.properties</code> 不用动：模组读现有值，只清旧键；</li>
+<li>升级后先看一眼日志首行的版本号，确认加载的是新 jar（两份 jar 并存会只认其中一份，别猜）。</li>
+</ul>
+
+<h3>7.6 排错</h3>
+<p>模组侧的日志在 MC 服务端的 <span class="mono">logs/latest.log</span> 里，关键词都以 <span class="mono">[ZXMM]</span> 开头：</p>
+<table><thead><tr><th>现象</th><th>日志</th><th>怎么办</th></tr></thead><tbody>
+<tr><td>完全没生效，日志里连 <span class="mono">[ZXMM]</span> 都没有</td><td>—</td><td>jar 没进服务端 <span class="mono">mods\</span>，或 MC/NeoForge/Java 版本不对（1.21.1 / 21.1.x / Java 21）</td></tr>
+<tr><td>端口起不来</td><td class="mono">[ZXMM] 专用通道监听 127.0.0.1:21200 失败(…)，3 秒后重试</td><td>端口被占：<span class="mono">netstat -ano | findstr 21200</span> 查占用；它每 3 秒自己重试一次</td></tr>
+<tr><td>ZXMS 一直连不上</td><td>模组侧没有 <span class="mono">ZXMS 已连上专用通道</span>；ZXMS 侧 <span class="mono">zxmm status</span> 回「未连接,自动重连中」或「已放弃自动重连」</td><td>先看 ZXMS 的 <span class="mono">zxmmapi</span> 地址/端口对不对，再看 <span class="mono">api.host</span> 是不是留在了 127.0.0.1（分两台机器时必须改）；放弃重连后用 <span class="mono">zxmm connect</span> 手动触发</td></tr>
+<tr><td>握手/令牌不对</td><td class="mono">[ZXMM] 拒绝未通过令牌校验的连接: …</td><td>两边令牌不一致；按 7.4 的规则对齐</td></tr>
+<tr><td>有人连上但不自报身份</td><td class="mono">[ZXMM] 连接 … 5 秒内没上报令牌，已断开</td><td>多数是 ZXMS 侧 <span class="mono">zxmmtoken</span> 空着而模组填了；也可能是扫描器误连</td></tr>
+<tr><td>玩家进了服但没被校验</td><td class="mono">[ZXMM] 与 ZXMS 断链,本次进服未验证就放行: 玩家名</td><td>通道断了 —— 断链时模组是<b>放行</b>的（它没有判断权）；先把 21200 链路修好，再看 <span class="mono">check.enabled</span> 是不是被关成 false 了</td></tr>
+<tr><td>该踢没踢</td><td><span class="mono">[ZXMM] 在连接阶段拒绝 玩家：理由</span> / <span class="mono">[ZXMM] 按 ZXMS 指令踢出 玩家：理由</span> / <span class="mono">[ZXMM] 服务器主线程忙，踢人没执行</span></td><td>前两条是正常踢出（带理由）；第三条是主线程卡住，稍后重试；玩家刚进服时模组会先等 40 tick 再踢</td></tr>
+</tbody></table>
+<p>ZXMS 侧对应看 <code>logs\</code> 里的这几行：<span class="mono">[ZXMM] 专用通道地址:…</span>、<span class="mono">[ZXMM] 令牌校验:开/关</span>，以及每条 <span class="mono">[ZXMM]</span> 开头的踢人结果。踢人失败在 ZXMS 侧会明确回 <span class="mono">err</span>，不会装成成功。</p>
+<p class="tips" style="border-left:3px solid var(--green);padding-left:14px">安全红线：<span class="mono">api.host</span> 就留在 <span class="mono">127.0.0.1</span>。跨机部署必须配令牌，并用防火墙只放行 ZXMS 那台机器的 IP —— 这个接口能踢人、能全服广播，开到公网上等于后门。</p>
+
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:36px;padding-top:22px;border-top:1px solid var(--line)">
+        <a class="btn" href="download.html">下载模组</a>
+        <a class="btn" href="zxms.html">子服务端教程</a>
+        <a class="btn" href="help.html">文档中心</a>
+      </div>
+    </div></section>
+</main>
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot-grid">
+      <div>
+        <a class="brand" href="index.html" style="margin-bottom:14px">
+          <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 9" width="104" height="26" role="img"><svg x="0" y="0" width="36" height="7" viewBox="0.756 0.541 36.472 7.899" preserveAspectRatio="none"><path d="M10.788,0.7l-9.788,0v0.6h8.134l-8.378,7h10.992l6.2,-6.864l6.983,7.004l6.079,-6.981l5.762,6.736l0.456,-0.39l-6.214,-7.264l-6.113,7.019l-6.975,-6.996l-6.445,7.136h-9.072z" fill="currentColor"/></svg><svg x="10" y="0" width="8" height="7" viewBox="0.803 0.773 8.402 7.445" preserveAspectRatio="none"><path d="M4.045,4.058l-3.242,-2.833l0.395,-0.452l3.242,2.833zM8.794,8.218c-0.782,-0.736 -1.934,-1.769 -3.456,-3.101l0.395,-0.452c1.528,1.336 2.685,2.375 3.472,3.116z" fill="currentColor" opacity="0.62"/></svg></svg></span>
+        </a>
+        <p style="color:var(--fg-dim);font-size:13.5px;max-width:34ch">面向 Minecraft 服主与社区管理员的一体化管理面板。</p>
+      </div>
+      <div>
+        <h5>产品</h5>
+        <a href="#arch">架构</a>
+        <a href="#features">功能</a>
+        <a href="download.html">下载</a>
+        <a href="changelog.html">更新日志</a>
+      </div>
+      <div>
+        <h5>文档</h5>
+        <a href="help.html">文档与帮助</a>
+        <a href="zxms.html">子服务端教程</a>
+        <a href="zxmm.html">模组教程</a>
+      </div>
+      <div>
+        <h5>其他</h5>
+        <a href="https://github.com/weiqi114514/ZincXManager" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/weiqi114514/ZincXManager/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="deploy.html">部署</a>
+      </div>
+    </div>
+    <div class="foot-bot">
+      <span>© 2026 ZincXManager · 锌X管理面板</span>
+      <span>交流群 (QQ) 1129776132</span>
+    </div>
+  </div>
+</footer>
+</body></html>
