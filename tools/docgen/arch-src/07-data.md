@@ -177,7 +177,7 @@ oshash=ed95884161a53c276e7a8c75fee5a97689db1cc8ca3816fde1ed580db54cf019 &官方�
 
 这是设计如此：官方端没有模块开关，组不会因为开关而消失。
 
-实测那次的五项全在 `[zxmos]` 一组里。
+实测那次的两组：`[zxmos]` 三键、`[msg]` 两键。
 
 ### 7.3.4 全局与插件配置的差别 {#s-7-3-4}
 
@@ -211,7 +211,7 @@ oshash=ed95884161a53c276e7a8c75fee5a97689db1cc8ca3816fde1ed580db54cf019 &官方�
 
 ### 7.3.5 配置键全表 {#s-7-3-5}
 
-`config.ini` 的键由代码里的配置表定，共 32 个、分 9 组。
+`config.ini` 的键由代码里的配置表定，共 34 个、分 9 组。
 
 代码里没有的键不进配置表，写了也不会被认。
 
@@ -242,6 +242,7 @@ oshash=ed95884161a53c276e7a8c75fee5a97689db1cc8ca3816fde1ed580db54cf019 &官方�
 | `guard` | `minversion` | 最低版本 | 留空 = 跟本端一致 |
 | `machine` | `machine.require` | 机器码必填 | 1 = 取不到就拒绝 |
 | `bind` | `bindmax` | 绑定上限 | 0 = 不限 |
+| `account` | `account.maxper` | 每机账号上限 | 0 = 不限；改完重启 |
 | `bind` | `persistdays` | 免确认天数 | 0 = 不限期 |
 | `bind` | `confirmalways` | 每次都要确认 | 1 = 不看持久登录表 |
 | `data` | `data-separation` | 多服数据分离 | 1 = 按 MC 服分目录 |
@@ -250,6 +251,7 @@ oshash=ed95884161a53c276e7a8c75fee5a97689db1cc8ca3816fde1ed580db54cf019 &官方�
 | `account` | `chatsecret` | 聊天密钥 | 自动生成，不要乱改 |
 | `zxmm` | `zxmmapi` | ZXMM 接口地址 | 模组通道地址 |
 | `zxmm` | `zxmmtoken` | ZXMM 令牌 | 留空 = 不校验 |
+| `zxmm` | `zxmm.reconnect` | 重连间隔（分钟） | 0 = 不自动重连 |
 | `fn.plugin` | `plugin.deadloop` | 死循环检测范围 | `whole` = 全文扫；`enter` = 只扫 `Enter` 方法体 |
 
 官方端的 `config.ini` 是另一张表，只有 5 个键，见第 7.6 节。
