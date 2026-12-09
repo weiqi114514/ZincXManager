@@ -259,13 +259,13 @@ nonce 里带一个递增计数器。同一个密钥下计数器不重复，所�
 
 长连接断了就按固定间隔重连，不做退避，也没有「越失败越久」的拉长。
 
-间隔与次数各端不同，但都是写死的固定值。
+间隔与次数各端不同。模组通道那行的间隔可改，其余都是写死的固定值。
 
 | 连接 | 间隔 | 次数 | 用尽之后 |
 | --- | --- | --- | --- |
 | 客户端到子服端 | 5 秒 | 5 次 | 切回连接页，弹窗说明失败原因 |
 | 子服端到官方端 | 5 秒 | 不限 | 一直重试，恢复后补广播一次本服在线 |
-| 子服端到模组通道 | 5 秒 | 5 次 | 停手，等控制台 `zxmm connect` |
+| 子服端到模组通道 | 1 分钟 | 不限 | 读 `zxmm.reconnect`；写 0 才停手，等控制台 `zxmm connect` |
 | 模组侧监听 | 3 秒 | 不限 | `bind` 或 `accept` 失败就歇 3 秒再试 |
 
 请求都带超时。超时后按失败返回，不无限等。
@@ -331,14 +331,14 @@ nonce 里带一个递增计数器。同一个密钥下计数器不重复，所�
 | ZXMS 子服务端 | module off | ZincXManagerServer/Command/ZxmsCommands.cs:313 |
 | ZXMS 子服务端 | plugins | ZincXManagerServer/Plugins/PluginRegistry.cs:423 |
 | ZXMS 子服务端 | reload | ZincXManagerServer/Plugins/PluginRegistry.cs:425 |
-| ZXMS 子服务端 | exit | ZincXManagerServer/Program.cs:2412 |
+| ZXMS 子服务端 | exit | ZincXManagerServer/Program.cs:2480 |
 | ZXMS 子服务端 | ban add | ZincXManagerServer/Command/ZxmsCommands.cs:1031 |
 | ZXMS 子服务端 | ban user | ZincXManagerServer/Command/ZxmsCommands.cs:1035 |
 | ZXMS 子服务端 | ban del | ZincXManagerServer/Command/ZxmsCommands.cs:1039 |
 | ZXMS 子服务端 | ban purge | ZincXManagerServer/Command/ZxmsCommands.cs:1043 |
 | ZXMS 子服务端 | ban list | ZincXManagerServer/Command/ZxmsCommands.cs:1047 |
 | ZXMOS 官方服务端 | #list | ZincXManagerOServer/Command/ZxmosCommands.cs:80 |
-| ZXMOS 官方服务端 | config | ZincXManagerOServer/Program.cs:1321 |
+| ZXMOS 官方服务端 | config | ZincXManagerOServer/Program.cs:1376 |
 | ZXMOS 官方服务端 | ban add | ZincXManagerOServer/Command/ZxmosCommands.cs:100 |
 | ZXMOS 官方服务端 | ban user | ZincXManagerOServer/Command/ZxmosCommands.cs:120 |
 | ZXMOS 官方服务端 | ban del | ZincXManagerOServer/Command/ZxmosCommands.cs:124 |
@@ -442,8 +442,9 @@ nonce 里带一个递增计数器。同一个密钥下计数器不重复，所�
 | --- | --- | --- |
 | 单次调用超时 | 10 秒 | 到点当失败，调用方拿错误 |
 | 探活间隔 | 30 秒 | 发一次 `ping`，没回 `pong` 就把连接扔掉重连 |
-| 重连间隔 | 5 秒 | 最多重连 5 次 |
-| 重连用尽 | — | 停手，等 `zxmm connect` 再连 |
+| 重连间隔 | 1 分钟 | 读 `config.ini` 的 `zxmm.reconnect`，单位是分钟；改了下一次断开就按新值 |
+| 重连次数 | 不限 | 一轮只连一次，失败就等够间隔再进下一轮，一直循环 |
+| 停止重连 | `zxmm.reconnect=0` | 断开就停手，要连得执行控制台 `zxmm connect` |
 | 进服事件去重 | 有窗口 | 同一玩家短时间重复上报只算一次 |
 
 参数里的竖线发送前换成 `/`，回车和换行换成空格。

@@ -210,7 +210,7 @@ if (secret.Length < 16) return ExitBadArgs;   // 缺密钥直接退出，不降�
 
 表里取仓库值，不取磁盘值：未提交改动也会让磁盘字节变。
 
-`ZxmosCommands.cs` 自己登记 25 条，`config` 那条登记在 `Program.cs:1321`，两处合计 26 条。
+`ZxmosCommands.cs` 自己登记 25 条，`config` 那条登记在 `ZincXManagerOServer\Program.cs:1376`，两处合计 26 条。
 
 连接登记表 API 是 `Registry.Find`、`SetRole`、`SetAccount`、`All`。
 

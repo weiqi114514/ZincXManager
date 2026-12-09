@@ -184,8 +184,10 @@ modules=wd.bind:half,as.whitelist:half,msg
 两张表写在 `ZincXManagerShared\Modules\ModuleRules.cs`。
 
 1. `_commandOwner`：命令名 → 模块编号，31 条。
-2. `_packetOwner`：协议号 → 模块编号，63 条，覆盖好友、登录确认、消息、聊天、强制更新、服务器列表、控制台几组。
+2. `_packetOwner`：协议号 → 模块编号，63 条。
 3. `_replyOf`：请求包 → 结果包，22 条，用来在模块关掉时回错。
+
+包归属覆盖好友、登录确认、消息、聊天、强制更新、服务器列表、控制台几组。
 
 新加命令或新加包，必须在同一张表里补一行。
 
