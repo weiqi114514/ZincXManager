@@ -148,6 +148,15 @@ internal static partial class Program
     /// <summary>ZXMM 共享令牌的值,启动时从 config 读。</summary>
     private static string _zxmmToken = "";
 
+    /// <summary>ZXMM 断开后等几分钟再重连(zxmm.reconnect):0 = 不自动重连,1~25565 = 间隔分钟数。</summary>
+    private const string KeyZxmmReconnect = "zxmm.reconnect";
+
+    /// <summary>重连间隔的默认值:1 分钟 —— 比原来写死的 5 秒松,又不至于断线后长时间没人接。</summary>
+    private const int DefaultZxmmReconnect = 1;
+
+    /// <summary>重连间隔的当前值,启动时从 config 读,配置模式里改立刻推到已经在跑的通道。</summary>
+    private static int _zxmmReconnect = DefaultZxmmReconnect;
+
     /// <summary>ZXMM 执行接口(懒创建)。</summary>
     private static Zxmm.ZxmmApi? _zxmmApi;
 
@@ -292,6 +301,7 @@ internal static partial class Program
         new(KeyMinVersion, "guard", "最低版本", "%string", "留空 = 跟本端一致", ""),
         new(KeyMachineRequire, "machine", "机器码必填", "%0~1", "1 = 取不到就拒绝", DefaultMachineRequire ? "1" : "0"),
         new(KeyBindMax, "bind", "绑定上限", "%0~1000", "0 = 不限", DefaultBindMax.ToString()),
+        new(KeyAccountMaxPer, "account", "每机账号上限", "%0~65535", "0 = 不限；改完重启", DefaultAccountMaxPer.ToString()),
         new(KeyPersistDays, "bind", "免确认天数", "%0~3650", "0 = 不限期", DefaultPersistDays.ToString()),
         new(KeyConfirmAlways, "bind", "每次都要确认", "%0~1", "1 = 不看持久登录表", "0"),
         new(KeyDataSeparation, "data", "多服数据分离", "%0~1", "1 = 按 MC 服分目录", "0"),
@@ -300,6 +310,7 @@ internal static partial class Program
         new(KeyChatSecret, "account", "聊天密钥", "%string", "自动生成，不要乱改", ""),
         new(KeyZxmmApi, "zxmm", "ZXMM 接口地址", "%string", "", ""),
         new(KeyZxmmToken, "zxmm", "ZXMM 令牌", "%string", "", ""),
+        new(KeyZxmmReconnect, "zxmm", "重连间隔（分钟）", "%0~25565", "0 = 不自动重连", DefaultZxmmReconnect.ToString()),
         new(KeyPluginDeadloop, "fn.plugin", "死循环检测范围", "%string/16c", "whole = 全文扫；enter = 只扫 Enter 方法体", PluginDeadloopWhole),
     };
 
@@ -322,6 +333,15 @@ internal static partial class Program
 
     /// <summary>机器码必填当前值(启动时读配置,配置模式里改立刻生效)。</summary>
     private static bool _machineRequire = DefaultMachineRequire;
+
+    /// <summary>每台机器最多几个账号(config 的 account.maxper):0 = 不限。</summary>
+    private const string KeyAccountMaxPer = "account.maxper";
+
+    /// <summary>每机账号上限的默认值:2 个(一台机器通常就是玩家号 + 管理员号)。</summary>
+    private const int DefaultAccountMaxPer = 2;
+
+    /// <summary>每机账号上限的当前值,启动时从 config 读;改完重启生效。</summary>
+    private static int _accountMaxPer = DefaultAccountMaxPer;
 
     /// <summary>免确认保持天数当前值(0 = 不限期)。</summary>
     private static int _persistDays = DefaultPersistDays;
@@ -868,7 +888,7 @@ internal static partial class Program
     private static Zxmm.ZxmmApi CreateZxmmApi()
     {
         var (host, port) = SplitZxmmApiAddress(_zxmmApiAddress);
-        var api = new Zxmm.ZxmmApi(host, port, _zxmmToken);   //ZXMM 长连接(连不连由调用方 Start)
+        var api = new Zxmm.ZxmmApi(host, port, _zxmmToken, _zxmmReconnect);   //ZXMM 长连接(连不连由调用方 Start)
         // 持续输出按登记表编号路由:客户端订阅的是登记表那台,模组自报的是 MC 服自己的 id,两者对不上
         api.ConsoleOutput += line =>
         {
@@ -966,7 +986,7 @@ internal static partial class Program
             try
             {
                 // 登记项自己带令牌就用它的,没填则跟全局 zxmmtoken
-                var api = new Zxmm.ZxmmApi(entryHost, entry.Port, entry.Token.Length > 0 ? entry.Token : _zxmmToken);
+                var api = new Zxmm.ZxmmApi(entryHost, entry.Port, entry.Token.Length > 0 ? entry.Token : _zxmmToken, _zxmmReconnect);
                 api.ServerIdentified += (id, name) =>
                     Logger.Log(LogLevel.Info, $"[ZXMM] 服务器 {entry.Id}({entry.Name}) 报上身份 {id}({name})");
                 // 这台服的持续输出推给按编号订阅的客户端(foreach 变量每轮新建,捕获安全)
@@ -1421,9 +1441,18 @@ internal static partial class Program
                         }
                     }
 
+                    // 空机器码的账号登进来就补成这台机器的码:补之前先判满。
+                    // 判满与写入在同一把锁里,两条连接同时登录不会一起挤进来。
+                    if (!Accounts.TryTouchLogin(account!.Name, fromIp, machine, _accountMaxPer))
+                    {
+                        Logger.Log(LogLevel.Warning,
+                            $"[机器码] 拒绝登录 {account.Name}:这台机器已有 {Accounts.CountByMachine(machine)} 个账号(上限 {_accountMaxPer}) ← {Where(packet.Connection)}");
+                        await packet.SendAsync(Protocol.AccountLoginAck, "err|" + MachineQuota.LoginDenied, packet.Id);
+                        break;
+                    }
+
                     _loginLimiter.RecordSuccess(fromIp);
                     server.Registry.SetAccount(packet.Connection.Id, account!.Name, account.Level, account.Id);
-                    Accounts.Touch(account.Name, fromIp, machine);
                     Logger.Log(LogLevel.Info, $"[账号] 登录成功:{account.Name}({account.Level}) ← {Where(packet.Connection)}");
                     ClientLog.Write(account.Level, $"登录 账号={account.Name} 地址={packet.Connection.RemoteEndPoint}");
 
@@ -1916,6 +1945,23 @@ internal static partial class Program
         _zxmmApiAddress = zxmmApi;
         Logger.Log(LogLevel.Info, $"[ZXMM] 专用通道地址:{_zxmmApiAddress}");
 
+        // 重连间隔:0 = 断开就不再自连(要连得 zxmm connect),1~25565 = 等几分钟再试一次
+        var reconnectText = config.MapGet(KeyZxmmReconnect).Trim();   //配置值
+        if (reconnectText.Length == 0)
+        {
+            reconnectText = DefaultZxmmReconnect.ToString();
+            WriteConfigEntry(config, KeyZxmmReconnect, reconnectText);
+            Logger.Log(LogLevel.Info,
+                $"[CONFIG]{KeyZxmmReconnect} 未配置,已写入默认值 {reconnectText}(断开后等几分钟重连,0 = 不自动重连)");
+        }
+
+        _zxmmReconnect = int.TryParse(reconnectText, out var parsedReconnect) && parsedReconnect is >= 0 and <= 25565
+            ? parsedReconnect
+            : DefaultZxmmReconnect;
+        Logger.Log(LogLevel.Info, _zxmmReconnect > 0
+            ? $"[ZXMM] 断开后等 {_zxmmReconnect} 分钟重连一次(config 里 {KeyZxmmReconnect} 可改)"
+            : $"[ZXMM] 不自动重连(config 里 {KeyZxmmReconnect}=0;断了执行控制台命令:zxmm connect)");
+
         // 限速:缺配置就写默认值,让服主知道有这两个开关
         var packetRate = int.TryParse(config.MapGet(KeyPacketRate).Trim(), out var pr) && pr is >= 0 and <= 10000
             ? pr
@@ -2022,6 +2068,28 @@ internal static partial class Program
         Logger.Log(LogLevel.Info, _machineRequire
             ? $"[机器码] 必填:开(客户端取不到主板序列号就拒绝登录/注册;config 里 {KeyMachineRequire}=0 可关)"
             : $"[机器码] 必填:关(取不到主板序列号也能登录,但不记录机器码,机器码封禁对这类账号无效)");
+
+        // 每机账号上限:缺配置就写默认值,让服主知道有这个开关
+        var maxPerText = config.MapGet(KeyAccountMaxPer).Trim();
+        if (maxPerText.Length == 0)
+        {
+            maxPerText = DefaultAccountMaxPer.ToString();
+            WriteConfigEntry(config, KeyAccountMaxPer, maxPerText);
+            Logger.Log(LogLevel.Info,
+                $"[CONFIG]{KeyAccountMaxPer} 未配置,已写入默认值 {maxPerText}(同一台机器最多几个账号,0 = 不限)");
+        }
+
+        var maxPerValid = int.TryParse(maxPerText, out var parsedMaxPer) && parsedMaxPer is >= 0 and <= 65535;
+        _accountMaxPer = maxPerValid ? parsedMaxPer : DefaultAccountMaxPer;
+        if (!maxPerValid)
+        {
+            Logger.Log(LogLevel.Warning,
+                $"[CONFIG]{KeyAccountMaxPer}={maxPerText} 超出 0~65535,按默认值 {DefaultAccountMaxPer} 处理");
+        }
+
+        Logger.Log(LogLevel.Info, _accountMaxPer > 0
+            ? $"[账号] 每机账号上限:{_accountMaxPer} 个(config 里 {KeyAccountMaxPer} 可改,0 = 不限)"
+            : $"[账号] 每机账号上限:不限(config 里 {KeyAccountMaxPer}=0)");
 
         // 令牌:和模组 config 里的 api.token 一致才校验。两边都空 = 不校验(默认)
         _zxmmToken = config.MapGet(KeyZxmmToken).Trim();
@@ -3233,6 +3301,9 @@ internal static partial class Program
             KeyPersistDays => _persistDays.ToString(),
             KeyConfirmAlways => _confirmAlways ? "1" : "0",
             KeyMachineRequire => _machineRequire ? "1" : "0",
+            //这个键改完重启才生效,内存里还是旧值;回显要读文件里的值,否则控制台会打印旧数
+            KeyAccountMaxPer => config.MapGet(KeyAccountMaxPer).Trim() is { Length: > 0 } maxPerText ? maxPerText : _accountMaxPer.ToString(),
+            KeyZxmmReconnect => _zxmmReconnect.ToString(),
             //数据分离模块没装配时,DataSeparation.Load 没跑,运行期状态是空的;这时按 config.ini 里的原值显示
             KeyDataSeparation => ModuleRegistry.IsOn(ModuleIds.DataSeparation)
                 ? (DataSeparation.Enabled ? "1" : "0")
@@ -3509,6 +3580,25 @@ internal static partial class Program
                     : "[机器码] 已关闭必填:取不到主板序列号也能登录,但不记录机器码,机器码封禁对这类账号无效(立刻生效)");
                 return "";
 
+            case KeyZxmmReconnect:
+                if (!int.TryParse(value, out var reconnectMinutes) || reconnectMinutes is < 0 or > 25565)
+                {
+                    return "范围 0~25565(断开后等几分钟重连,0 = 不自动重连)";
+                }
+
+                _zxmmReconnect = reconnectMinutes;
+                config.ZXMWriteFileMap(KeyZxmmReconnect, value);
+                _zxmmApi?.SetReconnectMinutes(reconnectMinutes);
+                foreach (var api in _zxmmApis.Values)
+                {
+                    api.SetReconnectMinutes(reconnectMinutes);   //已经在跑的通道当场换间隔
+                }
+
+                Logger.Log(LogLevel.Info, reconnectMinutes > 0
+                    ? $"[ZXMM] 重连间隔已改成 {reconnectMinutes} 分钟(已经在等的那一轮不受影响,下一轮起生效)"
+                    : "[ZXMM] 已关闭自动重连:断开之后不再自己连,要连接执行 zxmm connect");
+                return "";
+
             case "minversion":
                 // 留空 = 跟本端版本一致;填了必须是能认出类型的版本号,否则比较永远判旧、谁都进不来
                 if (value.Length > 0 && !LooksLikeVersion(value))
@@ -3527,6 +3617,16 @@ internal static partial class Program
                         : "[强制更新] 在线客户端版本都够,没人被踢");
                 }
 
+                return "";
+
+            case KeyAccountMaxPer:
+                if (!int.TryParse(value, out var maxPer) || maxPer is < 0 or > 65535)
+                {
+                    return "范围 0-65535(同一台机器最多几个账号,0 = 不限)";
+                }
+
+                config.WriteFileMap(KeyAccountMaxPer, value);
+                Logger.Log(LogLevel.Warning, $"[账号] 每机账号上限已写进 config = {maxPer},重启 ZXMS 后生效");
                 return "";
 
             case KeyDataSeparation:

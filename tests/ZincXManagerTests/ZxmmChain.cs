@@ -184,6 +184,7 @@ public static class ZxmmChain
             r.Add("ZXMS 监听 " + czport, ms.WaitPort(czport));
             r.Add("ZXMS 连上假 ZXMM(21200)", await fake.WaitConnectedAsync());
             r.Add("重连策略:日志里没有「停止自动重连」", !Svc.LastLines(ms, 40).Contains("停止自动重连"), Svc.LastLines(ms, 2));
+            r.Add("重连间隔按配置走:日志打出「断开后等 1 分钟重连一次」", await WaitOutAsync(ms, "断开后等 1 分钟重连一次", 8000), Svc.LastLines(ms, 3));
             r.Add("日志打出专用通道已连上", await WaitOutAsync(ms, "专用通道已连上", 8000), Svc.LastLines(ms, 3));
 
             using var probe = await Probe.ConnectAsync("127.0.0.1", czport, "OS");
@@ -379,7 +380,7 @@ public static class ZxmmChain
             r.Add("令牌链路没跑起来", false, ex.Message);
         }
 
-        // ⑧ 重试策略:ZXMS 先起、假 ZXMM 晚 8 秒起 → 自动重试(5 秒一轮)应该连上,不能误判成 5 次失败
+        // ⑧ 重连间隔 = 0:断开后不自动重连,要 zxmm connect 手动拉起来
         try
         {
             const int czport3 = 21416;
@@ -394,25 +395,63 @@ public static class ZxmmChain
                 ["name"] = "CSharp-重试服",
                 ["czport"] = czport3.ToString(),
                 ["zxmmapi"] = "127.0.0.1:" + zxmmPort3,
+                ["zxmm.reconnect"] = "0",
             });
 
             r.Add("重试服监听 " + czport3, ms3.WaitPort(czport3));
+            r.Add("重连间隔 0:启动日志说明不自动重连", await WaitOutAsync(ms3, "[ZXMM] 不自动重连", 10000), Svc.LastLines(ms3, 3));
 
-            // 先让它至少失败一两轮(连接被拒)
-            await Task.Delay(8000);
-            var failedOnce = Svc.LastLines(ms3, 60).Contains("专用通道断开(1/5)") || Svc.LastLines(ms3, 60).Contains("专用通道断开(2/5)");
-            r.Add("ZXMS 先行时确实在重试", failedOnce, Svc.LastLines(ms3, 2));
+            // 首次连不上(端口没人听),应当立刻停手而不是继续重试
+            r.Add("重连间隔 0:断开后打出「不自动重连」",
+                await WaitOutAsync(ms3, "重连间隔为 0,不自动重连", 15000), Svc.LastLines(ms3, 3));
 
-            // 再把 ZXMM 放起来
             using var fake3 = new FakeZxmm(zxmmPort3);
             fake3.Start();
-            var connected = await fake3.WaitConnectedAsync(20000);
-            r.Add("假 ZXMM 后起 → 5 次重试内连上", connected, Svc.LastLines(ms3, 3));
-            r.Add("没有误判成已放弃", !Svc.LastLines(ms3, 60).Contains("停止自动重连"), Svc.LastLines(ms3, 2));
+            r.Add("重连间隔 0:ZXMM 后起也不会自己连过来", !await fake3.WaitConnectedAsync(12000), Svc.LastLines(ms3, 3));
+
+            // 手动重连能把已经退出的循环重新拉起来
+            ms3.SendCmd("zxmm connect");
+            r.Add("重连间隔 0:zxmm connect 后连上", await fake3.WaitConnectedAsync(12000), Svc.LastLines(ms3, 3));
         }
         catch (Exception ex)
         {
             r.Add("重试场景没跑起来", false, ex.Message);
+        }
+
+        // ⑨ 重连间隔 = 1 分钟:断开后要等满一轮才会再连,期间 zxmm connect 可以插队
+        try
+        {
+            const int czport4 = 21417;
+            const int zxmmPort4 = 21459;
+            var dir4 = Svc.PrepareBin(debugMs, Path.Combine(ws, "_zxt", "zxmm-interval"));
+
+            using var ms4 = Svc.Start(Path.Combine(dir4, "ZincXManagerServer.exe"), dir4, new Dictionary<string, string>
+            {
+                ["configver"] = "2",
+                ["connectOS"] = "0",
+                ["linkname"] = "0",
+                ["name"] = "CSharp-间隔服",
+                ["czport"] = czport4.ToString(),
+                ["zxmmapi"] = "127.0.0.1:" + zxmmPort4,
+                ["zxmm.reconnect"] = "1",
+            });
+
+            r.Add("间隔服监听 " + czport4, ms4.WaitPort(czport4));
+            r.Add("重连间隔 1 分钟:启动日志写进分钟数", await WaitOutAsync(ms4, "断开后等 1 分钟重连一次", 10000), Svc.LastLines(ms4, 3));
+            r.Add("重连间隔 1 分钟:断开后打出「等 1 分钟后重连」",
+                await WaitOutAsync(ms4, "等 1 分钟后重连", 15000), Svc.LastLines(ms4, 3));
+
+            // 端口这会儿才有人听:1 分钟没等满之前不该自己连上(证明不是 5 秒一轮)
+            using var fake4 = new FakeZxmm(zxmmPort4);
+            fake4.Start();
+            r.Add("重连间隔 1 分钟:没等满一个周期不会自己连上", !await fake4.WaitConnectedAsync(15000), fake4.Dump());
+
+            ms4.SendCmd("zxmm connect");
+            r.Add("重连间隔 1 分钟:zxmm connect 插队后立刻连上", await fake4.WaitConnectedAsync(15000), Svc.LastLines(ms4, 3));
+        }
+        catch (Exception ex)
+        {
+            r.Add("间隔场景没跑起来", false, ex.Message);
         }
 
         return r;

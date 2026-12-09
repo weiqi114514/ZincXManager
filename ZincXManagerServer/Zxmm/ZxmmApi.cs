@@ -32,16 +32,19 @@ public sealed class ZxmmApi : IAsyncDisposable
     private readonly ConcurrentDictionary<long, TaskCompletionSource<(bool Ok, string Result)>> _pending = new();
     private readonly SemaphoreSlim _writeLock = new(1, 1);
 
+    // 等下一轮重连时的唤醒信号:zxmm connect 插队用,不让人等满一个重连周期
+    private readonly SemaphoreSlim _wake = new(0, 1);
+
     private TcpClient? _client;
     private StreamWriter? _writer;
     private CancellationTokenSource? _cts;
     private long _seq;
 
-    // 重连策略:5 秒一次,最多 5 次;用完之后停手,等 zxmm connect 手动重连
-    private const int RetryIntervalMs = 5000;
-    private const int MaxRetries = 5;
-    private int _failures;
-    private volatile bool _gaveUp;
+    // 重连策略:断开后等 config 里 zxmm.reconnect 指定的分钟数再试一次,一直循环;
+    // 0 = 不自动重连(断开就停手,要连得执行 zxmm connect)。一次失败只发一次连接,不并发重试。
+    private const int MinReconnectMinutes = 0;
+    private const int MaxReconnectMinutes = 25565;
+    private volatile int _reconnectMs;   // 0 = 不自动重连;生产上都是整分钟,测试里给毫秒
     private volatile bool _looping;   // 连接循环还在不在跑
 
     // 重复进服事件的去重窗口(模组侧重连重叠时同一条事件可能来两次)
@@ -79,39 +82,81 @@ public sealed class ZxmmApi : IAsyncDisposable
     /// <param name="host">ZXMM 所在主机</param>
     /// <param name="port">ZXMM 的专用通道端口</param>
     /// <param name="token">共享令牌,空 = 不校验(模组那边也要留空)</param>
-    public ZxmmApi(string host = "127.0.0.1", int port = 21200, string token = "")
+    /// <param name="reconnectMinutes">断开后等几分钟再试一次;0 = 不自动重连</param>
+    public ZxmmApi(string host = "127.0.0.1", int port = 21200, string token = "", int reconnectMinutes = 1)
     {
         _host = string.IsNullOrWhiteSpace(host) ? "127.0.0.1" : host.Trim();
         _port = port <= 0 ? 21200 : port;
         _token = token?.Trim() ?? "";
+        _reconnectMs = Math.Clamp(reconnectMinutes, MinReconnectMinutes, MaxReconnectMinutes) * 60000;
     }
 
-    /// <summary>手动重连:清掉放弃状态,重新开始连(控制台 zxmm connect 用)</summary>
+    /// <summary>换重连间隔(配置模式里改 zxmm.reconnect 后推给已经在跑的通道)。</summary>
+    /// <param name="minutes">断开后等几分钟再试一次;0 = 不自动重连</param>
+    internal void SetReconnectMinutes(int minutes)
+        => _reconnectMs = Math.Clamp(minutes, MinReconnectMinutes, MaxReconnectMinutes) * 60000;
+
+    /// <summary>手动重连(控制台 zxmm connect):打断"等下一轮"的等待,立刻试一次。</summary>
     public void Reconnect()
     {
-        _failures = 0;
-        _gaveUp = false;
+        if (_looping)
+        {
+            if (Connected)
+            {
+                Log("[ZXMM] 已手动触发重连:当前已连着,不用重连");
+                return;   // 连着的时候不放信号,免得放过的那次让下一次断开少等一个周期
+            }
 
-        if (!_looping)
-        {
-            // 循环已经退出了,重新拉起来
-            _cts = new CancellationTokenSource();
-            _ = LoopAsync(_cts.Token);
-            _ = HeartbeatAsync(_cts.Token);
+            // 正在连或正在等下一轮:放一个信号把等待提前叫醒
+            try
+            {
+                _wake.Release();
+            }
+            catch (SemaphoreFullException)
+            {
+                // 已经放着一个信号了,等的那一轮照样会提前醒
+            }
+
+            Log("[ZXMM] 已手动触发重连:连接循环还在跑,已叫醒下一轮");
+            return;
         }
-        else
+
+        // 循环已经退出了(不自动重连,或者从未 Start 过):换一个取消令牌重新拉起来。
+        // 旧令牌必须取消,否则旧的探活循环还活着,会和新起的那条一起发 ping。
+        try { _cts?.Cancel(); } catch { /* 已经取消了 */ }
+
+        _cts = new CancellationTokenSource();
+        _ = LoopAsync(_cts.Token);
+        _ = HeartbeatAsync(_cts.Token);
+    }
+
+    /// <summary>断开后会不会自动重连(重连间隔为 0 时不会)。</summary>
+    public bool AutoReconnect => _reconnectMs > 0;
+
+    /// <summary>重连间隔的可读文本(0 = 空串)。生产上是整分钟,秒级只在测试里出现。</summary>
+    public string ReconnectText
+    {
+        get
         {
-            // 循环还在跑(只是没连上),等它下一个 5 秒自己重试
-            Log("[ZXMM] 已重置重试计数,继续尝试连接");
+            var ms = _reconnectMs;
+            if (ms <= 0)
+            {
+                return "";
+            }
+
+            var seconds = ms / 1000;
+            return seconds >= 60 && seconds % 60 == 0 ? $"{seconds / 60} 分钟" : $"{seconds} 秒";
         }
     }
 
-    /// <summary>是不是已经放弃自动重连了(要手动 zxmm connect)</summary>
-    public bool GaveUp => _gaveUp;
-
-    /// <summary>开始连(后台循环,断了自动重连),顺带起 30 秒一次的探活。</summary>
+    /// <summary>开始连(后台循环,断了按配置重连),顺带起 30 秒一次的探活。</summary>
     public void Start()
     {
+        if (_looping)
+        {
+            return;   // 已经在跑了,别起第二条循环(会并发发 ping)
+        }
+
         _cts ??= new CancellationTokenSource();
         _ = LoopAsync(_cts.Token);
         _ = HeartbeatAsync(_cts.Token);
@@ -156,8 +201,6 @@ public sealed class ZxmmApi : IAsyncDisposable
                     await _writer.FlushAsync().ConfigureAwait(false);
                 }
 
-                _failures = 0;
-                _gaveUp = false;
                 Log($"[ZXMM] 专用通道已连上 {_host}:{_port}");
 
                 using var reader = new StreamReader(client.GetStream(), Encoding.UTF8);
@@ -173,14 +216,7 @@ public sealed class ZxmmApi : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                _failures++;
-                Log($"[ZXMM] 专用通道断开({_failures}/{MaxRetries}): {ex.Message}");
-
-                if (_failures >= MaxRetries)
-                {
-                    _gaveUp = true;
-                    Log($"[ZXMM] 连了 {MaxRetries} 次都没连上 {_host}:{_port},停止自动重连;要重连执行控制台命令:zxmm connect");
-                }
+                Log($"[ZXMM] 专用通道断开({_host}:{_port}): {ex.Message}");
             }
             finally
             {
@@ -195,13 +231,24 @@ public sealed class ZxmmApi : IAsyncDisposable
                 }
             }
 
-            if (_gaveUp)
+            // 不自动重连:这一轮断开就停手,等 zxmm connect 手动拉起来
+            if (_reconnectMs <= 0)
             {
-                // 停手:等 Reconnect() 把 _gaveUp 清掉再说
+                Log($"[ZXMM] 重连间隔为 0,不自动重连;要重连执行控制台命令:zxmm connect");
                 break;
             }
 
-            await Task.Delay(RetryIntervalMs, ct).ConfigureAwait(false);
+            // 一轮只连一次:失败就等够间隔再进下一轮,不在这轮里反复连。
+            // zxmm connect 会给 _wake 放一个信号,等待立刻结束 —— 手动重连不用等满一个周期。
+            Log($"[ZXMM] 等 {ReconnectText}后重连 {_host}:{_port}");
+            try
+            {
+                await _wake.WaitAsync(_reconnectMs, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
         }
     }
 

@@ -10,17 +10,20 @@
     pwsh -File _publish-aot.ps1 -SkipInstaller     # 不出 MSI/zip/tar.gz,只刷程序目录
     pwsh -File _publish-aot.ps1 -WindowsOnly ZXMC  # 只重编某几个 Windows 产物(逗号分隔)
     pwsh -File _publish-aot.ps1 -Force             # 忽略源码指纹强制重编
+    pwsh -File _publish-aot.ps1 -Desktop D:\out    # 交付目录(默认 publish\aot)
+    pwsh -File _publish-aot.ps1 -AotPack D:\pack   # 交付包校验目录(默认 ..\_aot\pack)
 
   产物:
     publish\<名字>-win-x64\            各端 AOT 单文件
     publish\ZXMS-linux-x64\ 等         Linux AOT(在 WSL 里编,AOT 不能交叉编译)
     publish\ZXMC-macOS-arm64\ 等       macOS 自包含单文件(客户端已套 .app)
-    <桌面>\安装包\*.msi / *.zip / *.tar.gz / SHA256.txt
+    <Desktop>\安装包\*.msi / *.zip / *.tar.gz / SHA256.txt
 #>
 param(
     [string]$Version = "",
-    [string]$Desktop = "G:\桌面\ZXM-AOT-测试",
-    [string]$AotPack = "G:\文档\deepseek-harness\default-workspace\_aot\pack",
+    [string]$Desktop = "",
+    [string]$AotPack = "",
+    [string]$Rcodesign = "",
     [string]$WslDistro = "Ubuntu",
     [int]$Jobs = 0,
     [string[]]$WindowsOnly = @(),
@@ -43,7 +46,35 @@ $modDir = Join-Path $root 'ZincXManagerMod'
 $modDirAlt = Join-Path $parent 'ZincXManagerMod'
 if (-not (Test-Path $modDir) -and (Test-Path $modDirAlt)) { $modDir = $modDirAlt }
 $out = Join-Path $root 'publish'
-$rcodesignPath = 'G:\文档\deepseek-harness\default-workspace\tools\rcodesign\apple-codesign-0.29.0-x86_64-pc-windows-msvc\rcodesign.exe'
+
+# 输出/校验目录默认落在仓库内,不再依赖某台机器上的 G:\ 目录;传了参数就以参数为准
+if ([string]::IsNullOrWhiteSpace($Desktop)) { $Desktop = Join-Path $out 'aot' }
+if ([string]::IsNullOrWhiteSpace($AotPack)) {
+    # 交付包校验根:环境变量优先,其次按仓库相对位置找;都找不到时由校验段 Warn 跳过
+    if (-not [string]::IsNullOrWhiteSpace($env:ZXM_AOT_PACK)) {
+        $AotPack = $env:ZXM_AOT_PACK
+    } else {
+        $packCandidates = @(
+            (Join-Path $parent '_aot\pack'),
+            (Join-Path $root '_aot\pack')
+        )
+        $AotPack = $packCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if (-not $AotPack) { $AotPack = Join-Path $parent '_aot\pack' }
+    }
+}
+
+# rcodesign(仅 macOS 签名用):按 环境变量 → 仓库 tools → 上级目录 tools 的顺序找;都找不到就跳过签名
+if ([string]::IsNullOrWhiteSpace($Rcodesign)) {
+    $rcCandidates = @(
+        $env:ZXM_RCODESIGN,
+        (Join-Path $root 'tools\rcodesign\apple-codesign-0.29.0-x86_64-pc-windows-msvc\rcodesign.exe'),
+        (Join-Path $parent 'tools\rcodesign\apple-codesign-0.29.0-x86_64-pc-windows-msvc\rcodesign.exe')
+    )
+    foreach ($c in $rcCandidates) {
+        if ($c -and (Test-Path $c)) { $Rcodesign = $c; break }
+    }
+}
+$rcodesignPath = $Rcodesign
 $total = [System.Diagnostics.Stopwatch]::StartNew()
 $script:warnings = New-Object System.Collections.Generic.List[string]
 $script:generatedPackages = New-Object System.Collections.Generic.List[string]
@@ -667,11 +698,11 @@ if (-not $SkipInstaller) {
     # macOS tar.gz
     if (-not $SkipMac) {
         $signer = Join-Path $env:TEMP 'rsign.exe'
-        if (Test-Path $rcodesignPath) {
+        if ($rcodesignPath -and (Test-Path $rcodesignPath)) {
             # 火绒会拦 rcodesign.exe 的原位写入(os error 5),复制成 rsign.exe 再跑
             Copy-Item $rcodesignPath $signer -Force
         } else {
-            Warn "没找到 rcodesign:$rcodesignPath"
+            Warn "没找到 rcodesign,跳过 macOS 签名(只出未签名的 .app);需要签名就用 -Rcodesign 指定,或设环境变量 ZXM_RCODESIGN"
         }
 
         # WSL 里的 Linux 版 rcodesign(musl 静态链接),与 Windows 版同为 0.29.0

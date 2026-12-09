@@ -94,7 +94,7 @@ public static class ZxmsCommands
 
         // ---- ZXMM 专用通道(连不上时靠它手动重连) ----
         cmd.Register("zxmm connect", _ => CmdZxmmConnect(zxmmProvider?.Invoke()),
-            "手动重连 ZXMM 专用通道(自动重连 5 次失败后用它)",
+            "手动重连 ZXMM 专用通道(不自动重连或要立刻连时用)",
             "zxmm connect");
 
         cmd.Register("zxmm status", _ => CmdZxmmStatus(zxmmProvider?.Invoke()),
@@ -765,7 +765,7 @@ public static class ZxmsCommands
         }
 
         api.Reconnect();
-        Logger.Log(LogLevel.Info, "[ZXMM] 已手动触发重连,5 秒一轮,最多 5 次");
+        Logger.Log(LogLevel.Info, "[ZXMM] 已手动触发重连");
     }
 
     /// <summary>看 ZXMM 通道状态</summary>
@@ -777,7 +777,11 @@ public static class ZxmsCommands
             return;
         }
 
-        var state = api.Connected ? "已连接" : api.GaveUp ? "已放弃自动重连(用 zxmm connect)" : "未连接,自动重连中";
+        var state = api.Connected
+            ? "已连接"
+            : api.AutoReconnect
+                ? $"未连接,每 {api.ReconnectText}重连一次"
+                : "未连接,不自动重连(用 zxmm connect)";
         Logger.Log(LogLevel.Info, $"[ZXMM] 专用通道:{state}");
     }
 

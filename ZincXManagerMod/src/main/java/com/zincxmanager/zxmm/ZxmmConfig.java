@@ -45,6 +45,9 @@ public final class ZxmmConfig {
     /** 控制台执行方式：0 = ZXMM 桥接(21200 直接执行)，1 = RCON；只上报给 ZXMS 对齐，这里不据此判断。 */
     public static int consoleMode = 0;
 
+    /** 连不上 ZXMS 时：0 = 不管，照常放行；1 = 拒绝登录(默认)。 */
+    public static int offlineMode = 1;
+
     private ZxmmConfig() {
     }
 
@@ -67,6 +70,8 @@ public final class ZxmmConfig {
         port = clamp(number(props, "api.port", port), port);
         token = text(props, "api.token", token);
         enabled = flag(props, "check.enabled", enabled);
+        // 只有明确写 0 才放行；缺项、写错、写别的数都按默认的 1(拒绝)，别让一个笔误把校验关掉
+        offlineMode = number(props, "check.offline", offlineMode) == 0 ? 0 : 1;
         consoleMode = number(props, "console.mode", consoleMode) == 1 ? 1 : 0;
 
         serverId = longNumber(props, "server.id", serverId);
@@ -81,7 +86,7 @@ public final class ZxmmConfig {
 
         // 文件缺失 / 有旧键 / 还没有新键 / 刚生成编号：重写一份带注释的规范文件
         if (generated || !existed || !props.containsKey("api.token") || !props.containsKey("console.mode")
-                || OBSOLETE.stream().anyMatch(props::containsKey)) {
+                || !props.containsKey("check.offline") || OBSOLETE.stream().anyMatch(props::containsKey)) {
             save();
         }
     }
@@ -107,10 +112,14 @@ public final class ZxmmConfig {
                 # 总开关：false = 完全不校验(调试用)
                 check.enabled=%s
 
+                # 连不上 ZXMS 时怎么处理：0 = 不管，照常放行；1 = 拒绝登录(默认)
+                # 连上了但 3 秒没结论也按「连不上」算
+                check.offline=%d
+
                 # 控制台执行方式：0 = ZXMM 桥接(21200 直接执行命令)，1 = RCON
                 # 这里只上报给 ZXMS 做对齐，ZXMM 不按这个值判断任何东西
                 console.mode=%d
-                """.formatted(serverId, serverName, host, port, token, enabled, consoleMode);
+                """.formatted(serverId, serverName, host, port, token, enabled, offlineMode, consoleMode);
 
         try {
             Files.createDirectories(FILE.getParent());

@@ -152,6 +152,36 @@ public sealed class AccountStore
         }
     }
 
+    /// <summary>数某台机器上的账号数;空机器码恒为 0(空值不占任何机器的名额)。</summary>
+    public int CountByMachine(string machine)
+    {
+        var key = machine.Trim();
+        if (key.Length == 0)
+        {
+            return 0;
+        }
+
+        lock (_sync)
+        {
+            return CountByMachineLocked(key);
+        }
+    }
+
+    /// <summary>在锁内数某台机器上的账号数(调用前必须已持有 _sync)。</summary>
+    private int CountByMachineLocked(string machine)
+    {
+        var count = 0;
+        foreach (var account in _map.Values)
+        {
+            if (account.Machine == machine)
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
     /// <summary>按 ID 找账号(走映射表,快)</summary>
     public Account? FindById(int id)
     {
@@ -193,9 +223,11 @@ public sealed class AccountStore
         => Add(name, passwordHash, level, "", out account, out error);
 
     /// <summary>新建账号,并记下注册方的 IP(ZXMOS 上的 ZXMS 端账号用)。</summary>
-    public bool Add(string name, string passwordHash, string level, string ip, out Account? account, out string error)
+    public bool Add(string name, string passwordHash, string level, string ip, out Account? account,
+        out string error, string machine = "", int maxPerMachine = 0)
     {
         account = null;
+        machine = machine.Trim();
         name = name.Trim();
 
         if (!IsNameTextOk(name, out var nameError))
@@ -234,6 +266,15 @@ public sealed class AccountStore
                 return false;
             }
 
+            // 带机器码的建号先看名额:判满与建号在同一把锁里,两条连接同时注册不会一起挤进来。
+            // 空机器码不占名额(CountByMachineLocked 只数非空值)。
+            if (machine.Length > 0 && maxPerMachine > 0
+                && CountByMachineLocked(machine) >= maxPerMachine)
+            {
+                error = MachineQuota.RegisterDenied;
+                return false;
+            }
+
             var created = new Account
             {
                 Name = name,
@@ -242,6 +283,7 @@ public sealed class AccountStore
                 // 编号只能往上加,不能回收:好友档和聊天频道都是按编号指向人的,复用会让新账号继承旧账号的好友和私聊
                 Id = AllocateId(),
                 Ip = ip,
+                Machine = machine,
             };
 
             _map[name] = created;
@@ -265,6 +307,16 @@ public sealed class AccountStore
     /// <summary>用指定等级注册(ZXMOS 上 ZXMS 端账号走这条)。</summary>
     public bool TryRegisterAs(string name, string passwordHash, string level, string ip, out Account? account, out string error)
         => Add(name, passwordHash, level, ip, out account, out error);
+
+    /// <summary>自助注册(带 IP 与机器码):判满与建号在同一把锁里。</summary>
+    public bool TryRegisterOnMachine(string name, string passwordHash, string ip, string machine,
+        int maxPerMachine, out Account? account, out string error)
+        => Add(name, passwordHash, _registerLevel, ip, out account, out error, machine, maxPerMachine);
+
+    /// <summary>用指定等级注册(带 IP 与机器码,ZXMOS 的 ZXMS 端账号用):判满与建号在同一把锁里。</summary>
+    public bool TryRegisterAsOnMachine(string name, string passwordHash, string level, string ip,
+        string machine, int maxPerMachine, out Account? account, out string error)
+        => Add(name, passwordHash, level, ip, out account, out error, machine, maxPerMachine);
 
     /// <summary>挑战-响应登录:proof = SHA256(存储的密文 : nonce)。 账号不存在 / 证明不匹配 / nonce 过期或重放 → 失败。</summary>
     /// <param name="name">账号名。</param>
@@ -506,6 +558,45 @@ public sealed class AccountStore
             }
 
             Save();
+        }
+    }
+
+    /// <summary>
+    /// 登录成功后记 IP / 机器码。空机器码的账号补值前先判满。
+    /// 判满与补值在同一把锁里,两个空码账号并发登录不会一起挤进来。
+    /// <para>已有机器码的账号仍按原有逻辑写入本次非空机器码。</para>
+    /// </summary>
+    /// <param name="key">账号名或 ID。</param>
+    /// <param name="ip">本次登录 IP。</param>
+    /// <param name="machine">本次登录机器码;空串 = 客户端取不到,机器码保持原值。</param>
+    /// <param name="maxPerMachine">每机上限;0 或负数 = 不限。</param>
+    /// <returns>true = 已记录(false 只在「这台机器已满、空机器码账号要补值」时返回,那种情况账号一行不改)。</returns>
+    public bool TryTouchLogin(string key, string ip, string machine, int maxPerMachine)
+    {
+        machine = machine.Trim();
+        var account = FindByKey(key);
+        if (account is null)
+        {
+            return true;   //账号已经没了:没有可写的东西,与旧 Touch 一样不当失败
+        }
+
+        lock (_sync)
+        {
+            // 只在空机器码账号补值前判满,已有机器码的账号保持原有写入逻辑。
+            if (machine.Length > 0 && account.Machine.Length == 0 && maxPerMachine > 0
+                && CountByMachineLocked(machine) >= maxPerMachine)
+            {
+                return false;
+            }
+
+            account.LastIp = ip;
+            if (machine.Length > 0)
+            {
+                account.Machine = machine;
+            }
+
+            Save();
+            return true;
         }
     }
 

@@ -49,7 +49,7 @@ internal static class Program
 
         if (secret.Length < 16)
         {
-            Console.Error.WriteLine($"[Error] [{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [Chat] 缺少签名密钥(环境变量 {ArgSecretEnv} 或 {ArgSecret}),拒绝启动");
+            Console.Error.WriteLine($"[Error] [{DateTime.Now:HH:mm:ss}] [Chat] 缺少签名密钥(环境变量 {ArgSecretEnv} 或 {ArgSecret}),拒绝启动");
             return ExitBadArgs;
         }
 
@@ -81,7 +81,7 @@ internal static class Program
         // 鉴权靠 ChatToken 令牌(见 TokenChatAuthProvider),不靠监听地址挡人;对外暴露的口子由防火墙管
         var url = $"http://0.0.0.0:{port}";
         app.Urls.Add(url);
-        Console.WriteLine($"[Info] [{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [Chat] 聊天宿主启动: 0.0.0.0:{port}/chat 数据={Path.GetFullPath(data)}");
+        Console.WriteLine($"[Info] [{DateTime.Now:HH:mm:ss}] [Chat] 聊天宿主启动: 0.0.0.0:{port}/chat 数据={Path.GetFullPath(data)}");
         app.Run();
         return 0;
     }

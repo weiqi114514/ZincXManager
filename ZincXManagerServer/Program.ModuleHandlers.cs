@@ -157,6 +157,15 @@ internal static partial class Program
             return;
         }
 
+        // 带机器码的注册先看这台机器还有没有名额:空机器码一律放行、不占名额。
+        if (MachineQuota.Check(Accounts, regMachine, _accountMaxPer) is { } regQuotaDenied)
+        {
+            Logger.Log(LogLevel.Warning,
+                $"[机器码] 拒绝注册 {user}:这台机器已有 {Accounts.CountByMachine(regMachine)} 个账号(上限 {_accountMaxPer}) ← {Where(packet.Connection)}");
+            await packet.SendAsync(Protocol.AccountRegisterAck, "err|" + regQuotaDenied, packet.Id);
+            return;
+        }
+
         // 玩家账号优先在官方服务端注册(SAOS 下也必须经 ZXMS 中转,不能绕过);
         // 带 "|relay" 让官方服务端知道这是替玩家注册,不是 ZXMS 自己注册服务端账号
         if (await TryRelayAccountAsync(packet, Protocol.AccountRegister, "|relay"))
@@ -166,7 +175,7 @@ internal static partial class Program
 
         Logger.Log(LogLevel.Info, "[账号] 官方服务端未连接,玩家账号在本端注册");
 
-        if (Accounts.TryRegister(user, passwordHash, out var account, out var error))
+        if (Accounts.TryRegisterOnMachine(user, passwordHash, "", regMachine, _accountMaxPer, out var account, out var error))
         {
             _loginLimiter.RecordSuccess(regIp);
             // 注册成功也要登记账号 + 记下 IP/机器码:否则这条连接在拉黑时踢不掉,也少一条连坐
@@ -180,7 +189,11 @@ internal static partial class Program
         }
         else
         {
-            _loginLimiter.RecordFailure(regIp);
+            if (error != MachineQuota.RegisterDenied)
+            {
+                _loginLimiter.RecordFailure(regIp);
+            }
+
             Logger.Log(LogLevel.Warning, $"[账号] 注册失败:{user} —— {error}");
             await packet.SendAsync(Protocol.AccountRegisterAck, "err|" + error, packet.Id);
         }

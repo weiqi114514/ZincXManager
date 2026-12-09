@@ -43,11 +43,12 @@ public final class ZxmmMod {
         ZxmmConfig.load();
         NeoForge.EVENT_BUS.register(this);
         modEventBus.register(LoginCheckFeature.class);   // configuration 阶段任务走 mod 总线
-        LOGGER.info("[ZXMM] 已加载 {}，专用通道 {}:{}，校验{}，令牌{}，控制台{}",
+        LOGGER.info("[ZXMM] 已加载 {}，专用通道 {}:{}，校验{}，令牌{}，控制台{}，断链{}",
                 VERSION, ZxmmConfig.host, ZxmmConfig.port,
                 ZxmmConfig.enabled ? "开" : "关",
                 ZxmmConfig.token.isEmpty() ? "未启用" : "已启用",
-                ZxmmConfig.consoleMode == 1 ? "RCON" : "桥接");
+                ZxmmConfig.consoleMode == 1 ? "RCON" : "桥接",
+                ZxmmConfig.offlineMode == 1 ? "拒绝登录" : "放行");
     }
 
     /** 服务器启动：重读配置(改完配置重启即可生效)。 */
