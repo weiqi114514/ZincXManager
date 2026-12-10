@@ -603,6 +603,8 @@ internal static partial class Program
         var lines = new List<string>();   //每行一台:编号|名称|端口
         foreach (var entry in Servers.All)
         {
+            // 端口段是 ZXMM 专用通道端口(ZxmmEntry.Port),不是客户端连 ZXMS 的端口:
+            // 客户端 ParseServerList 只取编号和名称,这段直接丢弃,别拿它去连
             lines.Add($"{entry.Id}|{entry.Name}|{entry.Port}");
         }
 

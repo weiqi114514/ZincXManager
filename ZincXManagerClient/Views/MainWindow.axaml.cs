@@ -432,7 +432,7 @@ public partial class MainWindow : Window
     /// <summary>绑定/解绑回执:窗口在就订阅显示,没人订阅直接弹框</summary>
     public event Action<bool, string>? BindAckArrived;
 
-    /// <summary>打开「选择 MC 服务器」弹窗:先拉列表(6070),选完切服(6072),清单在 <c>Data/Servers.txt</c>。</summary>
+    /// <summary>打开「选择 MC 服务器」弹窗:先拉列表(6070),选完切服(6072),清单由服务端连接表 <c>Data/ZXMMC.dat</c> 下发。</summary>
     public void OpenServerPicker()
     {
         _ = OpenServerPickerAsync();

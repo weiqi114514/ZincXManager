@@ -102,6 +102,14 @@ internal static class ZxmmRegistry
         {
             _all = ParseTable(FileName).AsReadOnly();
             Logger.Log(LogLevel.Info, $"[控制台] 读取连接表 {FileName} → {_all.Count} 台");
+
+            // 新表可能是上次启动自动写出的空白模板：它一存在，下面旧表迁移分支就永远到不了
+            if (_all.Count == 0 && File.Exists(LegacyFileName))
+            {
+                Logger.Log(LogLevel.Warning,
+                    $"[控制台] 旧表 {LegacyFileName} 还在但没迁移：新表 {FileName} 已存在且 0 台，迁移不会执行。要迁移请先删掉或改名 {FileName} 再启动");
+            }
+
             return;
         }
 
