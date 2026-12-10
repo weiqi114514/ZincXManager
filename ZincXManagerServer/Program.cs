@@ -1594,7 +1594,7 @@ internal static partial class Program
         var spec = ConfigSpecs.FirstOrDefault(item => item.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
         var written = spec is null
             ? config.WriteFileMap(key, value)
-            : config.ZXMWriteFileMap(key, value, spec.Cn, spec.Range, spec.Note);
+            : config.ZXMWriteFileMap(key, value, spec.Cn, spec.Range, spec.Note, ZxmMetaPolicy.Fill, spec.Group);
         if (!written)
         {
             Logger.Log(LogLevel.Error, $"[配置] 写入失败，键 {key}");

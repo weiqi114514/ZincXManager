@@ -436,7 +436,7 @@ public class ZFile : IDisposable
     /// </summary>
     /// <param name="key">键名。</param>
     /// <param name="value">新的值（不含元数据）。</param>
-    public bool WriteFileMap(string key, string value) => WriteMapCore(key, value, null, null, null, ZxmMetaPolicy.Keep, true);
+    public bool WriteFileMap(string key, string value) => WriteMapCore(key, value, null, null, null, ZxmMetaPolicy.Keep, true, null);
 
     /// <summary>写一个键值到文件(改配置项)。</summary>
     public bool WriteFileMap(string key, int value) => WriteFileMap(key, value.ToString());
@@ -448,7 +448,7 @@ public class ZFile : IDisposable
     /// <param name="value">新的值。</param>
     /// <param name="addIfMissing">文件里没有这个键时要不要追加；默认不追加。</param>
     public bool SetFileMap(string key, string value, bool addIfMissing = false)
-        => WriteMapCore(key, value, null, null, null, ZxmMetaPolicy.Keep, addIfMissing);
+        => WriteMapCore(key, value, null, null, null, ZxmMetaPolicy.Keep, addIfMissing, null);
 
     /// <summary>
     /// 一并写中文名与取值范围。文件里已有该键时按 <paramref name="policy"/> 处理行尾元数据。
@@ -462,15 +462,29 @@ public class ZFile : IDisposable
     public bool ZXMWriteFileMap(
         string key, string value, string? cn = null, string? range = null, string? note = null,
         ZxmMetaPolicy policy = ZxmMetaPolicy.Fill)
-        => WriteMapCore(key, value, cn, range, note, policy, true);
+        => WriteMapCore(key, value, cn, range, note, policy, true, null);
+
+    /// <summary>
+    /// 写配置项；group 只在新增键时生效，不会把已写错组的旧键搬走（有意为之，搬动要重排用户文件）。
+    /// </summary>
+    /// <param name="key">键名。</param>
+    /// <param name="value">值。</param>
+    /// <param name="cn">中文名。</param>
+    /// <param name="range">范围原文（含前导 %）。</param>
+    /// <param name="note">说明文字。</param>
+    /// <param name="policy">键已存在时怎么办。</param>
+    /// <param name="group">新增键的分组名；键已存在时忽略。</param>
+    public bool ZXMWriteFileMap(
+        string key, string value, string? cn, string? range, string? note, ZxmMetaPolicy policy, string? group)
+        => WriteMapCore(key, value, cn, range, note, policy, true, group);
 
     /// <summary>旧的整行覆盖语义，只给「必须把一行彻底重写」的场景用。</summary>
-    public bool WriteFileMapRaw(string key, string value) => WriteMapCore(key, value, "", "", "", ZxmMetaPolicy.Replace, true);
+    public bool WriteFileMapRaw(string key, string value) => WriteMapCore(key, value, "", "", "", ZxmMetaPolicy.Replace, true, null);
 
     /// <summary>读写盘的核心：按 <paramref name="policy"/> 决定行尾元数据怎么处理。</summary>
     private bool WriteMapCore(
         string key, string value, string? cn, string? range, string? note,
-        ZxmMetaPolicy policy, bool addIfMissing)
+        ZxmMetaPolicy policy, bool addIfMissing, string? group)
     {
         var ok = false;
         LogLevel level = LogLevel.Info;
@@ -561,8 +575,7 @@ public class ZFile : IDisposable
                     }
                     else if (addIfMissing)
                     {
-                        var tail = BuildMetaTail(cn, range, note);
-                        lines.Add(tail.Length > 0 ? key + "=" + value + " " + tail : key + "=" + value);
+                        InsertNewKeyLine(lines, key, value, cn, range, note, group);
                         WriteAllCore(lines, eol, ensureTrailingNewline: true);
                         ok = true;
                     }
@@ -586,6 +599,80 @@ public class ZFile : IDisposable
 
         if (message != null) Logger.Log(level, message);
         return ok;
+    }
+
+    /// <summary>按分组插入新键；已有键由调用方原地替换。已写错组的旧行有意不搬回，搬动要重排用户文件。</summary>
+    private static void InsertNewKeyLine(
+        List<string> lines, string key, string value, string? cn, string? range, string? note, string? group)
+    {
+        var tail = BuildMetaTail(cn, range, note);
+        var newLine = tail.Length > 0 ? key + "=" + value + " " + tail : key + "=" + value;
+        var normalizedGroup = group;
+        if (string.IsNullOrWhiteSpace(normalizedGroup)) normalizedGroup = null;
+        else
+        {
+            normalizedGroup = normalizedGroup.Trim();
+            if (normalizedGroup.Length >= 2 && normalizedGroup[0] == '[' && normalizedGroup[^1] == ']')
+                normalizedGroup = normalizedGroup[1..^1].Trim();
+            if (normalizedGroup.Length == 0 || normalizedGroup.IndexOfAny(['[', ']', '\r', '\n']) >= 0)
+                normalizedGroup = null;
+        }
+
+        if (normalizedGroup == null)
+        {
+            lines.Add(newLine);
+            return;
+        }
+
+        var hasGroupStructure = lines.Any(IsGroupBoundary);
+        if (!hasGroupStructure)
+        {
+            lines.Add(newLine);
+            return;
+        }
+
+        var headerAt = -1;
+        for (var i = 0; i < lines.Count; i++)
+        {
+            if (!TryGetGroupName(lines[i], out var candidate)) continue;
+            if (!string.Equals(candidate, normalizedGroup, StringComparison.OrdinalIgnoreCase)) continue;
+            headerAt = i;
+            break;
+        }
+
+        if (headerAt < 0)
+        {
+            if (lines.Count > 0 && !string.IsNullOrWhiteSpace(lines[^1])) lines.Add("");
+            lines.Add("[" + normalizedGroup + "]");
+            lines.Add(newLine);
+            return;
+        }
+
+        var insertAt = headerAt + 1;
+        for (var i = headerAt + 1; i < lines.Count && !IsGroupBoundary(lines[i]); i++)
+        {
+            var trimmed = lines[i].Trim();
+            if (trimmed.Length > 0 && trimmed[0] != ';' && trimmed[0] != '#') insertAt = i + 1;
+        }
+        lines.Insert(insertAt, newLine);
+    }
+
+    /// <summary>段边界：任何以 [ 开头的行。与读侧 MapGetAll 的判定保持一致，残缺段头也算边界。</summary>
+    private static bool IsGroupBoundary(string line) => line.TrimStart().StartsWith('[');
+
+    /// <summary>读取分组头名称。</summary>
+    private static bool TryGetGroupName(string line, out string name)
+    {
+        var trimmed = line.Trim();
+        var close = trimmed.LastIndexOf(']');
+        if (trimmed.StartsWith('[') && close > 1)
+        {
+            name = trimmed[1..close].Trim();
+            return true;
+        }
+
+        name = "";
+        return false;
     }
 
     /// <summary>按参数拼行尾元数据（不含前导空格）；什么都没给返回空串。</summary>
