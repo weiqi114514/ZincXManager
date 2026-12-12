@@ -22,9 +22,9 @@
 
 ### 2.1 机器码改成仅主板序列号的 SHA256
 
-现状（`ZincXManagerShared\Account\MachineCode.cs:23-24`）：把 `机器名|首块网卡MAC|系统卷序列号|OSVersion` 拼起来算 SHA256。
+现状（`ZincXManagerShared\Account\MachineCode.cs:20-30`）：**已实现**仅主板序列号的 SHA256 —— 三平台取法齐全（:20-22），取不到写占位符 `noboard`（:29-30），`:24-25` 注释写明「四个端共用这一份实现,不允许再有第二份副本」。改动前的输入是 `机器名|首块网卡MAC|系统卷序列号|OSVersion`，已换掉。
 
-目标：
+目标（已完成，余下只有发布公告）：
 
 - 输入串只用 `主板序列号`，算 SHA256，输出 64 位小写十六进制。
 - 不含 CPU 序列号：消费级主板固件的 CPU 序列号字段普遍是 `To Be Filled By O.E.M.` 这类占位串（本机实测如此），取出来无意义；主板序列号已能唯一标识整机。
@@ -37,10 +37,10 @@
 | Linux | `/sys/class/dmi/id/board_serial` |
 | macOS | `ioreg -rd1 -c IOPlatformExpertDevice` 的 `IOPlatformSerialNumber` |
 
-- 两份实现合并成一份：删掉 `ZincXManagerClient\MachineCode.cs`，客户端一律引用 Shared 的那份。现在两份算法不一致（一个按 MAC 排序、一个不排），多网卡机器两端会算出不同的值。
+- 两份实现已合并成一份：`ZincXManagerClient\MachineCode.cs` 已删除（客户端两处取值点改用 Shared 的 `MachineCode.ValueForLogin`，见 §5），客户端一律引用 Shared 的那份。历史上两份算法不一致（一个按 MAC 排序、一个不排），多网卡机器两端会算出不同的值。
 - 换掉后的影响，要在发布公告里写清：
   - 现有按机器码记的封禁记录全部失效，只能按账号与 IP 保留。
-  - 官方端拿机器码当改名凭据（`ZincXManager-Official\ZincXManagerOServer\Program.cs:358`），换算法后老记录对不上，改名会要求重新登记。
+  - 官方端拿机器码当改名凭据（`ZincXManager-Official\ZincXManagerOServer\Program.cs:400-431`，`case Protocol.AccountRename` 里校验机器码 / 服务端码与登记一致），换算法后老记录对不上，改名会要求重新登记。
   - 持久登录（免确认进服）按机器码判定的部分需要重新确认一次。
 
 ### 2.2 账号数据迁移（30 天）
@@ -59,12 +59,12 @@
 
 时间线与动作：
 
-1. D0：ZXMOS 按 `Owner` 扫一遍 `Users` 表，给每个在线 ZXMS 发 `690 MigrateNotice`，负载含截止日期、受影响账号数（只算 `Owner` 等于该服接入账号名的记录）、允许迁移的最低软件版本。
-2. 旧版 ZXMS：只收到公告与更新提示，回 `691 MigrateAck` 状态 `needupdate`，不接收数据。玩家侧看到的是「服务端需要更新后才能完成账号迁移」。
-3. 最新版 ZXMS：回 `691 MigrateAck` 状态 `ready`，ZXMOS 开始分批推送 `610 AccountMigrate`。
-4. 分批规则：单包不超过 8 MB（协议上限），一个账号一条记录，包尾用 `EOF|1` 标记本批结束；ZXMS 每批完成转换、落盘、回校验后回 `691 MigrateAck` 状态 `ok` 并带已收条数。
-5. 全部批次收完：ZXMS 落盘并回 `691 MigrateAck` 状态 `done` 与账号总数；ZXMOS 把该服标记为已迁移。
-6. D+30 未收到 `done`：ZXMOS 再发一次 `690 MigrateNotice`（第二次提醒），状态字段标记为最后警告。
+1. D0：ZXMOS 按 `Owner` 扫一遍 `Users` 表，给每个在线 ZXMS 发 `6035 MigrateNotice`，负载含截止日期、受影响账号数（只算 `Owner` 等于该服接入账号名的记录）、允许迁移的最低软件版本。
+2. 旧版 ZXMS：只收到公告与更新提示，回 `6036 MigrateAck` 状态 `needupdate`，不接收数据。玩家侧看到的是「服务端需要更新后才能完成账号迁移」。
+3. 最新版 ZXMS：回 `6036 MigrateAck` 状态 `ready`，ZXMOS 开始分批推送 `6010 AccountMigrate`。
+4. 分批规则：单包不超过 8 MB（协议上限），一个账号一条记录，包尾用 `EOF|1` 标记本批结束；ZXMS 每批完成转换、落盘、回校验后回 `6036 MigrateAck` 状态 `ok` 并带已收条数。
+5. 全部批次收完：ZXMS 落盘并回 `6036 MigrateAck` 状态 `done` 与账号总数；ZXMOS 把该服标记为已迁移。
+6. D+30 未收到 `done`：ZXMOS 再发一次 `6035 MigrateNotice`（第二次提醒），状态字段标记为最后警告。
 7. 第二次提醒后 7 天仍未完成：删除该服名下 `Owner` 等于该服接入账号名的账号数据，记一条审计（时间、服码、删除账号数与名单哈希）。原生用户、OOS 直连注册的账号、`User/Data/Servers/{Id}.json` 子服接入账号都不删。
 
 迁移的数据项（每账号）：账号名、密码密文、等级、原 Id、注册 IP、最后 IP、机器码、ServerCode、头像 PNG（`avatars/账号名.png`，上限 512 KB）。逐字段迁到哪、怎么转见 2.4；写死在 ZXMOS、搬到 ZXMS 用不了的值怎么换见 2.5。
@@ -77,7 +77,7 @@
 
 | 内容 | 入口 | 是否审核 |
 | --- | --- | --- |
-| 跨服私聊与好友申请（615 中转） | `CrossRelay.cs` | 是 |
+| 跨服私聊与好友申请（6015 中转；原文写 615，本仓协议号一律四位，据 `Protocol.cs:127` `FriendRelay=6015` 订正） | `CrossRelay.cs` | 是 |
 | 官方公告与推送（500 / 501） | `Program.cs` | 是 |
 | 广场帖子（未实施） | 预留 | 将来是 |
 | 同服私聊（400 直连） | 不经 ZXMOS | 可选：由 ZXMS 用本地词库审核，开关见 2.3.1 |
@@ -166,7 +166,7 @@
 ⑤ `User/Data/Servers/{Id}.json`（子服接入账号）
 
 - 不迁，更不能删。这类记录是某台 ZXMS 接入 ZXMOS 时登记的服务端账号，等级字段是占位符 `Protocol.ServerAccountLevel = "-"`，存在 `Servers` 表里，不属于用户数据。
-- 它是 ZXMS 自己的接入凭据：删掉等于把这台子服从官方端摘出去，之后 690 / 610 / 686 / 688 一条都收不到，本服玩家的登录链路直接断。
+- 它是 ZXMS 自己的接入凭据：删掉等于把这台子服从官方端摘出去，之后 6035 / 6010 / 6037 / 6039 一条都收不到，本服玩家的登录链路直接断。
 - 迁移前预检：数一遍 `Servers` 表条数并记进迁移日志，作为迁移后比对的基准。
 - 迁移时转换：不做处理。这类记录在 `Servers` 表、不在 `Users` 表，按 `Owner` 过滤时扫不到；这里再写一遍，是因为「等级 `-` 的账号看起来可以跳过」容易被当成可选项，实际是红线。
 - 迁移后校验：`Servers` 表条数与迁移前一致，本服接入账号仍能正常连上 ZXMOS。
@@ -177,11 +177,11 @@
 
 | 次数 | ZXMOS 动作 | 发给 ZXMS 的包 |
 | --- | --- | --- |
-| 第 1 次 | 拦截并丢弃该条内容 | `686 ModerationWarn`，等级 1 |
-| 第 2 次（30 天内） | 拦截 + 断连 30 分钟（期间拒连） | `686 ModerationWarn`，等级 2，标注「最后警告」 |
-| 第 3 次 | 永久封禁该服码，写入封禁统计，生成申诉工单号 | `688 ModerationBlock` |
+| 第 1 次 | 拦截并丢弃该条内容 | `6037 ModerationWarn`，等级 1 |
+| 第 2 次（30 天内） | 拦截 + 断连 30 分钟（期间拒连） | `6037 ModerationWarn`，等级 2，标注「最后警告」 |
+| 第 3 次 | 永久封禁该服码，写入封禁统计，生成申诉工单号 | `6039 ModerationBlock` |
 
-ZXMS 侧收到 686 / 688 后按本地配置自行处置，配置项 `moderation.action` 取值 `warn` / `disconnect` / `ban` / `ignore`，默认 `warn`。ZXMS 的处置不改变 ZXMOS 的计数。
+ZXMS 侧收到 6037 / 6039 后按本地配置自行处置，配置项 `moderation.action` 取值 `warn` / `disconnect` / `ban` / `ignore`，默认 `warn`。ZXMS 的处置不改变 ZXMOS 的计数。
 
 断连语义（已定）：ZXMOS 断开的只是 ZXMS 与 ZXMOS 之间的长连接；ZXMS 收到断连后，**立即踢掉本服所有在线玩家**（经 ZXMM 通道的 kick），并在 30 分钟内拒绝与 ZXMOS 重连。玩家侧看到的是被踢出服务器并提示「本服与官方连接已中断」。
 
@@ -204,26 +204,26 @@ ZXMOS 侧放 `PlazaService` 空实现，所有方法抛 `NotSupportedException`�
 ### 2.8 申诉
 
 - 入口：官网网页 `/appeal`，表单字段为服码、工单号、联系邮箱、说明。
-- 工单号由 ZXMOS 在永久封禁时生成，格式 `AP-YYYYMMDD-XXXX`，随 `688 ModerationBlock` 下发给 ZXMS。
+- 工单号由 ZXMOS 在永久封禁时生成，格式 `AP-YYYYMMDD-XXXX`，随 `6039 ModerationBlock` 下发给 ZXMS。
 - ZXMS 控制台新增 `appeal` 命令，打印申诉链接与工单号，方便服主转发给玩家。
 - 处理结果人工写入 `Moderation/appeals.json`；解封用控制台命令，不自动解。
 
 ## 3. 协议改动
 
-全部加在 `ZincXManagerShared\Network\Protocol.cs`，编号以文件实际分配为准；下表为建议编号，实施时先查同段是否已被占用。
+全部加在 `ZincXManagerShared\Network\Protocol.cs`。本仓协议号一律四位 `6xxx`（实测 89 个 ushort 常量，6000–6085 段连续），下表编号已按实际分配：`6010` 沿用既有 `AccountMigrate`（`Protocol.cs:238`，现有负载 `名称\|密文\|等级` 每行一条，本设计只是往后扩段），`6035–6039` 是 `Protocol.cs` 当前空位（`6034` 之后、`6048` 之前无占用），`6067–6069` 亦空，实施前再核一次。
 
 | 码 | 常量名 | 方向 | 负载 | 说明 |
 | --- | --- | --- | --- | --- |
-| 610 | `AccountMigrate` | ZXMOS → ZXMS | `名称\|密文\|等级\|原Id\|注册IP\|最后IP\|机器码\|头像Base64\|内容哈希`，一行一账号，末尾 `EOF\|1` | 现有包扩展，老 ZXMS 只读前三段 |
-| 690 | `MigrateNotice` | ZXMOS → ZXMS | `截止日期\|受影响账号数\|最低软件版本\|第几次提醒` | 新包 |
-| 691 | `MigrateAck` | ZXMS → ZXMOS | `状态\|已收条数\|原因`，状态取值 `ready` / `needupdate` / `ok` / `done` / `err` | 新包；`ok` 表示本批已转换落盘并通过回校验 |
-| 686 | `ModerationWarn` | ZXMOS → ZXMS | `等级\|分类\|命中词哈希\|内容哈希\|时间\|说明` | 新包 |
-| 687 | `ModerationWarnAck` | ZXMS → ZXMOS | `处置\|说明`，处置取值 `warn` / `disconnect` / `ban` / `ignore` | 新包 |
-| 688 | `ModerationBlock` | ZXMOS → ZXMS | `服码\|工单号\|时间\|申诉链接` | 新包 |
+| 6010 | `AccountMigrate` | ZXMOS → ZXMS | `名称\|密文\|等级\|原Id\|注册IP\|最后IP\|机器码\|头像Base64\|内容哈希`，一行一账号，末尾 `EOF\|1` | 既有包扩展（`Protocol.cs:238`），老 ZXMS 只读前三段 |
+| 6035 | `MigrateNotice` | ZXMOS → ZXMS | `截止日期\|受影响账号数\|最低软件版本\|第几次提醒` | 新包 |
+| 6036 | `MigrateAck` | ZXMS → ZXMOS | `状态\|已收条数\|原因`，状态取值 `ready` / `needupdate` / `ok` / `done` / `err` | 新包；`ok` 表示本批已转换落盘并通过回校验 |
+| 6037 | `ModerationWarn` | ZXMOS → ZXMS | `等级\|分类\|命中词哈希\|内容哈希\|时间\|说明` | 新包 |
+| 6038 | `ModerationWarnAck` | ZXMS → ZXMOS | `处置\|说明`，处置取值 `warn` / `disconnect` / `ban` / `ignore` | 新包 |
+| 6039 | `ModerationBlock` | ZXMOS → ZXMS | `服码\|工单号\|时间\|申诉链接` | 新包 |
 
 字段里的竖线在发送前替换成 `/`，与 ZXMM 通道的约定一致。
 
-两仓副本同步：`ZincXManager-Official\ZincXManagerShared\Network\Protocol.cs` 已经漂移（缺 402–405、650–685，400/401 还标着未实施）。本次改动必须两仓同时改，改完逐条比对常量名与数值。
+两仓共用主仓 Shared：官方仓 `ZincXManagerShared` 目录已删除，`ZincXManager-Official\ZincXManagerOServer\ZincXManagerOServer.csproj:19` 直接引用主仓 `..\..\ZincXManager\ZincXManagerShared\ZincXManagerShared.csproj`，不存在第二份副本，无需两仓比对。
 
 ## 4. 数据结构
 
@@ -259,21 +259,21 @@ ZXMS：
 | `User/Data/{Id}.json` 与 `nextid.txt` | 只落 `Owner == 本服接入账号名` 的账号（判定见 2.2）；`Id` 由 `AllocateId()` 重新分配，水位随每次分配落盘 |
 | `avatars/<账号名>.png` | 头像按账号名命名，不按编号；重名按 2.5 第 ④ 条处置 |
 | `Data/Migrate/records.json` | 审计记录，一账号一条：`from`（原 ZXMOS 编号）、`to`（ZXMS 新编号）、`name`、`at`（ISO 时间）、`conflicts` |
-| `Data/Migrate/state.json` | 迁移进度水位：`noticeAt`（首次提醒时间）、`remindAt`（二次提醒）、`deleteAt`（删除时间）、`servers`（每台 ZXMS 的完成情况，由 ZXMOS 随 690 / 691 下发，本地留一份） |
+| `Data/Migrate/state.json` | 迁移进度水位：`noticeAt`（首次提醒时间）、`remindAt`（二次提醒）、`deleteAt`（删除时间）、`servers`（每台 ZXMS 的完成情况，由 ZXMOS 随 6035 / 6036 下发，本地留一份） |
 
 ## 5. 四端改动清单
 
 | 仓 | 位置 | 改动 |
 | --- | --- | --- |
-| Shared | `Account\MachineCode.cs` | 计算改为仅主板序列号 SHA256，三平台取法 |
-| Shared | `Network\Protocol.cs` | 新增 686–691 常量与负载说明 |
+| Shared | `Account\MachineCode.cs` | 已完成：仅主板序列号 SHA256，三平台取法（`MachineCode.cs:20-30`） |
+| Shared | `Network\Protocol.cs` | 新增 6035–6039 常量与负载说明；6010 为扩展 |
 | Shared | `Account\PasswordHash.cs` | 增加兼容校验方法 |
 | Shared | `Plaza\*`（新） | 只放契约与 DTO |
-| Client | `MachineCode.cs` | 删除，改引用 Shared |
-| Client | 登录与引导两处 | 机器码取值点跟着改（`LoginViewModel.cs:261`、`OobeViewModel.cs:435`） |
+| Client | `MachineCode.cs` | 已完成：文件已删除，改引用 Shared |
+| Client | 登录与引导两处 | 已完成：取值点为 Shared 的 `MachineCode.ValueForLogin`（`LoginViewModel.cs:315`、`OobeViewModel.cs:471`） |
 | Server | `Program.cs` 登录路径 | 机器码改动后老封禁按账号与 IP 兜底 |
-| Server | 迁移接收 | 处理 690 / 610 / 691，落盘并适配本地账号表 |
-| Server | 审核处置 | 处理 686 / 688，按 `moderation.action` 处置 |
+| Server | 迁移接收 | 处理 6035 / 6010 / 6036，落盘并适配本地账号表 |
+| Server | 审核处置 | 处理 6037 / 6039，按 `moderation.action` 处置 |
 | Server | 控制台 | 新增 `appeal`、`moderation` 两个命令 |
 | OServer | `CrossRelay.cs` | 转发前过审核 |
 | OServer | 公告推送路径 | 发送前过审核 |
@@ -285,36 +285,36 @@ ZXMS：
 ## 6. 迁移时序（文字版）
 
 1. ZXMS 连上 ZXMOS 并完成登录。
-2. ZXMOS 按 `Owner` 查该服名下账号数量（只算 `Owner` 等于该服接入账号名的 `Users` 记录），发 690。
-3. ZXMS 比对自身软件版本与 690 里的最低版本：低于门槛回 `needupdate` 并提示更新；达到门槛回 `ready`。
-4. ZXMOS 按批发 610，每批以 `EOF|1` 收尾。
+2. ZXMOS 按 `Owner` 查该服名下账号数量（只算 `Owner` 等于该服接入账号名的 `Users` 记录），发 6035。
+3. ZXMS 比对自身软件版本与 6035 里的最低版本：低于门槛回 `needupdate` 并提示更新；达到门槛回 `ready`。
+4. ZXMOS 按批发 6010，每批以 `EOF|1` 收尾。
 5. ZXMS 按 `Owner` 过滤每一批：只留 `Owner` 等于本服接入账号名的记录，其余排除并把条数记进 `Data/Migrate/records.json`。这一步防一台 ZXMS 把别家的账号搬走。
 6. ZXMS 对过滤后的每一批做三步，顺序不能反：
    - 转换：按 2.4 逐字段映射，按 2.5 重写编号与好友档、重写绑定行、落头像。
    - 落盘：账号写 `User/Data/{Id}.json`，头像写 `avatars/<账号名>.png`，审计写 `Data/Migrate/records.json`，进度写 `Data/Migrate/state.json`。
    - 回校验：按 2.5 每条列的校验动作复查一遍。
-7. 三步全过才回 691 `ok`（本批落盘成功的回执）；任一步失败回 691 `err` 并带原因，这一批下次重收。
-8. 全部批次收完，ZXMS 回 691 `done` 与账号总数。
+7. 三步全过才回 6036 `ok`（本批落盘成功的回执）；任一步失败回 6036 `err` 并带原因，这一批下次重收。
+8. 全部批次收完，ZXMS 回 6036 `done` 与账号总数。
 9. ZXMOS 只在收到成功回执后才把该账号标为已迁；没收到就不标，下次重试。
 10. ZXMOS 侧删除只在 `deleteAt` 到点且该账号状态为已迁时执行；未迁的账号照常重试，不删。
-11. 未完成的服在 D+30 收到第二次 690；再 7 天未完成即删除数据并记审计。
+11. 未完成的服在 D+30 收到第二次 6035；再 7 天未完成即删除数据并记审计。
 
-顺序反过来会丢账号：ZXMOS 先标已迁、ZXMS 却没落盘成功，重试就不会再推，到了 `deleteAt` 两边都没有这份数据。所以「ZXMS 落盘成功」在前，「ZXMOS 标记已迁」在后，中间只靠 691 的回执串起来。
+顺序反过来会丢账号：ZXMOS 先标已迁、ZXMS 却没落盘成功，重试就不会再推，到了 `deleteAt` 两边都没有这份数据。所以「ZXMS 落盘成功」在前，「ZXMOS 标记已迁」在后，中间只靠 6036 的回执串起来。
 
 ## 7. 兼容与回滚
 
-- 老 ZXMS 不认识 690 / 686 / 688：按协议惯例直接丢弃未知包，不影响原有功能；ZXMOS 侧照常记录未迁移与违规计数。
-- 610 从三段扩到九段：老 ZXMS 只读前三段即可完成最小迁移（名称、密文、等级），其余段落被忽略。
+- 老 ZXMS 不认识 6035 / 6037 / 6039：按协议惯例直接丢弃未知包，不影响原有功能；ZXMOS 侧照常记录未迁移与违规计数。
+- 6010 从三段扩到九段：老 ZXMS 只读前三段即可完成最小迁移（名称、密文、等级），其余段落被忽略。
 - 机器码换算法不可回滚，只能靠公告；实现上不保留旧算法分支，避免两套值混用。
 - 审核模块可整体关闭：配置 `moderation.enabled=false` 时全部放行，只记 Warn 日志，便于出问题时先止血。
 
 ## 8. 测试计划（按七项验收线）
 
-1. 逐功能：机器码三平台取值；词库命中与不命中；归一化（全角、繁体、零宽字符）；610 分批边界（正好 8 MB、超 8 MB）；691 各状态；686 / 688 处置四种分支。
-2. 逐流程：ZXMS 连接 → 690 → ready → 610 分批 → done 全链路；违规三次走到永久封禁；申诉工单号生成与链接可打开；旧版 ZXMS 收到 690 后不被踢线。
-3. 实机验证：起 ZXMS + ZXMOS 两进程，真发一条含词内容，看 ZXMOS 日志拦截、ZXMS 收到 686 并按配置处置。
-4. 仿真测试：本机回环跑两个 ZXMS 与一个 ZXMOS，脚本按协议发 615 与 610。
-5. 模拟测试：半包与粘包、超 8 MB 负载、断线重连期间的 30 分钟封禁、重复内容哈希、未知包丢弃；越界防护：构造一批 610 包，其中混入 `Owner` 属于另一台 ZXMS 的账号，ZXMS 必须把这类记录排除、不落盘，并把排除条数记进 `Data/Migrate/records.json`；本服账号照常落盘。
+1. 逐功能：机器码三平台取值；词库命中与不命中；归一化（全角、繁体、零宽字符）；6010 分批边界（正好 8 MB、超 8 MB）；6036 各状态；6037 / 6039 处置四种分支。
+2. 逐流程：ZXMS 连接 → 6035 → ready → 6010 分批 → done 全链路；违规三次走到永久封禁；申诉工单号生成与链接可打开；旧版 ZXMS 收到 6035 后不被踢线。
+3. 实机验证：起 ZXMS + ZXMOS 两进程，真发一条含词内容，看 ZXMOS 日志拦截、ZXMS 收到 6037 并按配置处置。
+4. 仿真测试：本机回环跑两个 ZXMS 与一个 ZXMOS，脚本按协议发 6015（原文写 615，据 `Protocol.cs:127` `FriendRelay=6015` 订正）与 6010。
+5. 模拟测试：半包与粘包、超 8 MB 负载、断线重连期间的 30 分钟封禁、重复内容哈希、未知包丢弃；越界防护：构造一批 6010 包，其中混入 `Owner` 属于另一台 ZXMS 的账号，ZXMS 必须把这类记录排除、不落盘，并把排除条数记进 `Data/Migrate/records.json`；本服账号照常落盘。
 6. 代码审查：审核在主线程还是后台、词库加载的内存占用、迁移大数据是否阻塞连接、封禁状态是否落盘、异常是否吞掉。
 7. 全量回归：tests 项目全跑，另加本设计新增的套件。
 
@@ -323,7 +323,7 @@ ZXMS：
 | 阶段 | 内容 | 可独立交付 |
 | --- | --- | --- |
 | P1 | 机器码改仅主板序列号，合并两份实现 | 是 |
-| P2 | 迁移协议（690 / 691 / 610 扩展）与 30 天计时 | 是 |
+| P2 | 迁移协议（6035 / 6036 / 6010 扩展）与 30 天计时 | 是 |
 | P3 | 审核（词库、匹配、命中记录）与处置阶梯 | 是 |
 | P4 | 申诉（工单、官网页面、控制台命令） | 依赖 P3 |
 | P5 | 广场占位（只放契约与空实现） | 是 |
@@ -338,7 +338,7 @@ ZXMS：
 | --- | --- | --- | --- |
 | 1 | 好友档里指向别的服的条目怎么处理 | 指向本服的按新编号重写；指向别的 ZXMS 或 ZXMOS 的保持原字符串不动 | 用户 |
 | 2 | 聊天历史是否随迁移搬 | 不搬：旧编号失效后历史按新编号接不上 | 用户 |
-| 3 | 691 是否另立 `batch` 表示「分批」语义 | 回执状态词统一用 `ok`（与第 3 节负载表一致）；若后续要实现「分批」语义再另起状态词，不复用 `ok` | 用户 |
+| 3 | 6036 是否另立 `batch` 表示「分批」语义 | 回执状态词统一用 `ok`（与第 3 节负载表一致）；若后续要实现「分批」语义再另起状态词，不复用 `ok` | 用户 |
 
 实施时按以下默认值执行，用户未单独提出时不另行确认：
 

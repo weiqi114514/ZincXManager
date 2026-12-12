@@ -12,8 +12,8 @@
 
 | 项目 | 数量 |
 | --- | --- |
-| 全部第三方包（合并去重后） | 49 |
-| MIT 许可证 | 45 |
+| 全部第三方包（合并去重后） | 61 |
+| MIT 许可证 | 55 |
 | Apache-2.0 许可证 | 3 |
 | BSD 风格许可证（ANGLE） | 1 |
 | 包元数据未标注许可证 | 2（见第四节，已在源码层面核对） |
@@ -21,9 +21,11 @@
 
 **本软件没有引入任何要求衍生作品一并开源的强传染性许可证组件。** 本软件自身的 GPL-2.0 是我们自己的选择，与第三方组件无关。
 
+数法：取 7 个有 `obj/project.assets.json` 的工程（客户端 / 服务端 / 插件API / 插件API生成器 / 共享层 / 聊天 / 测试）的还原结果，合并去重、只计 `libraries` 里 `type -eq 'package'` 的条目；`ZincXManagerLicTool` 没有 assets 文件，未计入；测试辅助工程 `tests\ZincXManagerLockProbe` 未引入额外包。
+
 ## 二、按许可证分组
 
-### 2.1 MIT（45 个）
+### 2.1 MIT（55 个）
 
 | 包名 | 版本 | 使用项目 |
 | --- | --- | --- |
@@ -52,24 +54,38 @@
 | Lib.Net.Http.EncryptedContentEncoding | 2.1.1 | 聊天 |
 | Lib.Net.Http.WebPush | 3.3.1 | 聊天 |
 | MicroCom.Runtime | 0.11.6 | 客户端 |
+| Microsoft.CodeAnalysis.Analyzers | 5.9.0 | 服务端、插件API生成器、测试 |
+| Microsoft.CodeAnalysis.Common | 5.12.0 | 服务端、插件API生成器、测试 |
+| Microsoft.CodeAnalysis.CSharp | 5.12.0 | 服务端、插件API生成器、测试 |
 | Microsoft.Data.Sqlite | 10.0.9 | 聊天 |
 | Microsoft.Data.Sqlite.Core | 10.0.9 | 聊天 |
-| Microsoft.DotNet.ILCompiler | 10.0.15 | 客户端、服务端 |
+| Microsoft.DotNet.ILCompiler | 10.0.15 | 客户端 |
 | Microsoft.Extensions.DependencyInjection.Abstractions | 8.0.0 | 客户端 |
 | Microsoft.Extensions.Logging.Abstractions | 8.0.0 | 客户端 |
 | Microsoft.IO.RecyclableMemoryStream | 3.0.1 | 客户端 |
-| Microsoft.NET.ILLink.Tasks | 10.0.15 | 客户端、服务端、共享层 |
-| runtime.win-x64.Microsoft.DotNet.ILCompiler | 10.0.15 | 客户端、服务端 |
+| Microsoft.NETCore.Platforms | 1.1.0 | 插件API生成器 |
+| Microsoft.NET.ILLink.Tasks | 10.0.15 | 共享层、客户端、插件API |
+| runtime.win-x64.Microsoft.DotNet.ILCompiler | 10.0.15 | 客户端 |
+| NETStandard.Library | 2.0.3 | 插件API生成器 |
 | SkiaSharp | 3.119.4 | 客户端 |
 | SkiaSharp.NativeAssets.Linux | 3.119.4 | 客户端 |
 | SkiaSharp.NativeAssets.macOS | 3.119.4 | 客户端 |
 | SkiaSharp.NativeAssets.WebAssembly | 3.119.4 | 客户端 |
 | SkiaSharp.NativeAssets.Win32 | 3.119.4 | 客户端 |
 | Standard.Licensing | 1.3.1 | 客户端、服务端、共享层、聊天、测试 |
+| System.Buffers | 4.6.1 | 插件API生成器 |
+| System.Collections.Immutable | 10.0.10 | 插件API生成器 |
 | System.Diagnostics.EventLog | 10.0.0 | 测试 |
+| System.Memory | 4.6.3 | 插件API生成器 |
+| System.Numerics.Vectors | 4.6.1 | 插件API生成器 |
+| System.Reflection.Metadata | 10.0.10 | 插件API生成器 |
+| System.Runtime.CompilerServices.Unsafe | 6.1.2 | 插件API生成器 |
 | System.ServiceProcess.ServiceController | 10.0.0 | 测试 |
-| System.Text.Encoding.CodePages | 10.0.0 | 测试 |
+| System.Text.Encoding.CodePages | 8.0.0 / 10.0.0 | 插件API生成器 / 测试 |
+| System.Threading.Tasks.Extensions | 4.6.3 | 插件API生成器 |
 | Tmds.DBus.Protocol | 0.94.1 | 客户端 |
+
+其中 `Microsoft.NETCore.Platforms` 1.1.0 与 `NETStandard.Library` 2.0.3 的 `.nuspec` 没有 `license` 字段，只有 `licenseUrl`（`fwlink/?LinkId=329770` 与 dotnet/standard 的 `LICENSE.TXT`），正文均为 MIT，故计入本节；其余 10 个新补的包 `license` 字段直接写 `MIT`。
 
 ### 2.2 Apache-2.0（3 个）
 
@@ -99,7 +115,7 @@ SQLite 本身已进入公共领域（public domain），不受版权限制。
 
 ## 四、两个包未在元数据里标注许可证
 
-下面两个包的 `.nuspec` 没有 `license` 字段，我们按包内容与上游项目做了核对：
+下面两个包的 `.nuspec` 既没有 `license` 字段、也没有 `licenseUrl`，我们按包内容与上游项目做了核对（另有 2 个只有 `licenseUrl`，正文是 MIT，已计入 2.1 末段）：
 
 | 包名 | 版本 | 核对结论 |
 | --- | --- | --- |
