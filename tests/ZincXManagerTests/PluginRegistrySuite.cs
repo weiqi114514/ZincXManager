@@ -379,7 +379,7 @@ public static class PluginRegistrySuite
         PluginRegistry.Stop();
     }
 
-    /// <summary>⑨ 上游编译失败：下游落成 WaitingDeps 并写「临时禁用：上游已关闭 prod」。</summary>
+    /// <summary>⑨ 上游编译失败：下游落成 WaitingDeps 并写「临时禁用：上游编译失败 prod（E130）」。</summary>
     private static void WaitingDeps(SuiteResult r, string root, string marker)
     {
         string pluginRoot = Path.Combine(root, "wait-root");
@@ -401,11 +401,11 @@ public static class PluginRegistrySuite
             consumer?.Kind.ToString() ?? "没找到");
         r.Add("等待前置：下游记下上游 id", consumer is not null && string.Equals(consumer.UpstreamId, "prod", StringComparison.Ordinal),
             consumer?.UpstreamId ?? "null");
-        r.Add("等待前置：原因记成 UpstreamClosed",
-            consumer is not null && consumer.Reason == WaitingReason.UpstreamClosed,
+        r.Add("等待前置：原因记成 UpstreamCompileFailed",
+            consumer is not null && consumer.Reason == WaitingReason.UpstreamCompileFailed,
             consumer?.Reason.ToString() ?? "null");
-        r.Add("等待前置：Describe 逐字「临时禁用：上游已关闭 prod」",
-            consumer is not null && string.Equals(consumer.Describe(), "临时禁用：上游已关闭 prod", StringComparison.Ordinal),
+        r.Add("等待前置：Describe 逐字「临时禁用：上游编译失败 prod（E130）」",
+            consumer is not null && string.Equals(consumer.Describe(), "临时禁用：上游编译失败 prod（E130）", StringComparison.Ordinal),
             consumer?.Describe() ?? "null");
         r.Note("[实测] 等待前置 " + (consumer?.Describe() ?? "null") + " / 上游 " + (producer?.Describe() ?? "null"));
 
@@ -1318,7 +1318,7 @@ public static class PluginRegistrySuite
         PluginDataStore badData = PluginDataStore.For("..");
         r.Add("数据面：非法 id 返回空路径且不可用", !badData.IsUsable && badData.Directory.Length == 0, badData.Reason);
 
-        // T12b 配置面：写读往返、只改已有键、中文名读 #中文名
+        // T12b 配置面：写读往返、只改已有键、中文名读 &中文名
         string configId = "cfgprobe" + Guid.NewGuid().ToString("N")[..6];
         string configPath = PluginPaths.ConfigFile(configId);
         Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
@@ -1338,7 +1338,7 @@ public static class PluginRegistrySuite
             File.Exists(configPath) ? File.ReadAllText(configPath, Encoding.UTF8) : "文件不存在");
         r.Add("配置面：改键不丢中文名",
             File.Exists(configPath)
-            && File.ReadAllText(configPath, Encoding.UTF8).Contains("端口=9090 #服务端口", StringComparison.Ordinal),
+            && File.ReadAllText(configPath, Encoding.UTF8).Contains("端口=9090 &服务端口", StringComparison.Ordinal),
             File.Exists(configPath) ? File.ReadAllText(configPath, Encoding.UTF8) : "文件不存在");
         r.Add("配置面：.tmp 中间文件不残留", !File.Exists(configPath + ".tmp"), "存在 .tmp");
         configStore.Set("新键", "值");
@@ -1443,7 +1443,7 @@ public static class PluginRegistrySuite
             && enterOutput.Contains("类型", StringComparison.Ordinal)
             && enterOutput.Contains("作用", StringComparison.Ordinal),
             Tail(enterOutput));
-        r.Add("config：配置表中文名读文件里的 #中文名、类型按值推断",
+        r.Add("配置表：中文名读旧写法 #中文名",
             enterOutput.Contains("服务端口", StringComparison.Ordinal)
             && enterOutput.Contains("数字", StringComparison.Ordinal)
             && enterOutput.Contains("字符串", StringComparison.Ordinal),
@@ -1460,6 +1460,16 @@ public static class PluginRegistrySuite
             string.Equals(store.Get("端口"), "9090", StringComparison.Ordinal), store.Get("端口") ?? "null");
         r.Add("config：改键的日志逐字带新值",
             setOutput.Contains("端口(服务端口)已设置为 9090", StringComparison.Ordinal), Tail(setOutput));
+
+        byte[] beforeRejectedSet = File.ReadAllBytes(configPath);
+        string rejectedOutput = CaptureConsole(() => ZxmsCommands.HandlePluginConfigLine("端口 50 %"));
+        r.Add("config：拒写输出原因且不报已设置",
+            rejectedOutput.Contains("端口 未写入：", StringComparison.Ordinal)
+            && rejectedOutput.Contains("[plugin:cleanone] 配置值", StringComparison.Ordinal)
+            && !rejectedOutput.Contains("已设置为", StringComparison.Ordinal)
+            && store.Get("端口") == "9090"
+            && beforeRejectedSet.SequenceEqual(File.ReadAllBytes(configPath)), Tail(rejectedOutput));
+        r.Note("[实测] 控制台拒写 " + Tail(rejectedOutput));
 
         string cnOutput = CaptureConsole(() => ZxmsCommands.HandlePluginConfigLine("名字 新名字"));
         r.Add("config：用中文名也能改键",

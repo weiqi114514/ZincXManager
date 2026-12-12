@@ -3,6 +3,7 @@ using System.Collections.Generic; // 提供 Dictionary、List、KeyValuePair
 using System.IO; // 提供 Path、File（Directory 与路径成员同名时写全名）
 using System.Text; // 提供 UTF8Encoding、StringBuilder
 using ZincXManager.PluginApi; // 提供 IPluginConfig
+using ZincXManagerShared.Config; // 提供 ZxmConfigSyntax
 using ZincXManagerShared.Logging; // 提供 Logger、LogLevel
 
 namespace ZincXManagerServer.Plugins;
@@ -11,7 +12,7 @@ namespace ZincXManagerServer.Plugins;
 /// 一个插件的配置面：一份 <c>Config/&lt;id&gt;.ini</c>，格式照站点 config.ini，整份读进内存，写盘先落 .tmp 再换名。
 /// </summary>
 /// <remarks>
-/// 一行一项 <c>键=值</c>，值后可以跟 <c> #中文名</c>（用于配置表显示，宿主不替插件造中文名）。
+/// 一行一项 <c>键=值</c>，值后可以跟 <c> &amp;中文名</c>（用于配置表显示，宿主不替插件造中文名）。
 /// 值一律按原样文本存取，宿主不解析成数字或布尔 —— 序列化由插件自己做。
 /// 同一个插件 id 全进程只有一份内存视图（<see cref="For"/> 缓存），所以插件的
 /// <c>ctx.Config</c> 与控制台 <c>config &lt;id&gt;</c> 看到的永远是同一份数据。
@@ -20,7 +21,6 @@ internal sealed class PluginConfigStore : IPluginConfig
 {
     private const string TempSuffix = ".tmp"; // 写盘的中间文件后缀
 
-    private const char CommentMark = '#'; // 值后面跟中文名的起始记号
     private const char Separator = '='; // 键与值的分隔符
 
     private static readonly object StoreMapGate = new(); // 保护下面那张缓存表
@@ -82,7 +82,7 @@ internal sealed class PluginConfigStore : IPluginConfig
         }
     }
 
-    /// <summary>取一个键的中文名（文件里写的 <c>#中文名</c>）；没写返回空串。</summary>
+    /// <summary>取一个键的中文名（文件里写的 <c>&amp;中文名</c>）；没写返回空串。</summary>
     /// <param name="key">键名。</param>
     internal string ChineseName(string key)
     {
@@ -142,19 +142,43 @@ internal sealed class PluginConfigStore : IPluginConfig
     /// <param name="value">原样文本值；换行会被压成空格，免得一个值把文件拆成两行。</param>
     public void Set(string key, string? value)
     {
+        if (!TrySet(key, value, out var reason))
+        {
+            Logger.Log(LogLevel.Warning, reason!);
+        }
+    }
+
+    /// <summary>尝试写入配置；拒写时返回原因，内存和文件保持不变。</summary>
+    /// <param name="key">键名。</param>
+    /// <param name="value">原样文本值；null 表示删除。</param>
+    /// <param name="reason">拒写原因；成功时为 null。</param>
+    internal bool TrySet(string key, string? value, out string? reason)
+    {
+        reason = null;
         if (!IsUsable)
         {
-            Logger.Log(LogLevel.Warning, $"[plugin] 插件 id 非法({_reason})，配置没有写入");
-            return;
+            reason = $"[plugin:{_id}] 插件 id 非法({_reason})，配置没有写入";
+            return false;
         }
 
         if (string.IsNullOrEmpty(key))
         {
-            Logger.Log(LogLevel.Warning, $"[plugin:{_id}] 配置项的键名是空的，没有写入");
-            return;
+            reason = $"[plugin:{_id}] 配置项的键名是空的，没有写入";
+            return false;
         }
 
         var flatKey = OneLine(key);
+        if (flatKey[0] is '#' or ';')
+        {
+            reason = $"[plugin:{_id}] 配置键不能以 # 或 ; 开头，换一个键名";
+            return false;
+        }
+        if (flatKey.Contains(Separator) || char.IsWhiteSpace(flatKey[0])
+            || char.IsWhiteSpace(flatKey[^1]))
+        {
+            reason = $"[plugin:{_id}] 配置键不能含 = 或首尾空白，换一个键名";
+            return false;
+        }
         if (value is null)
         {
             lock (_gate)
@@ -162,7 +186,7 @@ internal sealed class PluginConfigStore : IPluginConfig
                 Load();
                 if (!_values.Remove(flatKey))
                 {
-                    return;
+                    return true;
                 }
 
                 _order.Remove(flatKey);
@@ -171,10 +195,15 @@ internal sealed class PluginConfigStore : IPluginConfig
             }
 
             Logger.Log(LogLevel.Info, $"[plugin:{_id}] 配置项「{flatKey}」已删除");
-            return;
+            return true;
         }
 
         var flatValue = OneLine(value);
+        if (ContainsMetadataShape(flatValue))
+        {
+            reason = $"[plugin:{_id}] 配置值含 & 或 % 元数据写法，换一个值";
+            return false;
+        }
 
         lock (_gate)
         {
@@ -189,6 +218,51 @@ internal sealed class PluginConfigStore : IPluginConfig
         }
 
         Logger.Log(LogLevel.Info, $"[plugin:{_id}] 配置项「{flatKey}」已写入 {Path.GetFileName(_filePath)}");
+        return true;
+    }
+
+    /// <summary>检查会与中文名或范围标记混淆的文本形态。</summary>
+    private static bool ContainsMetadataShape(string text)
+    {
+        // 与解析器共用判据，避免拒写规则漏掉解析器仍兼容的旧写法。
+        if (ZxmConfigSyntax.FindMetaStart(text) >= 0)
+        {
+            return true;
+        }
+        if (LooksLikeLegacyHashName(text))
+        {
+            return true;
+        }
+        for (var index = 0; index < text.Length; index++)
+        {
+            if (text[index] == '%' && (index == 0 || char.IsWhiteSpace(text[index - 1])))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>判断值是否会被解析成旧写法的中文名。</summary>
+    internal static bool LooksLikeLegacyHashName(string value) => FindLegacyHashNameStart(value) >= 0;
+
+    /// <summary>定位旧写法中文名，使读盘与拒写使用相同判据。</summary>
+    private static int FindLegacyHashNameStart(string value)
+    {
+        // 只兼容末尾含汉字的名称，保留 #fff 色值与 #1 频道。
+        var start = value.LastIndexOf('#');
+        if (start > 0 && char.IsWhiteSpace(value[start - 1]))
+        {
+            foreach (var character in value[(start + 1)..])
+            {
+                if (character is >= '\u3400' and <= '\u4DBF' or >= '\u4E00' and <= '\u9FFF')
+                {
+                    return start;
+                }
+            }
+        }
+        return -1;
     }
 
     /// <summary>把一段文本压成一行：回车换行换成空格，免得破坏一项一行的文件结构。</summary>
@@ -237,7 +311,7 @@ internal sealed class PluginConfigStore : IPluginConfig
         Save(); // 读完立刻按规范格式回写：统一分隔符周围的空白，也顺手补回被删掉的行尾换行
     }
 
-    /// <summary>按 <c>键=值 #中文名</c> 逐行解析；读不懂的行跳过并留一条 Warn。</summary>
+    /// <summary>按 <c>键=值 &amp;中文名</c> 逐行解析；读不懂的行跳过并留一条 Warn。</summary>
     /// <param name="text">文件全文。</param>
     /// <remarks>调用方必须已持 <see cref="_gate"/>。</remarks>
     private void Parse(string text)
@@ -246,7 +320,7 @@ internal sealed class PluginConfigStore : IPluginConfig
         for (var index = 0; index < lines.Length; index++)
         {
             var line = lines[index].Trim();
-            if (line.Length == 0 || line[0] == CommentMark || line[0] == ';')
+            if (line.Length == 0 || line[0] == '#' || line[0] == ';')
             {
                 continue; // 空行与整行注释不算配置项
             }
@@ -290,24 +364,25 @@ internal sealed class PluginConfigStore : IPluginConfig
         }
     }
 
-    /// <summary>从「值 #中文名」里切出中文名，返回值本身。</summary>
+    /// <summary>从「值 &amp;中文名」里切出中文名，返回值本身。</summary>
     /// <param name="rest">等号之后那段原文。</param>
     /// <param name="value">切出来的值（两侧空白已去掉）。</param>
     /// <returns>中文名；没写返回空串。</returns>
     private static string FindChineseName(string rest, out string value)
     {
-        // 只认「空格 + #」：值里带 # 的词（比如 #1 频道）不会被当成中文名
-        for (var i = rest.Length - 1; i > 0; i--)
+        var start = ZxmConfigSyntax.FindMetaStart(rest);
+        if (start >= 0)
         {
-            if (rest[i] != CommentMark || !char.IsWhiteSpace(rest[i - 1]))
-            {
-                continue;
-            }
-
-            value = rest[..i].Trim();
-            return rest[(i + 1)..].Trim();
+            value = rest[..start].Trim();
+            return rest[(start + 1)..].Trim();
         }
 
+        var legacyStart = FindLegacyHashNameStart(rest);
+        if (legacyStart >= 0)
+        {
+            value = rest[..legacyStart].Trim();
+            return rest[(legacyStart + 1)..].Trim();
+        }
         value = rest.Trim();
         return string.Empty;
     }
@@ -352,7 +427,7 @@ internal sealed class PluginConfigStore : IPluginConfig
         }
     }
 
-    /// <summary>把内存视图拼成 config.ini 那样的文本：一行一项，值后带 <c> #中文名</c>（没写就不带）。</summary>
+    /// <summary>把内存视图拼成 config.ini 那样的文本：一行一项，值后带 <c> &amp;中文名</c>（没写就不带）。</summary>
     private string BuildText()
     {
         var sb = new StringBuilder();
@@ -363,13 +438,8 @@ internal sealed class PluginConfigStore : IPluginConfig
                 continue;
             }
 
-            sb.Append(key).Append(Separator).Append(value);
-            if (_chinese.TryGetValue(key, out var name) && name.Length > 0)
-            {
-                sb.Append(' ').Append(CommentMark).Append(name);
-            }
-
-            sb.Append('\n');
+            _chinese.TryGetValue(key, out var name);
+            sb.Append(ZxmConfigSyntax.BuildLine(key, value, name, null, null)).Append('\n');
         }
 
         return sb.ToString();

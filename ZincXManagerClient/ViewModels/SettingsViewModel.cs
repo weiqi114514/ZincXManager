@@ -214,7 +214,7 @@ public partial class SettingsViewModel : ViewModelBase
     {
         get
         {
-            // 显示版本用 InformationalVersion(a0.3.0);安装包内部用数字版本 0.3.0
+            // 显示版本用 InformationalVersion(b0.5.0);安装包内部用数字版本 0.5.0
             var attr = (System.Reflection.AssemblyInformationalVersionAttribute?)System.Attribute.GetCustomAttribute(
                 typeof(SettingsViewModel).Assembly, typeof(System.Reflection.AssemblyInformationalVersionAttribute));
             var info = attr?.InformationalVersion;
@@ -226,7 +226,7 @@ public partial class SettingsViewModel : ViewModelBase
             }
 
             var v = typeof(SettingsViewModel).Assembly.GetName().Version;
-            return v is null ? "a0.3.0" : "a" + v.ToString(3);
+            return v is null ? "b0.5.0" : "b" + v.ToString(3);
         }
     }
 

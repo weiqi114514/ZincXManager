@@ -138,6 +138,14 @@ internal sealed class PluginLoadContext : IDisposable
         core?.Unload();
     }
 
+    /// <summary>判断宿主与契约程序集名，统一编译引用和运行期路由的排除名单。</summary>
+    internal static bool IsHostAssembly(string? name) =>
+        string.Equals(name, "ZincXManagerServer", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "ZincXManagerOServer", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "ZincXManagerClient", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "ZincXManagerShared", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, ContractAssemblyName, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// 由包内 lib/ 登记的 dll 构造「程序集名 → 字节」映射，供运行期 Load 按需命中。
     /// <para>键 = 不带扩展名的程序集名（大小写不敏感，与 Load 的 TryGetValue 一致）；值 = dll 字节。</para>
@@ -154,7 +162,7 @@ internal sealed class PluginLoadContext : IDisposable
         foreach (string relative in source.Libraries)
         {
             string name = Path.GetFileNameWithoutExtension(relative);
-            if (name.Length == 0) continue;
+            if (name.Length == 0 || IsHostAssembly(name)) continue;
             byte[]? bytes = source.ReadLibrary(relative);
             if (bytes is null) continue; // 登记了但取不到字节：跳过，让运行期回落到默认上下文
             // 同名多份（lib/A.dll 与 lib/sub/A.dll）只认先登记的那份，后一份不覆盖
@@ -192,8 +200,8 @@ internal sealed class PluginLoadContext : IDisposable
         /// <returns>契约与未命中时 null（委托默认上下文）；lib 命中时插件自己的程序集。</returns>
         protected override Assembly? Load(AssemblyName assemblyName)
         {
-            // ① 契约名：必须回 null，否则各 ALC 各有一份类型实例，契约面直接碎掉
-            if (string.Equals(assemblyName.Name, ContractAssemblyName, StringComparison.Ordinal))
+            // 宿主与契约必须共用默认上下文，避免包内副本产生不同的类型身份。
+            if (IsHostAssembly(assemblyName.Name))
             {
                 return null;
             }

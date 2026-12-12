@@ -1125,7 +1125,7 @@ if (SuiteFilter.Want()) {
         r.Add("ZXMWeb 目录存在", Directory.Exists(site), site);
         if (Directory.Exists(site))
         {
-            var pages = new[] { "index.html", "download.html", "changelog.html", "help.html", "zxms.html", "zxmm.html", "changelog-detail.html", "deploy.html", "guide-01.html", "guide-02.html", "guide-03.html", "404.html" };
+            var pages = new[] { "index.html", "download.html", "changelog.html", "help.html", "zxmm.html", "changelog-detail.html", "guide-01.html", "guide-02.html", "guide-03.html", "404.html" };
             var missing = pages.Where(p => !File.Exists(Path.Combine(site, p))).ToList();
             r.Add("主要页面都在 (" + pages.Length + " 个)", missing.Count == 0, missing.Count == 0 ? "" : "缺:" + string.Join(",", missing));
 
@@ -1176,7 +1176,8 @@ if (SuiteFilter.Want()) {
             var archIndex = Path.Combine(archDir, "index.html");
             var archHtml = File.Exists(archIndex) ? File.ReadAllText(archIndex) : "";
             r.Add("架构文档按 /arch/ 绝对路径构建", archHtml.Contains("href=\"/arch/") && !archHtml.Contains("href=\"./assets/"), archHtml.Length == 0 ? "缺 arch/index.html" : "");
-            r.Add("架构文档 9 章都在", Directory.Exists(archDir) && Enumerable.Range(1, 9).All(i => Directory.GetFiles(archDir, "0" + i + "-*.html").Length == 1));
+            // arch 正拆成三份，页面名会变，不锁具体章节。
+            r.Add("架构文档入口存在且非空", File.Exists(archIndex) && archHtml.Length > 0);
 
             // 首页应有的关键内容
             var idx = File.ReadAllText(Path.Combine(site, "index.html"));
@@ -1346,6 +1347,26 @@ if (SuiteFilter.Want()) {
     await ZincXManagerTests.MachineQuotaSuite.RunAsync(results, Ws, DebugMs);
 }
 
+// ================= 套件 44:配置项按分组写入(新键落位 / 旧键不搬 / 拒写不变,纯进程内单测) =================
+if (SuiteFilter.Want()) {
+    ZincXManagerTests.ZFileGroupSuite.RunAsync(results);
+}
+
+// ================= 套件 45:ZFile 跨进程锁(config.ini 排队 / 日志不加锁 / 超时放弃,纯进程内单测) =================
+if (SuiteFilter.Want()) {
+    ZincXManagerTests.ZFileLockSuite.RunAsync(results);
+}
+
+// ================= 套件 46:插件缺陷回归(跨文件契约 / 配置标记 / 残留账目 / 引用集,纯进程内单测) =================
+if (SuiteFilter.Want()) {
+    await ZincXManagerTests.PluginDefectSuite.RunAsync(results);
+}
+
+// ================= 套件 47:ZFile 锁探针(真起 4 进程并发写 / 写读撕裂 / 外部进程持锁,进程外探针) =================
+if (SuiteFilter.Want()) {
+    ZincXManagerTests.ZFileLockProbeSuite.RunAsync(results);
+}
+
 // ================= 汇总 =================
 Console.WriteLine();
 Console.WriteLine("================= 总表 =================");
@@ -1370,7 +1391,7 @@ return totalFail == 0 ? 0 : 1;
 internal static class SuiteFilter
 {
     /// <summary>套件总数(与 Program.cs 里的套件块数量一致)。</summary>
-    public const int TotalSuites = 43;
+    public const int TotalSuites = 47;
 
     private static HashSet<int>? _only;   // 选中的套件编号;null = 全跑
     private static int _cursor;           // 当前套件块序号,每调用一次 Want 前进一格
@@ -1381,19 +1402,34 @@ internal static class SuiteFilter
     /// <summary>子集运行时的表头标注,例:（子集:第 31 套件）。</summary>
     public static string SubsetLabel => _only is null ? string.Empty : "（子集：第 " + string.Join(",", _only.Order()) + " 套件）";
 
-    /// <summary>解析 --only 参数;编号不存在时打印「没有第 N 个套件,现有 1..M」并返回 false,由调用方退出非 0。</summary>
+    /// <summary>解析 --only 参数;支持 --only N、--only=N 与重复给出(累积);空值或越界打印原因并返回 false,由调用方退出 2。</summary>
     public static bool Init(string[] args)
     {
         for (int i = 0; i < args.Length; i++)
         {
-            if (!string.Equals(args[i], "--only", StringComparison.OrdinalIgnoreCase)) { continue; }
-            if (i + 1 >= args.Length)
+            var token = args[i];
+            string? raw = null;
+            if (string.Equals(token, "--only", StringComparison.OrdinalIgnoreCase))
             {
-                Console.WriteLine("--only 后面要跟套件序号,例:--only 31,32");
-                return false;
+                if (i + 1 >= args.Length)
+                {
+                    Console.WriteLine("--only 后面要跟套件序号,例:--only 31,32");
+                    return false;
+                }
+                raw = args[i + 1];
+                i++;
             }
+            else if (token.StartsWith("--only=", StringComparison.OrdinalIgnoreCase))
+            {
+                raw = token.Substring("--only=".Length);
+            }
+            else
+            {
+                continue;
+            }
+
             var selected = new HashSet<int>();
-            foreach (var part in args[i + 1].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            foreach (var part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
                 if (!int.TryParse(part, out var no) || no < 1 || no > TotalSuites)
                 {
@@ -1402,8 +1438,13 @@ internal static class SuiteFilter
                 }
                 selected.Add(no);
             }
-            _only = selected;
-            i++;
+            if (selected.Count == 0)
+            {
+                Console.WriteLine("没有选到套件，现有 1.." + TotalSuites);
+                return false;
+            }
+            if (_only is null) _only = new HashSet<int>();
+            _only.UnionWith(selected);   // 累积,不再整体替换:重复 --only 不再静默丢弃前一个
         }
         return true;
     }

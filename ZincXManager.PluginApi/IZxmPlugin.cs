@@ -23,7 +23,7 @@ public interface IZxmPlugin
 
 /// <summary>
 /// 插件配置视图：一个插件一份文件 <c>Config/&lt;插件 id&gt;.ini</c>，宿主整份读进内存，插件读写的就是这一份。
-/// 文件一行一项 <c>键=值</c>，值后可以跟 <c> #中文名</c>（只用于控制台表格显示）；值按原样文本存取，
+/// 文件一行一项 <c>键=值</c>，值后可以跟 <c> &amp;中文名</c>（只用于控制台表格显示）；旧写法 <c> #中文名</c> 仍兼容读取。值按原样文本存取，
 /// 序列化由插件自己做，宿主不解析成数字或布尔。
 /// 有意不给泛型重载：契约面要窄，宿主不必认识插件自己的类型。
 /// </summary>
@@ -35,6 +35,7 @@ public interface IPluginConfig
     string? Get(string key);
 
     /// <summary>写一个键，写进去的是文本，宿主不解析。</summary>
+    /// <remarks>键或值不合规时宿主拒写并记日志，插件侧没有返回值可判。</remarks>
     /// <param name="key">键名。</param>
     /// <param name="value">值的文本；传 null 删除该键。</param>
     void Set(string key, string? value);

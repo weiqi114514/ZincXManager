@@ -51,12 +51,14 @@ internal sealed class PluginHost : IDisposable
     /// <param name="instance">插件入口实例。</param>
     /// <param name="dependencies">前置查询口。</param>
     /// <param name="proxyFactories">代理工厂表，可为 null（没有源生成器产物时）。</param>
+    /// <param name="imageBytes">程序集字节加包内 lib 字节，供 plugins mem 记账；宿主自己不知道就别传。</param>
     internal PluginHost(
         PluginManifest manifest,
         PluginLoadContext loadContext,
         IZxmPlugin instance,
         IPluginDependencySource dependencies,
-        IReadOnlyDictionary<string, Func<IPluginService, object>>? proxyFactories = null)
+        IReadOnlyDictionary<string, Func<IPluginService, object>>? proxyFactories = null,
+        long imageBytes = 0)
     {
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(loadContext);
@@ -67,6 +69,7 @@ internal sealed class PluginHost : IDisposable
         _loadContext = loadContext;
         _instance = instance;
         _dependencies = dependencies;
+        ImageBytes = imageBytes;
         _proxyFactories = proxyFactories ?? new Dictionary<string, Func<IPluginService, object>>(StringComparer.Ordinal);
         // F 版没有 api 世代号：身份只有 id 与显示名两面，契约面由 [assembly: Export] 的命名空间描述
         _identity = new PluginIdentity(manifest.Id, manifest.Name);
@@ -84,6 +87,21 @@ internal sealed class PluginHost : IDisposable
 
     /// <summary>Enter 返回的服务；未进入或已退出时为 null。</summary>
     internal IPluginService? Service => _service;
+
+    /// <summary>本宿主的装配上下文；只给注册表在卸载失败后记残留账目用，Exit 之后为 null。</summary>
+    internal PluginLoadContext? LoadContext
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _loadContext;
+            }
+        }
+    }
+
+    /// <summary>本宿主的体积口径（程序集字节 + 包内 lib 字节），plugins mem 报残留时要照样算。</summary>
+    internal long ImageBytes { get; }
 
     /// <summary>退出是否已开始。</summary>
     internal bool IsExiting

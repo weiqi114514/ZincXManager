@@ -86,6 +86,7 @@ internal static class PluginRegistry
     private static readonly Dictionary<string, (PluginManifest Manifest, PluginSource Source)> _closedZipSources = new(StringComparer.Ordinal); // 改名关闭的 zip：供 enable 找回原路径
     private static readonly Dictionary<string, PluginLoadContext> _loadContexts = new(StringComparer.Ordinal); // id → 装配上下文，供 plugins mem 报告存活
     private static readonly Dictionary<string, long> _imageSizes = new(StringComparer.Ordinal); // id → 程序集字节 + 包内 lib 字节，plugins mem 的体积口径
+    private static readonly List<ResidueEntry> _residues = new(); // 已卸载但没回收的实例：热重载换下旧宿主后靠它记账，弱引用不钉住 ALC
     private static string _root = string.Empty; // plugins 根目录绝对路径
     private static bool _started; // 已启动过：重复 Start 直接忽略
     private static int _lastPackageCount; // 最近一次扫描到多少个包，供 reload 汇报
@@ -241,7 +242,7 @@ internal static class PluginRegistry
         }
 
         DependencyGraphResult graph = DependencyGraph.Build(manifests);
-        ApplyGraphRejects(graph, closed, packages);
+        ApplyGraphRejects(graph);
 
         PluginCompiler compiler = new(pluginRoot);
         // Discover → Warmup → Load：先把能编的都并发编好（含写缓存），再按拓扑序逐个 Load。
@@ -366,6 +367,8 @@ internal static class PluginRegistry
             for (int i = _hosts.Count - 1; i >= 0; i--)
             {
                 PluginHost host = _hosts[i];
+                PluginLoadContext? context = host.LoadContext; // Exit 之后取不到，先在退出前抓住
+                long bytes = host.ImageBytes;
                 try
                 {
                     if (host.Exit())
@@ -377,6 +380,7 @@ internal static class PluginRegistry
                     {
                         host.State.Kind = PluginStateKind.Residue;
                         host.State.Detail = "退出后内存未释放";
+                        RecordResidueLocked(host.Id, context, bytes);
                         PluginDiagnostics.Record(host.Id, PluginErrors.UnloadResidue, host.State.Detail);
                     }
                 }
@@ -384,6 +388,7 @@ internal static class PluginRegistry
                 {
                     host.State.Kind = PluginStateKind.Residue;
                     host.State.Detail = ex.Message;
+                    RecordResidueLocked(host.Id, context, bytes);
                     Logger.Log(LogLevel.Error, $"[plugin] {host.Id} 退出时抛异常：{ex.Message}");
                     PluginDiagnostics.Record(host.Id, PluginErrors.UnloadResidue, ex.Message);
                 }
@@ -406,6 +411,16 @@ internal static class PluginRegistry
 
             _loadContexts.Clear();
             _imageSizes.Clear(); // 体积跟着装配上下文走：一起清，免得重扫后拿旧包的字节数算合计
+            if (preserveClosed)
+            {
+                // ReloadAll 走这条：残留账目必须跨过 Stop，否则重扫一次就把旧实例的账抹干净了
+                PurgeResiduesLocked();
+            }
+            else
+            {
+                _residues.Clear(); // 进程级停止：残留已无从回收，账目跟着进程走
+            }
+
             _lastPackageCount = 0;
             _started = false;
         }
@@ -634,6 +649,13 @@ internal static class PluginRegistry
             }
         }
 
+        if (WhyCannotActivate(id) is string reason)
+        {
+            Logger.Log(LogLevel.Warning, $"[plugin:{id}] 未进入：{reason}");
+            PrintStatus();
+            return;
+        }
+
         DeclInjection injection = DeclContract.Resolve(fresh, BuildProviders());
         if (!injection.Ready)
         {
@@ -818,7 +840,7 @@ internal static class PluginRegistry
             MarkRejected(id, code, detail);
         }
 
-        ApplyGraphRejects(graph, closed, packages);
+        ApplyGraphRejects(graph);
         keepOld &= ordered.Contains(targetId);
         return graph;
     }
@@ -843,7 +865,7 @@ internal static class PluginRegistry
 
     /// <summary>区分用户关闭与依赖等待。</summary>
     /// <remarks>
-    /// WaitingDeps 且原因属于缺前置、上游关闭或上游临时禁用时自动恢复；Stopped 与 StoppedForced 表示用户关闭。
+    /// WaitingDeps 且原因属于缺前置、上游关闭或上游未就绪时自动恢复；Stopped 与 StoppedForced 表示用户关闭。
     /// IsClosedLocked 检查 zip 的 .dis 与目录内存标记。只看状态不够：目录重扫后可能先变成 Discovered。
     /// </remarks>
     private static bool IsUserClosed(string id, PluginSource source, PluginState? state)
@@ -851,6 +873,73 @@ internal static class PluginRegistry
         // 重扫可能将目录插件记成 Discovered，仍要检查 IsClosedLocked；单看状态会误拉起。
         return IsPhysicallyClosed(id, source) || state?.Kind == PluginStateKind.StoppedForced
             || (state?.Kind == PluginStateKind.Stopped && state.Detail != MissingPackageDetail);
+    }
+
+    /// <summary>记一笔卸载残留；同一装配上下文只记一次。</summary>
+    /// <param name="id">插件 id。</param>
+    /// <param name="context">没回收的装配上下文，null 表示拿不到，不记。</param>
+    /// <param name="bytes">该实例的体积。</param>
+    private static void RecordResidueLocked(string id, PluginLoadContext? context, long bytes)
+    {
+        if (context is null)
+        {
+            return;
+        }
+
+        foreach (ResidueEntry entry in _residues)
+        {
+            if (entry.Reference.TryGetTarget(out PluginLoadContext? existing) && ReferenceEquals(existing, context))
+            {
+                return;
+            }
+        }
+
+        _residues.Add(new ResidueEntry(id, context, bytes));
+    }
+
+    /// <summary>清掉已经被回收的残留账目；调用方必须已持有 _gate。</summary>
+    private static void PurgeResiduesLocked() =>
+        _residues.RemoveAll(entry => !entry.Reference.TryGetTarget(out PluginLoadContext? context) || !context.IsAlive);
+
+    /// <summary>还没回收、又没被任何状态行代表的残留实例，按 id 合并体积。</summary>
+    /// <returns>id、体积、同 id 当前是否还有运行实例；调用方必须已持有 _gate。</returns>
+    private static List<(string Id, long Bytes, bool Running)> ResiduesOutsideStatesLocked()
+    {
+        PurgeResiduesLocked();
+        var sizes = new Dictionary<string, long>(StringComparer.Ordinal); // id → 全部残留实例体积
+        var running = new HashSet<string>(StringComparer.Ordinal); // 同 id 是否还有运行实例
+        foreach (ResidueEntry entry in _residues)
+        {
+            if (!entry.Reference.TryGetTarget(out PluginLoadContext? context) || !context.IsAlive)
+            {
+                continue; // 真回收了就不再算残留，账目随 Purge 一起消失
+            }
+
+            if (_loadContexts.TryGetValue(entry.Id, out PluginLoadContext? current) && ReferenceEquals(current, context))
+            {
+                continue; // 这个上下文就是当前实例，状态行已经在报它
+            }
+
+            if (_states.Any(state => string.Equals(state.Id, entry.Id, StringComparison.Ordinal)
+                    && state.Kind == PluginStateKind.Residue))
+            {
+                continue; // 用户关闭后的残留已有状态行，别重复列
+            }
+
+            sizes[entry.Id] = sizes.TryGetValue(entry.Id, out long sum) ? sum + entry.Bytes : entry.Bytes;
+            if (_hosts.Any(host => string.Equals(host.Id, entry.Id, StringComparison.Ordinal)))
+            {
+                running.Add(entry.Id);
+            }
+        }
+
+        var result = new List<(string Id, long Bytes, bool Running)>(sizes.Count);
+        foreach ((string id, long bytes) in sizes)
+        {
+            result.Add((id, bytes, running.Contains(id)));
+        }
+
+        return result;
     }
 
     /// <summary>plugins mem：只列还占着内存的插件；已关闭且已回收的不列也不计入合计。</summary>
@@ -867,13 +956,7 @@ internal static class PluginRegistry
         }
 
         IReadOnlyList<PluginState> states = States;
-        if (states.Count == 0)
-        {
-            Logger.Log(LogLevel.Info, "[plugin] 没有发现插件");
-            return;
-        }
-
-        List<string> rows = new(states.Count);
+        List<string> rows = new(states.Count + 2);
         long total = 0;
         foreach (PluginState state in states)
         {
@@ -905,9 +988,22 @@ internal static class PluginRegistry
             rows.Add($"  {state.Id,-12} {FormatSize(bytes)}   {ResidueNotice}");
         }
 
+        // 热重载换下的旧实例不在状态表里：单靠状态行永远看不到它，这里按残留表补行
+        List<(string Id, long Bytes, bool Running)> residues;
+        lock (_gate)
+        {
+            residues = ResiduesOutsideStatesLocked();
+        }
+
+        foreach ((string id, long bytes, bool running) in residues)
+        {
+            total += bytes;
+            rows.Add($"  {id,-12} {FormatSize(bytes)}   {ResidueNotice}" + (running ? "（旧实例）" : string.Empty));
+        }
+
         if (rows.Count == 0)
         {
-            Logger.Log(LogLevel.Info, "[plugin] 没有占着内存的插件");
+            Logger.Log(LogLevel.Info, states.Count == 0 ? "[plugin] 没有发现插件" : "[plugin] 没有占着内存的插件");
             return;
         }
 
@@ -940,7 +1036,7 @@ internal static class PluginRegistry
         Logger.Log(LogLevel.Info, string.Join('\n', lines), LogLayout.NewLine);
     }
 
-    /// <summary>体积文案：整 MB 一位小数；不足 0.1 MB 时退到 KB，不打出「0.0 MB」这种没信息量的行。</summary>
+    /// <summary>体积文案：整 MB 一位小数；不足 0.05 MB 时退到 KB，不打出「0.0 MB」这种没信息量的行。</summary>
     /// <param name="bytes">字节数。</param>
     private static string FormatSize(long bytes)
     {
@@ -1119,7 +1215,8 @@ internal static class PluginRegistry
             return;
         }
 
-        if (!ClosePackage(id, source))
+        CloseOutcome outcome = ClosePackage(id, source);
+        if (outcome == CloseOutcome.Failed)
         {
             PrintStatus();
             return;
@@ -1137,12 +1234,32 @@ internal static class PluginRegistry
                 {
                     state.Kind = force ? PluginStateKind.StoppedForced : PluginStateKind.Stopped;
                     state.ErrorCode = null;
-                    state.Detail = "物理关闭：包已改名为 " + DisabledSuffix;
+                    state.Detail = outcome == CloseOutcome.AlreadyClosed
+                        ? "已关闭：包此前已是 " + DisabledSuffix
+                        : source.Kind == PluginSourceKind.Zip
+                            ? "物理关闭：包已改名为 " + DisabledSuffix
+                            : "内存态关闭：目录形态不能改名";
                 }
             }
         }
         else
         {
+            if (!force)
+            {
+                lock (_gate)
+                {
+                    PluginState? state = TryFindStateLocked(id);
+                    if (state is not null && string.IsNullOrEmpty(state.Detail))
+                    {
+                        state.Detail = outcome == CloseOutcome.AlreadyClosed
+                            ? "已关闭：包此前已是 " + DisabledSuffix
+                            : source.Kind == PluginSourceKind.Zip
+                                ? "物理关闭：包已改名为 " + DisabledSuffix
+                                : "内存态关闭：目录形态不能改名";
+                    }
+                }
+            }
+
             bool freed = stopped[0].Freed;
             Logger.Log(freed ? LogLevel.Info : LogLevel.Warning,
                 $"[plugin] {id} 已{(force ? "强制" : "")}关闭" + (freed ? "" : "，但装配上下文未回收"));
@@ -1241,8 +1358,8 @@ internal static class PluginRegistry
     /// <summary>把包物理置为关闭：zip 改名为 <c>xxx.zip.dis</c>；目录形态改不了名，只记内存态。</summary>
     /// <param name="id">插件 id。</param>
     /// <param name="source">已登记的包来源。</param>
-    /// <returns>true 表示可以继续卸载；false 表示已打印原因，调用方就此收手。</returns>
-    private static bool ClosePackage(string id, PluginSource source)
+    /// <returns>关闭结果；<see cref="CloseOutcome.Failed"/> 时已打印原因，调用方就此收手。</returns>
+    private static CloseOutcome ClosePackage(string id, PluginSource source)
     {
         if (source.Kind != PluginSourceKind.Zip)
         {
@@ -1252,33 +1369,55 @@ internal static class PluginRegistry
             }
 
             Logger.Log(LogLevel.Info, $"[plugin] {id} 是目录形态的包，不能改名，已标记内存态关闭");
-            return true;
+            return CloseOutcome.Closed;
         }
 
         string path = source.Location;
         string disabledPath = path + DisabledSuffix;
         if (File.Exists(disabledPath))
         {
+            // 外部已经改过名：关闭的目标状态已经达成，实例照常要停，不能把命令吞在半路
+            lock (_gate)
+            {
+                if (_manifests.TryGetValue(id, out PluginManifest? manifest))
+                {
+                    _closedZipSources[id] = (manifest, source);
+                }
+            }
+
             Logger.Log(LogLevel.Info, $"[plugin] {id} 的包已经是关闭状态：{Path.GetFileName(disabledPath)}");
-            return false;
+            return CloseOutcome.AlreadyClosed;
         }
 
         if (!File.Exists(path))
         {
             Logger.Log(LogLevel.Warning, $"[plugin] {id} 的包不见了：{path}");
-            return false;
+            return CloseOutcome.Failed;
         }
 
         if (!TryMovePackage(path, disabledPath, out string detail))
         {
             Logger.Log(LogLevel.Error, $"[plugin] {id} 改名失败：{detail}");
-            return false;
+            return CloseOutcome.Failed;
         }
 
         lock (_gate) _closedZipSources[id] = (_manifests[id], source);
 
         Logger.Log(LogLevel.Info, $"[plugin] {id} 已改名为 {Path.GetFileName(disabledPath)}");
-        return true;
+        return CloseOutcome.Closed;
+    }
+
+    /// <summary>关闭包的结果。</summary>
+    private enum CloseOutcome
+    {
+        /// <summary>本次已把包置为关闭态（zip 改名成功或目录记下内存标记）。</summary>
+        Closed,
+
+        /// <summary>包此前已经是关闭态（外部改过名），实例仍需卸载。</summary>
+        AlreadyClosed,
+
+        /// <summary>关闭失败，调用方就此收手。</summary>
+        Failed,
     }
 
     /// <summary>把包装回原名；已经开着就当没事。</summary>
@@ -1445,6 +1584,9 @@ internal static class PluginRegistry
         var results = new List<(string, bool)>(victims.Count);
         foreach (PluginHost host in victims)
         {
+            // Exit 会把 _loadContext 置空：没回收的那份上下文与体积必须赶在退出前抓住
+            PluginLoadContext? context = host.LoadContext;
+            long bytes = host.ImageBytes;
             bool freed;
             try
             {
@@ -1459,6 +1601,12 @@ internal static class PluginRegistry
 
             if (!freed)
             {
+                // 重载会立刻用新实例覆盖状态行与 _loadContexts：不在这里记账，旧 ALC 就没人再提
+                lock (_gate)
+                {
+                    RecordResidueLocked(host.Id, context, bytes);
+                }
+
                 PluginDiagnostics.Record(host.Id, PluginErrors.UnloadResidue, "退出后内存未释放");
             }
 
@@ -1479,6 +1627,8 @@ internal static class PluginRegistry
     /// </remarks>
     private static bool DiscardFailedHost(PluginHost host)
     {
+        PluginLoadContext? context = host.LoadContext; // Exit 之后取不到
+        long bytes = host.ImageBytes;
         bool recycled;
         try
         {
@@ -1494,6 +1644,11 @@ internal static class PluginRegistry
         {
             // 真没收回来的就留着账目：plugins mem 会照实列成「已关闭但未回收」并计入合计，
             // 摘掉条目等于把占着的内存藏起来，宁可多一行也不要假数字
+            lock (_gate)
+            {
+                RecordResidueLocked(host.Id, context, bytes);
+            }
+
             Logger.Log(LogLevel.Warning, $"[plugin] {host.Id} 进入失败后装配上下文未回收，重启后彻底卸载");
             return false;
         }
@@ -1765,40 +1920,101 @@ internal static class PluginRegistry
         }
     }
 
-    private static void ApplyGraphRejects(DependencyGraphResult graph, HashSet<string> closed,
-        IReadOnlyDictionary<string, PluginGateResult> packages)
+    private static void ApplyGraphRejects(DependencyGraphResult graph)
     {
         foreach (GraphReject reject in graph.Rejects)
         {
-            if (packages.TryGetValue(reject.Id, out PluginGateResult? targetGate)
-                && FirstClosedRequirement(targetGate.Manifest!, closed) is string closedUpstream)
+            _ = WhyCannotActivate(reject.Id);
+        }
+    }
+
+    /// <summary>统一判定所有激活入口；返回拒绝文案，允许激活时返回空值。判定只更新内存状态。</summary>
+    private static string? WhyCannotActivate(string id)
+    {
+        var manifests = new List<PluginManifest>();
+        var closed = SnapshotClosedZipIds();
+        Dictionary<string, PluginGateResult> packages;
+        PluginManifest manifest;
+        bool hosted;
+        lock (_gate)
+        {
+            hosted = TryFindHostLocked(id) is not null;
+            packages = new Dictionary<string, PluginGateResult>(_gates, StringComparer.Ordinal);
+            if (!packages.TryGetValue(id, out PluginGateResult? targetGate) || !targetGate.Passed)
             {
-                MarkWaitingUpstream(reject.Id, closedUpstream, WaitingReason.UpstreamClosed);
-                continue;
+                return TryFindStateLocked(id)?.Describe() ?? $"没有这个插件：{id}";
             }
 
-            if (reject.UpstreamId is string failedUpstream
+            manifest = targetGate.Manifest!;
+            foreach ((string candidateId, PluginGateResult gate) in packages)
+            {
+                if (!gate.Passed) continue;
+                if (candidateId != id && IsUserClosed(candidateId, gate.Source!, TryFindStateLocked(candidateId)))
+                {
+                    closed.Add(candidateId);
+                    continue;
+                }
+
+                manifests.Add(gate.Manifest!);
+            }
+        }
+
+        DependencyGraphResult graph = DependencyGraph.Build(manifests);
+        if (graph.RejectOf(id) is GraphReject reject)
+        {
+            PluginState refusal;
+            if (FirstClosedRequirement(manifest, closed) is string closedUpstream)
+            {
+                refusal = new PluginState(id, PluginStateKind.WaitingDeps) { UpstreamId = closedUpstream, Reason = WaitingReason.UpstreamClosed };
+                if (!hosted) MarkWaitingUpstream(id, closedUpstream, WaitingReason.UpstreamClosed);
+            }
+            else if (reject.UpstreamId is string failedUpstream
                 && packages.TryGetValue(failedUpstream, out PluginGateResult? failedGate) && !failedGate.Passed)
             {
-                MarkWaitingUpstream(reject.Id, failedUpstream, WaitingReason.UpstreamTemporarilyDisabled);
-                continue;
+                refusal = new PluginState(id, PluginStateKind.WaitingDeps) { UpstreamId = failedUpstream, Reason = WaitingReason.UpstreamTemporarilyDisabled };
+                if (!hosted) MarkWaitingUpstream(id, failedUpstream, WaitingReason.UpstreamTemporarilyDisabled);
             }
-            if (reject.TemporarilyDisabled)
+            else if (reject.TemporarilyDisabled)
             {
-                MarkWaitingDeps(reject);
-                continue;
+                refusal = new PluginState(id, PluginStateKind.WaitingDeps)
+                {
+                    UpstreamId = reject.UpstreamId, UpstreamVersion = reject.UpstreamVersion, RequiredVersion = reject.RequiredVersion,
+                    Reason = reject.ErrorCode == PluginErrors.DependencyRange ? WaitingReason.VersionMismatch : WaitingReason.MissingUpstream,
+                };
+                if (!hosted) MarkWaitingDeps(reject);
+            }
+            else if (reject.ErrorCode == PluginErrors.DependencyMissing && manifest.Requires.FirstOrDefault(requirement =>
+                graph.RejectOf(requirement.Id)?.ErrorCode == PluginErrors.DependencyMissing) is { } blocked)
+            {
+                refusal = new PluginState(id, PluginStateKind.WaitingDeps) { UpstreamId = blocked.Id, Reason = WaitingReason.UpstreamTemporarilyDisabled };
+                if (!hosted) MarkWaitingUpstream(id, blocked.Id, WaitingReason.UpstreamTemporarilyDisabled);
+            }
+            else
+            {
+                refusal = new PluginState(id, PluginStateKind.Rejected) { ErrorCode = reject.ErrorCode };
+                if (!hosted) MarkRejected(id, reject.ErrorCode, reject.Reason);
             }
 
-            if (reject.ErrorCode == PluginErrors.DependencyMissing &&
-                packages[reject.Id].Manifest!.Requires.FirstOrDefault(requirement =>
-                    graph.RejectOf(requirement.Id)?.ErrorCode == PluginErrors.DependencyMissing) is { } blocked)
-            {
-                MarkWaitingUpstream(reject.Id, blocked.Id, WaitingReason.UpstreamTemporarilyDisabled);
-                continue;
-            }
-
-            MarkRejected(reject.Id, reject.ErrorCode, reject.Reason);
+            return refusal.Describe();
         }
+
+        lock (_gate)
+        {
+            foreach (PluginRequirement requirement in manifest.Requires)
+            {
+                if (TryFindHostLocked(requirement.Id) is not null) continue;
+                WaitingReason reason = TryFindStateLocked(requirement.Id)?.Kind switch
+                {
+                    PluginStateKind.CompileFailed => WaitingReason.UpstreamCompileFailed,
+                    PluginStateKind.WaitingDeps => WaitingReason.UpstreamTemporarilyDisabled,
+                    _ => WaitingReason.UpstreamClosed,
+                };
+                if (!hosted) MarkWaitingUpstream(id, requirement.Id, reason);
+                return new PluginState(id, PluginStateKind.WaitingDeps) { UpstreamId = requirement.Id, Reason = reason }.Describe();
+            }
+        }
+
+        return null;
     }
 
     private static void MarkWaitingUpstream(string id, string upstream, WaitingReason reason)
@@ -1900,6 +2116,12 @@ internal static class PluginRegistry
             manifestPath = _gates[id].ManifestPath;
         }
 
+        if (WhyCannotActivate(id) is string reason)
+        {
+            Logger.Log(LogLevel.Warning, $"[plugin:{id}] 未进入：{reason}");
+            return;
+        }
+
         DeclInjection injection = DeclContract.Resolve(manifest, BuildProviders());
         if (!injection.Ready)
         {
@@ -1989,6 +2211,12 @@ internal static class PluginRegistry
         // 字节取自包来源本身：zip 与目录一条路，不需要解包目录
         IReadOnlyDictionary<string, byte[]> libMap = PluginLoadContext.BuildLibMap(source);
         var loadContext = new PluginLoadContext(manifest.Id, libMap);
+        long imageBytes = assemblyBytes.Length;
+        foreach (byte[] library in libMap.Values)
+        {
+            imageBytes += library.Length; // 包内 lib 也压在插件自己的装配上下文里，算进体积
+        }
+
         try
         {
             Assembly assembly = loadContext.LoadFromBytes(assemblyBytes);
@@ -1997,7 +2225,7 @@ internal static class PluginRegistry
             {
                 errorCode = entry.ErrorCode ?? PluginErrors.EntryMissing;
                 detail = entry.Detail ?? "入口不可用";
-                loadContext.Unload();
+                UnloadOrRecord(manifest.Id, loadContext, imageBytes);
                 return null;
             }
 
@@ -2006,7 +2234,7 @@ internal static class PluginRegistry
             {
                 errorCode = PluginErrors.ProxyMismatch;
                 detail = mismatch;
-                loadContext.Unload();
+                UnloadOrRecord(manifest.Id, loadContext, imageBytes);
                 return null;
             }
 
@@ -2014,7 +2242,7 @@ internal static class PluginRegistry
             {
                 errorCode = PluginErrors.EntryNotConstructible;
                 detail = $"入口实例不是 IZxmPlugin：{entry.EntryType.FullName}";
-                loadContext.Unload();
+                UnloadOrRecord(manifest.Id, loadContext, imageBytes);
                 return null;
             }
 
@@ -2022,27 +2250,40 @@ internal static class PluginRegistry
             detail = string.Empty;
 
             // 记一份装配上下文：宿主自己不暴露 ALC，而 plugins mem 要如实回答「装了没回收」，只有这里拿得到
-            long imageBytes = assemblyBytes.Length;
-            foreach (byte[] library in libMap.Values)
-            {
-                imageBytes += library.Length; // 包内 lib 也压在插件自己的装配上下文里，算进体积
-            }
-
             lock (_gate)
             {
                 _loadContexts[manifest.Id] = loadContext;
                 _imageSizes[manifest.Id] = imageBytes;
             }
 
-            return new PluginHost(manifest, loadContext, instance, _dependencies, ReadProxyFactories(assembly));
+            return new PluginHost(manifest, loadContext, instance, _dependencies, ReadProxyFactories(assembly), imageBytes);
         }
         catch (Exception ex)
         {
             // 载入期异常（缺依赖程序集、构造抛错…）同样要收住，否则一个坏包能把整轮启动带崩
             errorCode = PluginErrors.EnterFailed;
             detail = $"{ex.GetType().Name}：{ex.Message}";
-            loadContext.Unload();
+            UnloadOrRecord(manifest.Id, loadContext, imageBytes);
             return null;
+        }
+    }
+
+    /// <summary>卸载失败路径：真没回收就记一笔残留，不让它从账目里消失。</summary>
+    /// <param name="id">插件 id。</param>
+    /// <param name="loadContext">要卸载的装配上下文。</param>
+    /// <param name="bytes">该实例体积。</param>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void UnloadOrRecord(string id, PluginLoadContext loadContext, long bytes)
+    {
+        loadContext.Unload();
+        if (!loadContext.IsAlive)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            RecordResidueLocked(id, loadContext, bytes);
         }
     }
 
@@ -2358,23 +2599,35 @@ internal static class PluginRegistry
         }
 
         IReadOnlyList<PluginState> states = States;
-        if (states.Count == 0)
+        List<(string Id, long Bytes, bool Running)> residues;
+        lock (_gate)
+        {
+            residues = ResiduesOutsideStatesLocked();
+        }
+
+        if (states.Count == 0 && residues.Count == 0)
         {
             Logger.Log(LogLevel.Info, "[plugin] 没有发现插件");
             return;
         }
 
-        string[] lines = new string[states.Count];
-        for (int i = 0; i < states.Count; i++)
+        List<string> lines = new(states.Count + residues.Count);
+        foreach (PluginState state in states)
         {
-            PluginState state = states[i];
             string status = state.Detail == MissingPackageDetail
                 ? $"{state.Describe()}：{state.Detail}"
                 : state.Kind == PluginStateKind.Running && !PackageOnDisk(state.Id)
                     ? $"{state.Describe()}：{OrphanNotice}"
                     : state.Describe();
-            lines[i] = $"[plugin] {state.Id} {VersionOf(state.Id)} {status}"
-                + (HotReloadOf(state.Id) ? string.Empty : " (不热更)");
+            lines.Add($"[plugin] {state.Id} {VersionOf(state.Id)} {status}"
+                + (HotReloadOf(state.Id) ? string.Empty : " (不热更)"));
+        }
+
+        // 状态表会随重载被新实例整行替换，旧实例只能从这里补一行，否则服主看不到残留
+        foreach ((string id, long bytes, bool running) in residues)
+        {
+            string detail = running ? $"旧实例，仍在运行，{FormatSize(bytes)}" : $"旧实例，{FormatSize(bytes)}";
+            lines.Add($"[plugin] {id} {VersionOf(id)} {ResidueNotice}（{detail}）");
         }
 
         Logger.Log(LogLevel.Info, string.Join('\n', lines), LogLayout.NewLine);
@@ -2421,6 +2674,24 @@ internal static class PluginRegistry
         {
             return !_manifests.TryGetValue(id, out PluginManifest? manifest) || manifest.HotReload;
         }
+    }
+
+    /// <summary>一笔卸载残留：插件 id、装配上下文弱引用、体积。</summary>
+    /// <remarks>必须用弱引用：残留表自己持强引用就会把 ALC 钉死，永远回收不掉，IsAlive 也就永远为真。</remarks>
+    private sealed class ResidueEntry
+    {
+        internal ResidueEntry(string id, PluginLoadContext context, long bytes)
+        {
+            Id = id;
+            Reference = new WeakReference<PluginLoadContext>(context);
+            Bytes = bytes;
+        }
+
+        internal string Id { get; }
+
+        internal WeakReference<PluginLoadContext> Reference { get; }
+
+        internal long Bytes { get; }
     }
 
     /// <summary>宿主的前置查询口：只读注册表，不反向依赖宿主。</summary>

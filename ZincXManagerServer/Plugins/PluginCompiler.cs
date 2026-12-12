@@ -44,7 +44,7 @@ internal sealed class PluginCompileResult
 
 /// <summary>
 /// 源码编译管线：把插件包里的 .cs 编成内存程序集。
-/// <para>十步顺序固定（§7）：收集 files[] → 通道检查 → sourceHash → 查缓存 → 每文件语法树 → 编译取诊断 → 注入面收敛 → Emit → 写缓存 → 返回字节。</para>
+/// <para>十步顺序固定（§7）：通道检查 → 收集 files[] → sourceHash → 查缓存 → 每文件语法树 → 编译取诊断 → 注入面收敛 → Emit → 写缓存 → 返回字节。</para>
 /// <para>本类不判断包该不该加载，也不实例化插件；没有限额、超时与禁用 API 扫描（F 版删净）。</para>
 /// </summary>
 internal sealed class PluginCompiler
@@ -144,7 +144,13 @@ internal sealed class PluginCompiler
 
         try
         {
-            // 第 1 步：收集清单声明的源码。包已整包读进内存，这里取不到只可能是清单写了包外的路径
+            // 先判通道，避免程序集未登记为源码时掩盖 E144。
+            if (IsChannelMixed(manifest, source, out string? channelDetail))
+            {
+                return Fail(manifest.Id, PluginErrors.ChannelMixed, channelDetail!, stopwatch);
+            }
+
+            // 第 2 步：收集清单声明的源码。包已整包读进内存，这里取不到只可能是清单写了包外的路径
             List<(string Path, string Text)> files;
             if (!CollectSources(manifest, source, manifestPath, out files, out PluginCompileResult? collectFailure))
             {
@@ -154,14 +160,11 @@ internal sealed class PluginCompiler
                 return collectFailure;
             }
 
-            // 第 2 步：通道混用。清单声明的源码与包内 lib/ 同名声明互斥
-            if (IsChannelMixed(manifest, source, out string? channelDetail))
-            {
-                return Fail(manifest.Id, PluginErrors.ChannelMixed, channelDetail!, stopwatch);
-            }
+            // 指纹与元数据引用共用落地时读取的字节，避免同版本替换后命中错误缓存。
+            ContractReferenceResult contractResult = _contractReference.Value;
 
             // 第 3 步：源码哈希
-            string sourceHash = ComputeSourceHash(manifest, source, manifestPath, files, injectedDecls);
+            string sourceHash = ComputeSourceHash(manifest, source, manifestPath, files, injectedDecls, contractResult.Fingerprint);
             token.ThrowIfCancellationRequested();
 
             // 第 4 步：查缓存
@@ -227,7 +230,6 @@ internal sealed class PluginCompiler
             }
 
             // 第 6 步：建编译并取诊断
-            ContractReferenceResult contractResult = _contractReference.Value;
             if (contractResult.Reference is null)
             {
                 return Fail(manifest.Id, PluginErrors.CompileError, contractResult.FailureDetail ?? "契约程序集不可用，无法编译插件", stopwatch);
@@ -239,6 +241,7 @@ internal sealed class PluginCompiler
             references.AddRange(FrameworkReferences.Value.Items);
             foreach (string relative in source.Libraries)
             {
+                if (PluginLoadContext.IsHostAssembly(Path.GetFileNameWithoutExtension(relative))) continue;
                 byte[]? libraryBytes = source.ReadLibrary(relative);
                 if (libraryBytes is null) continue;
                 // lib/ 里的 dll 就是编译依据：插件源码能 using 它们，才谈得上运行期按包加载自己那份
@@ -428,7 +431,8 @@ internal sealed class PluginCompiler
         PluginSource source,
         string manifestPath,
         List<(string Path, string Text)> files,
-        IReadOnlyList<string> injectedDecls)
+        IReadOnlyList<string> injectedDecls,
+        string contractFingerprint)
     {
         var builder = new StringBuilder(); // 逐段拼，段间用显式分隔符防拼接歧义
         builder.Append("--files--\n");
@@ -454,6 +458,8 @@ internal sealed class PluginCompiler
 
         builder.Append("--manifest--\n");
         builder.Append(source.ReadText(manifestPath) ?? string.Empty).Append('\n');
+        // 契约程序集字节：换 PluginApi.dll 会改变插件可见的类型面，同名同版本替换也必须让缓存失效
+        builder.Append("--contract--\n").Append(contractFingerprint).Append('\n');
         // 宿主 loader 契约版本；宿主语义变化时缓存必须全失效。T9 复核。
         builder.Append("--loader--\n").Append(PluginGate.LoaderVersion).Append('\n');
         // 宿主版本：换 ZXMS 版本后旧缓存必须失效，否则劣化写法编出的字节会跟着升级活下来（T9）
@@ -834,7 +840,7 @@ internal sealed class PluginCompiler
     }
 
     /// <summary>契约程序集引用的解析结果：失败时引用为 null，原因写进 FailureDetail。</summary>
-    private readonly record struct ContractReferenceResult(MetadataReference? Reference, string? FailureDetail);
+    private readonly record struct ContractReferenceResult(MetadataReference? Reference, string? FailureDetail, string Fingerprint);
 
     /// <summary>
     /// 把契约程序集落到 plugins/.tools 并建引用。目录只读时回落宿主目录；两处都不可用只回原因不抛，
@@ -843,47 +849,61 @@ internal sealed class PluginCompiler
     private static ContractReferenceResult EnsureContractReference(string pluginRoot)
     {
         string sourcePath = Path.Combine(AppContext.BaseDirectory, ContractFileName);
-        if (!File.Exists(sourcePath))
-        {
-            string missing = $"宿主目录里找不到契约程序集：{sourcePath}";
-            Logger.Log(LogLevel.Error, $"[plugin] 契约程序集不可用：{missing}");
-            return new ContractReferenceResult(null, $"契约程序集不可用：{missing}");
-        }
-
         string preferredDirectory = Path.Combine(pluginRoot, ".tools");
-        if (TryStageContract(sourcePath, preferredDirectory, out string? preferredDetail, out MetadataReference? preferredReference))
+        if (TryStageContract(sourcePath, preferredDirectory, out string? preferredDetail,
+            out MetadataReference? preferredReference, out string preferredFingerprint))
         {
-            return new ContractReferenceResult(preferredReference, null);
+            return new ContractReferenceResult(preferredReference, null, preferredFingerprint);
         }
 
         Logger.Log(LogLevel.Warning, $"[plugin] plugins/.tools 不可写，改用宿主目录：{preferredDetail}");
-        if (TryStageContract(sourcePath, AppContext.BaseDirectory, out string? fallbackDetail, out MetadataReference? fallbackReference))
+        if (TryStageContract(sourcePath, AppContext.BaseDirectory, out string? fallbackDetail,
+            out MetadataReference? fallbackReference, out string fallbackFingerprint))
         {
-            return new ContractReferenceResult(fallbackReference, null);
+            return new ContractReferenceResult(fallbackReference, null, fallbackFingerprint);
         }
 
         string detail = $"契约程序集不可用：plugins/.tools（{preferredDetail}）；宿主目录（{fallbackDetail}）";
         Logger.Log(LogLevel.Error, $"[plugin] {detail}");
-        return new ContractReferenceResult(null, detail);
+        string fingerprint = preferredFingerprint.StartsWith("unreadable:", StringComparison.Ordinal)
+            ? preferredFingerprint : fallbackFingerprint;
+        return new ContractReferenceResult(null, detail, fingerprint);
     }
 
     /// <summary>在一个目录里落地契约程序集并建引用；失败回原因而不是抛。</summary>
-    private static bool TryStageContract(string sourcePath, string directory, out string? failureDetail, out MetadataReference? reference)
+    private static bool TryStageContract(string sourcePath, string directory, out string? failureDetail,
+        out MetadataReference? reference, out string fingerprint)
     {
         failureDetail = null;
         reference = null;
+        fingerprint = "missing";
         string targetPath = Path.Combine(directory, Path.GetFileName(sourcePath));
 
         try
         {
             Directory.CreateDirectory(directory);
-            bool needCopy = !File.Exists(targetPath) || !SameFileVersion(sourcePath, targetPath); // 目标缺失或版本不同都要覆盖
+            bool needCopy = File.Exists(sourcePath)
+                && (!File.Exists(targetPath) || !HasSameBytes(sourcePath, targetPath)); // 宿主副本缺失时仍可使用已落地的契约
             if (needCopy)
             {
-                // 先写临时文件再替换，避免半截文件被下一次加载
-                string staging = targetPath + ".tmp";
-                File.Copy(sourcePath, staging, overwrite: true);
-                File.Move(staging, targetPath, overwrite: true);
+                // 不同编译器可并发重铺同一契约，临时文件必须独占。
+                string staging = targetPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    File.Copy(sourcePath, staging, overwrite: true);
+                    File.Move(staging, targetPath, overwrite: true);
+                }
+                finally
+                {
+                    try
+                    {
+                        File.Delete(staging);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        Logger.Log(LogLevel.Warning, $"[plugin] 契约临时文件清理失败，请手动删除：{staging} —— {ex.Message}");
+                    }
+                }
                 Logger.Log(LogLevel.Info, $"[plugin] 契约程序集就位：{sourcePath} → {targetPath}（版本 {ReadVersion(targetPath)}）");
             }
             else
@@ -892,20 +912,27 @@ internal sealed class PluginCompiler
             }
 
             // 引用只认字节：落在磁盘上的那份可能被别的进程改写，也不该让编译依赖文件句柄寿命
-            reference = MetadataReference.CreateFromImage(File.ReadAllBytes(targetPath));
+            byte[] bytes = File.ReadAllBytes(targetPath);
+            fingerprint = Convert.ToHexString(SHA256.HashData(bytes));
+            reference = MetadataReference.CreateFromImage(bytes);
             return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FileNotFoundException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            fingerprint = ex is FileNotFoundException or DirectoryNotFoundException
+                ? "missing" : "unreadable:" + HostVersion;
             failureDetail = $"{targetPath} —— {ex.Message}";
             return false;
         }
     }
 
-    private static bool SameFileVersion(string sourcePath, string targetPath)
+    /// <summary>比较契约字节，避免同版本重建后复用旧副本。</summary>
+    private static bool HasSameBytes(string sourcePath, string targetPath)
     {
-        if (!File.Exists(sourcePath)) return false;
-        return ReadVersion(sourcePath) == ReadVersion(targetPath);
+        if (new FileInfo(sourcePath).Length != new FileInfo(targetPath).Length) return false;
+        using FileStream source = File.OpenRead(sourcePath);
+        using FileStream target = File.OpenRead(targetPath);
+        return SHA256.HashData(source).AsSpan().SequenceEqual(SHA256.HashData(target));
     }
 
     private static string ReadVersion(string path)
@@ -920,7 +947,7 @@ internal sealed class PluginCompiler
         }
     }
 
-    /// <summary>框架引用集；F 版取全量 TPA，没有白名单。</summary>
+    /// <summary>框架引用集；TPA 减去宿主与契约程序集（PluginLoadContext.IsHostAssembly）。</summary>
     private sealed class FrameworkReferenceSet
     {
         /// <summary>构造引用集。</summary>
@@ -940,13 +967,13 @@ internal sealed class PluginCompiler
     }
 
     /// <summary>
-    /// 建框架引用集：取运行时的全量 TPA（TRUSTED_PLATFORM_ASSEMBLIES）逐个建引用。
+    /// 建框架引用集：同版本 lib 或 TPA 减去宿主与契约程序集（PluginLoadContext.IsHostAssembly）。
     /// </summary>
-    /// <returns>引用集；TPA 缺失时 Items 为空、Missing 点名原因。</returns>
+    /// <returns>引用集；lib 与 TPA 均不可用时 Items 为空、Missing 点名原因。</returns>
     /// <remarks>
-    /// 白名单式 12 个程序集是 C 版的做法：插件里写 <c>using System.IO;</c> 会 CS0246。
-    /// 全量 TPA 与宿主同一套运行时程序集，插件能用什么就由运行时自己回答，不再由名单回答。
-    /// TPA 缺失只在启动早期（未进托管运行时）出现，拿不到就记 Warn 返回空集，让编译如期报 E130 而不是抛。
+    /// TPA 保留完整运行时能力；通过 PluginLoadContext.IsHostAssembly 排除宿主与契约程序集，
+    /// 避免插件绑定宿主副本导致类型不一致。契约程序集由独立引用提供。
+    /// 单文件发布的 TPA 为空，只能靠 lib；lib 版本不符时先告警，仍用 lib 保住编译能力。
     /// </remarks>
     private static FrameworkReferenceSet BuildFrameworkReferences()
     {
@@ -955,17 +982,32 @@ internal sealed class PluginCompiler
         var items = new List<MetadataReference>();
         var missing = new List<string>();
 
-        // 单文件发布下 TPA 指向 exe 内部的虚拟路径，File.Exists 一律 false，插件会全报 CS0518。
-        // 发布流程（_publish-aot.ps1 的 2.6/7）把框架程序集从同一个 exe 解包出来放进 lib\，这里优先用它；
-        // 开发态与非单文件发布没有 lib\，退回全量 TPA。
+        // 单文件发布的 TPA 为空，只能靠发布流程解包到 lib/ 的框架程序集。
+        // lib 版本不符时先尝试全量 TPA；TPA 不可用时仍用 lib 保住编译能力。
         string libDirectory = Path.Combine(AppContext.BaseDirectory, "lib");
+        string libVersion = string.Empty;
+        Version hostVersion = Environment.Version;
+        bool useLib = false;
+        if (Directory.Exists(libDirectory))
+        {
+            libVersion = ReadVersion(Path.Combine(libDirectory, "System.Runtime.dll"));
+            // 补丁版本可共享框架引用；跨主次版本可能绑定宿主不存在的程序集版本。
+            useLib = Version.TryParse(libVersion, out Version? runtimeVersion)
+                && runtimeVersion.Major == hostVersion.Major && runtimeVersion.Minor == hostVersion.Minor;
+            if (!useLib)
+            {
+                Logger.Log(LogLevel.Warning, $"[plugin] lib/ 与宿主运行时不符（lib={(libVersion.Length == 0 ? "未知" : libVersion)}，宿主={hostVersion}），本次回落全量 TPA：{libDirectory}");
+            }
+        }
+
         string[] libPaths = Directory.Exists(libDirectory)
             ? Directory.GetFiles(libDirectory, "*.dll", SearchOption.TopDirectoryOnly)
             : Array.Empty<string>();
-        if (libPaths.Length > 0)
+        void AddLibReferences()
         {
             foreach (string libPath in libPaths)
             {
+                if (PluginLoadContext.IsHostAssembly(Path.GetFileNameWithoutExtension(libPath))) continue;
                 try
                 {
                     items.Add(MetadataReference.CreateFromImage(File.ReadAllBytes(libPath)));
@@ -977,36 +1019,26 @@ internal sealed class PluginCompiler
                 }
             }
 
-            // 契约程序集被 ExcludeFromSingleFile 留在 exe 同目录，不在 lib\ 里；编译插件必须引它
-            string contractPath = Path.Combine(AppContext.BaseDirectory, ContractFileName);
-            if (File.Exists(contractPath))
-            {
-                items.Add(MetadataReference.CreateFromImage(File.ReadAllBytes(contractPath)));
-            }
-            else
-            {
-                missing.Add(contractPath);
-            }
-
             if (missing.Count > 0)
             {
                 Logger.Log(LogLevel.Warning, $"[plugin] 框架引用集缺以下项，已跳过：{string.Join("、", missing)}");
             }
 
             Logger.Log(LogLevel.Debug, $"[plugin] 框架引用集就绪：{items.Count} 项（lib 目录，共 {libPaths.Length} 条）");
-            return new FrameworkReferenceSet(items, missing);
         }
 
-        if (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is not string tpa || tpa.Length == 0)
+        if (useLib && libPaths.Length > 0)
         {
-            missing.Add("TRUSTED_PLATFORM_ASSEMBLIES");
-            Logger.Log(LogLevel.Warning, "[plugin] 运行时没有给出 TRUSTED_PLATFORM_ASSEMBLIES，框架引用集为空");
+            AddLibReferences();
             return new FrameworkReferenceSet(items, missing);
         }
 
+        string tpa = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string ?? string.Empty;
+        if (tpa.Length == 0) missing.Add("TRUSTED_PLATFORM_ASSEMBLIES");
         string[] paths = tpa.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
         foreach (string path in paths)
         {
+            if (PluginLoadContext.IsHostAssembly(Path.GetFileNameWithoutExtension(path))) continue;
             try
             {
                 if (File.Exists(path))
@@ -1025,6 +1057,18 @@ internal sealed class PluginCompiler
                 missing.Add(path);
                 Logger.Log(LogLevel.Warning, $"[plugin] 框架程序集不可用，已跳过：{path} —— {ex.Message}");
             }
+        }
+
+        if (items.Count == 0)
+        {
+            if (libPaths.Length > 0)
+            {
+                Logger.Log(LogLevel.Warning, $"[plugin] 单文件发布拿不到 TPA，lib/ 与宿主运行时不符（lib={(libVersion.Length == 0 ? "未知" : libVersion)}，宿主={hostVersion}），改用 lib 继续编译；插件运行期可能报 E163，请把 lib/ 换成与宿主同版本的框架程序集：{libDirectory}");
+                AddLibReferences();
+                return new FrameworkReferenceSet(items, missing);
+            }
+
+            Logger.Log(LogLevel.Warning, "[plugin] 框架引用集为空：未取得 TPA；检查 lib/ 是否完整并与宿主运行时同版本");
         }
 
         if (missing.Count > 0)

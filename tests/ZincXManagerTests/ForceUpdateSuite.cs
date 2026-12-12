@@ -20,12 +20,12 @@ public static class ForceUpdateSuite
     /// <summary>本端版本:门槛留空时服务端拿它当最低版本,测试里不能跟着升版硬编码。</summary>
     private static readonly string _selfVersion = ReadSelfVersion();
 
-    /// <summary>从程序集读 InformationalVersion(形如 b0.3.3)。</summary>
+    /// <summary>从程序集读 InformationalVersion(形如 b0.5.0)。</summary>
     private static string ReadSelfVersion()
     {
         var attr = (System.Reflection.AssemblyInformationalVersionAttribute?)Attribute.GetCustomAttribute(
             typeof(ForceUpdateSuite).Assembly, typeof(System.Reflection.AssemblyInformationalVersionAttribute));
-        var raw = attr?.InformationalVersion ?? "";   //形如 b0.3.3 或 b0.3.3+提交哈希
+        var raw = attr?.InformationalVersion ?? "";   //形如 b0.5.0 或 b0.5.0+提交哈希
         var plus = raw.IndexOf('+');   //SourceLink 追加的提交哈希要去掉
         return plus > 0 ? raw[..plus] : raw;
     }
@@ -102,6 +102,8 @@ public static class ForceUpdateSuite
             ms.SendCmd("minversion abc");
             r.Add("minversion 填非版本号被拒绝",
                 await WaitOutAsync(ms, "要填版本号", 8000), Svc.LastLines(ms, 3));
+            r.Add("拒绝提示的示例版本与本端版本一致",
+                await WaitOutAsync(ms, "要填版本号(如 " + _selfVersion + ")", 8000), Svc.LastLines(ms, 3));
 
             // ---------- ⑤ 打开开关:老客户端被拒,且回的是 6001 上的 err ----------
             ms.SendCmd("forceupdate 1");

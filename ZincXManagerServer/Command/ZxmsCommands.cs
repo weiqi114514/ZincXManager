@@ -372,7 +372,7 @@ public static class ZxmsCommands
     /// </summary>
     /// <remarks>
     /// 全局配置模式的中文名、作用、类型写在 ConfigMode 的固定项表里；插件配置没有那张表，
-    /// 中文名读文件行尾的 <c>#中文名</c>、类型按值推断、作用无来源写 <c>-</c>，其余一律对齐原版。
+    /// 中文名读文件行尾的 <c> &amp;中文名</c>（旧写法 <c>#中文名</c> 兼容）、类型按值推断、作用无来源写 <c>-</c>，其余一律对齐原版。
     /// </remarks>
     private static class PluginConfigMode
     {
@@ -446,8 +446,14 @@ public static class ZxmsCommands
                 return true;
             }
 
-            store.Set(key, raw); // 值按原样文本存，宿主不替插件解析成数字或布尔
-            Logger.Log(LogLevel.Info, $"{key}({store.ChineseName(key)})已设置为 {(raw.Length > 0 ? raw : "空")}");
+            if (store.TrySet(key, raw, out var reason))
+            {
+                Logger.Log(LogLevel.Info, $"{key}({store.ChineseName(key)})已设置为 {(raw.Length > 0 ? raw : "空")}");
+            }
+            else
+            {
+                Logger.Log(LogLevel.Warning, $"{key} 未写入：{reason}");
+            }
             return true;
         }
 

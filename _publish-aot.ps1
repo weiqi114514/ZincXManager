@@ -316,7 +316,12 @@ for (( attempt=0; attempt<300; attempt++ )); do
         name=${candidate%/}
         name=${name##*/}
         if [[ $name =~ ^[[:xdigit:]]{4}$ || $name == *.tmp ]]; then continue; fi
-        dlls=("$candidate"*.dll)
+        # lib 只供插件编译；宿主实现与契约均不从 bundle 加入引用集。
+        dlls=()
+        for dll in "$candidate"*.dll; do
+            case ${dll##*/} in [Zz][Ii][Nn][Cc][Xx][Mm][Aa][Nn][Aa][Gg][Ee][Rr]*) continue ;; esac
+            dlls+=("$dll")
+        done
         if ((${#dlls[@]})); then
             cp -- "${dlls[@]}" "$out/lib/"
             break 2
@@ -467,7 +472,9 @@ if (($winNames -contains 'ZXMS') -and (Test-Path $zxmsWin)) {
                 ForEach-Object { Get-ChildItem $_.FullName -Directory -ErrorAction SilentlyContinue } |
                 Where-Object { $_.Name -notmatch '^[0-9a-f]{4}$' -and $_.Name -notlike '*.tmp' })
             foreach ($cand in $cands) {
-                $src = @(Get-ChildItem $cand.FullName -File -Filter '*.dll' -ErrorAction SilentlyContinue)
+                # 与 Linux 分支一致：宿主自有程序集不进入插件编译引用集。
+                $src = @(Get-ChildItem $cand.FullName -File -Filter '*.dll' -ErrorAction SilentlyContinue |
+                    Where-Object { $_.BaseName -notlike 'ZincXManager*' })
                 if ($src.Count -lt 150) { continue }
                 try {
                     $src | Copy-Item -Destination $libDir -Force -ErrorAction Stop

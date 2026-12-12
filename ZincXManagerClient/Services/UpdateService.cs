@@ -36,7 +36,7 @@ public static class UpdateService
     // 复用连接
     private static readonly HttpClient Http = CreateClient();
 
-    /// <summary>当前版本(InformationalVersion,如 b0.1.0)</summary>
+    /// <summary>当前版本(InformationalVersion,如 b0.5.0)</summary>
     public static string CurrentVersion
     {
         get

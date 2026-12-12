@@ -384,5 +384,9 @@ ZincXManagerMod/*.iml
 # 本地构建与临时产物
 .infinity/
 _qa/
+*.lock
 _zxtest-publish/
 ui-shots/
+.tmpbuild/
+# 只忽略仓库根的发布副本目录(整包 exe/pdb)
+/ZXMC/

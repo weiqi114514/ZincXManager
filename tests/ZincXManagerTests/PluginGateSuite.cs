@@ -9,7 +9,7 @@ using ZincXManagerServer.Plugins; // PluginGate、PluginManifest、VersionRange�
 namespace ZincXManagerTests;
 
 /// <summary>
-/// 套件 33:插件门禁。F 版只剩四道门(读包 / 清单 / 身份 / 契约),每道门一条失败例加边界例;
+/// 套件 33:插件门禁。F 版只剩五道门(读包 / 清单 / 身份 / 契约),每道门一条失败例加边界例;
 /// 旧门 6(限额)、旧门 7(files 一致性 / 预编译 dll / 符号链接)、旧门 8(decl 必 api>0)已删,
 /// 这里用正面用例证明它们真的不再拦人。包用临时目录与视图两种方式构造,不起 ZXMS。
 /// </summary>
@@ -23,7 +23,7 @@ public static class PluginGateSuite
     /// <param name="results">总表。</param>
     public static async Task RunAsync(List<SuiteResult> results)
     {
-        var r = new SuiteResult { Name = "33 插件门禁(四道门 + 版本范围)" };
+        var r = new SuiteResult { Name = "33 插件门禁(五道门 + 版本范围)" };
         results.Add(r);
 
         string root = Path.Combine(Path.GetTempPath(), "zxm-plugin-gate-" + Guid.NewGuid().ToString("N"));
@@ -430,7 +430,7 @@ public static class PluginGateSuite
         r.AddTrue("通过时 Warnings 为空", cleared.Warnings.Count == 0, string.Join(" | ", cleared.Warnings));
     }
 
-    /// <summary>四道门全通过:真实目录走 Check,验证清单、导出、注入文本、声明命名空间都填对了。</summary>
+    /// <summary>五道门全通过:真实目录走 Check,验证清单、导出、注入文本、声明命名空间都填对了。</summary>
     private static void AllGatesPass(SuiteResult r, string root)
     {
         string dir = Path.Combine(root, "pass");

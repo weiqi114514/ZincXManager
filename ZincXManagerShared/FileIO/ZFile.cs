@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;  // ConcurrentDictionary：进程内锁注册表
+using System.Diagnostics;  // Stopwatch：锁等待按真实耗时计时
 using System.Text;  // 文本编码与 StringBuilder
 using ZincXManagerShared.Config;  // ZxmConfigSyntax:元数据切分与范围解析
 using ZincXManagerShared.Logging;  // 共享库
@@ -9,6 +11,8 @@ namespace ZincXManagerShared.FileIO;
 ///
 /// 约定:
 ///   · 打开文件使用 <c>FileShare.ReadWrite</c>,同一文件可被多个实例/其它进程同时打开;
+///   · 跨进程会撞同一个名字的文件(白名单 <c>LockedFileNames</c>)在 <c>&lt;路径&gt;.lock</c> 上加
+///     <c>FileShare.None</c> 互斥,抢不到等 2 秒后放弃并写日志;日志文件不在白名单,不参与加锁;
 ///   · 所有公开方法内部加锁,可跨线程调用;<b>日志一律在释放锁之后写出</b>,避免与 Logger 互锁;
 ///   · 写文件统一 UTF-8 无 BOM,并保留文件原有的换行风格(CRLF / LF);
 ///   · 出错不抛异常,统一返回 false / 空值并写日志,调用方可用 Try* 方法区分"空"与"失败"。
@@ -22,6 +26,7 @@ public class ZFile : IDisposable
     private FileStream? _fs;
     private string _currentFile = "";
     private string? _eol;         // 本次打开探测到的换行风格(CRLF / LF),写文件时复用
+    private string? _lockPath;    // 跨进程锁文件(<路径>.lock);null 表示该文件不参与跨进程锁
 
     /// <summary>当前打开的文件名;未打开时为空字符串。</summary>
     public string CurrentFile
@@ -120,10 +125,16 @@ public class ZFile : IDisposable
 
         lock (_sync)
         {
+            using var gate = TryEnterGate(_lockPath, out var lockFail);
             if (_fs == null)
             {
                 level = LogLevel.Error;
                 message = "[zFile]readFileTxt:读取TXT文件为无效操作，文件未开启";
+            }
+            else if (lockFail != null)
+            {
+                level = LogLevel.Error;
+                message = lockFail;
             }
             else
             {
@@ -152,10 +163,16 @@ public class ZFile : IDisposable
 
         lock (_sync)
         {
+            using var gate = TryEnterGate(_lockPath, out var lockFail);
             if (_fs == null)
             {
                 level = LogLevel.Error;
                 message = "[zFile]readFileMap:文件未打开";
+            }
+            else if (lockFail != null)
+            {
+                level = LogLevel.Error;
+                message = lockFail;
             }
             else
             {
@@ -199,10 +216,16 @@ public class ZFile : IDisposable
 
         lock (_sync)
         {
+            using var gate = TryEnterGate(_lockPath, out var lockFail);
             if (_fs == null)
             {
                 level = LogLevel.Error;
                 message = "[zFile]findDuplicateKeys:文件未打开";
+            }
+            else if (lockFail != null)
+            {
+                level = LogLevel.Error;
+                message = lockFail;
             }
             else
             {
@@ -246,9 +269,14 @@ public class ZFile : IDisposable
 
         lock (_sync)
         {
+            using var gate = TryEnterGate(_lockPath, out var lockFail);
             if (_fs == null)
             {
                 message = "[zFile]readFileBin：文件未打开";
+            }
+            else if (lockFail != null)
+            {
+                message = lockFail;
             }
             else
             {
@@ -307,6 +335,14 @@ public class ZFile : IDisposable
     /// <summary>按路径读取文件字节(不需要先打开),失败返回空字符串并写 Error 日志。</summary>
     public string ReadFileBin(string fileName)
     {
+        var lockPath = ResolveLockPath(fileName);
+        using var gate = TryEnterGate(lockPath, out var lockFail);
+        if (lockFail != null)
+        {
+            Logger.Log(LogLevel.Error, lockFail);
+            return "";
+        }
+
         try
         {
             using var fs = new FileStream(fileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
@@ -367,6 +403,9 @@ public class ZFile : IDisposable
                 return false;
             }
 
+            using var gate = TryEnterGate(_lockPath, out _);
+            if (_lockPath != null && gate == null) return false;   // 白名单文件抢不到锁就直接失败,不写日志(避免递归)
+
             try
             {
                 _fs.Seek(0, SeekOrigin.End);
@@ -399,7 +438,14 @@ public class ZFile : IDisposable
         {
             if (_fs == null) return false;
 
-            if (endline < 1)
+            using var gate = TryEnterGate(_lockPath, out var lockFail);
+
+            if (lockFail != null)
+            {
+                level = LogLevel.Error;
+                message = lockFail;
+            }
+            else if (endline < 1)
             {
                 level = LogLevel.Warning;
                 message = "[zFile]writeFileTxt:行号必须 >= 1";
@@ -493,6 +539,7 @@ public class ZFile : IDisposable
 
         lock (_sync)
         {
+            using var gate = TryEnterGate(_lockPath, out var lockFail);
             if (_fs == null)
             {
                 level = LogLevel.Error;
@@ -507,6 +554,11 @@ public class ZFile : IDisposable
             {
                 level = LogLevel.Warning;
                 message = $"[zFile]writeFileMap:值里不能有「空格 + &」或「空格 + %」,{key} 没有写入";
+            }
+            else if (lockFail != null)
+            {
+                level = LogLevel.Error;
+                message = lockFail;
             }
             else
             {
@@ -706,6 +758,7 @@ public class ZFile : IDisposable
 
         lock (_sync)
         {
+            using var gate = TryEnterGate(_lockPath, out var lockFail);
             if (_fs == null)
             {
                 level = LogLevel.Error;
@@ -715,6 +768,11 @@ public class ZFile : IDisposable
             {
                 level = LogLevel.Warning;
                 message = "[zFile]removeFileMap:key 不能为空";
+            }
+            else if (lockFail != null)
+            {
+                level = LogLevel.Error;
+                message = lockFail;
             }
             else
             {
@@ -877,6 +935,147 @@ public class ZFile : IDisposable
         return lines[n - 1];
     }
 
+    // ---------- 跨进程锁 ----------
+
+    /// <summary>参与跨进程互斥的文件名：只有「两个进程会打开同一个名字」的文件才需要；日志名带启动时间戳故不在列。</summary>
+    private static readonly string[] LockedFileNames = ["config.ini"];
+
+    /// <summary>抢不到跨进程锁时最多等多久（毫秒）。</summary>
+    private const int LockTimeoutMs = 2000;
+
+    /// <summary>抢锁轮询间隔（毫秒）。</summary>
+    private const int LockRetryMs = 10;
+
+    /// <summary>同一个 .lock 的进程内排队点：Monitor 让同进程线程排队，Holder 让文件句柄只开一份。</summary>
+    private sealed class LockSlot
+    {
+        public readonly object Sync = new();
+        public FileStream? Holder;
+        public int Depth;
+        public int OwnerThread;
+    }
+
+    private static readonly ConcurrentDictionary<string, LockSlot> LockSlots = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>锁句柄：同线程重入只减深度，最外层释放才关文件。</summary>
+    private sealed class LockHandle : IDisposable
+    {
+        private readonly LockSlot _slot;
+        private bool _disposed;
+
+        public LockHandle(LockSlot slot) => _slot = slot;
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+
+            if (_slot.Depth > 0) _slot.Depth--;
+            if (_slot.Depth == 0)
+            {
+                try
+                {
+                    _slot.Holder?.Dispose();
+                }
+                catch
+                {
+                    // 释放失败不影响状态清理
+                }
+
+                _slot.Holder = null;
+                _slot.OwnerThread = 0;
+            }
+
+            Monitor.Exit(_slot.Sync);
+        }
+    }
+
+    /// <summary>这个文件要不要跨进程锁：按文件名（不含目录）大小写不敏感比对白名单。</summary>
+    private static bool NeedsCrossProcessLock(string fileName)
+    {
+        var name = Path.GetFileName(fileName);
+        foreach (var candidate in LockedFileNames)
+        {
+            if (string.Equals(name, candidate, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>算这个文件该用的锁文件路径；不需要加锁或路径不合法时返回 null。</summary>
+    private static string? ResolveLockPath(string fileName)
+    {
+        if (!NeedsCrossProcessLock(fileName)) return null;
+        try
+        {
+            return Path.GetFullPath(fileName) + ".lock";
+        }
+        catch
+        {
+            // 路径不合法：交给原来的打开/读取逻辑报错
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 抢跨进程锁。返回 null 且 <paramref name="fail"/> 非空 = 等待超时没抢到；
+    /// <paramref name="lockPath"/> 为 null = 该文件不参与加锁，直接返回 null 且不报错。
+    /// </summary>
+    private static LockHandle? TryEnterGate(string? lockPath, out string? fail)
+    {
+        fail = null;
+        if (lockPath == null) return null;
+
+        var slot = LockSlots.GetOrAdd(lockPath, _ => new LockSlot());
+        var me = Environment.CurrentManagedThreadId;
+        var clock = Stopwatch.StartNew();
+        var crossBusy = false;
+
+        while (true)
+        {
+            if (Monitor.TryEnter(slot.Sync))
+            {
+                if (slot.Holder != null && slot.OwnerThread == me)
+                {
+                    // 同线程重入：读方法互相嵌套时不能自己等自己
+                    slot.Depth++;
+                    return new LockHandle(slot);
+                }
+
+                if (slot.Holder == null)
+                {
+                    try
+                    {
+                        slot.Holder = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                        slot.OwnerThread = me;
+                        slot.Depth = 1;
+                        return new LockHandle(slot);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        // 另一个进程正持有这把锁
+                        crossBusy = true;
+                        Monitor.Exit(slot.Sync);
+                    }
+                }
+                else
+                {
+                    Monitor.Exit(slot.Sync);
+                }
+            }
+
+            if (clock.ElapsedMilliseconds >= LockTimeoutMs)
+            {
+                fail = "[zFile]跨进程锁超时: " + lockPath + ", 等待 " + clock.ElapsedMilliseconds + "ms, "
+                       + (crossBusy ? "另一个进程仍持有该锁" : "同进程其它线程仍持有该锁")
+                       + ", 本次操作已放弃";
+                return null;
+            }
+
+            Thread.Sleep(LockRetryMs);
+        }
+    }
+
     // ---------- 内部实现(调用方必须已经持有 _sync) ----------
 
     /// <summary>真正打开文件:按 mode 建流与读写器。</summary>
@@ -898,8 +1097,18 @@ public class ZFile : IDisposable
             if (!string.IsNullOrEmpty(dir))
                 Directory.CreateDirectory(dir);
 
+            _lockPath = ResolveLockPath(fileName);
+
             if (!File.Exists(fileName))
-                using (File.Create(fileName)) { }
+            {
+                // 创建前先抢锁:不抢就可能把另一个进程刚写好的内容截断
+                using var gate = TryEnterGate(_lockPath, out _);
+                if (_lockPath == null || gate != null)
+                {
+                    if (!File.Exists(fileName))
+                        using (File.Create(fileName)) { }
+                }
+            }
 
             // FileShare.ReadWrite:允许同一文件被多个实例/其它进程同时打开
             _fs = new FileStream(fileName, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
@@ -913,6 +1122,7 @@ public class ZFile : IDisposable
         {
             _fs = null;
             _currentFile = "";
+            _lockPath = null;
 
             level = LogLevel.Error;
             message = "[zFile]打开失败: " + ex.Message;
@@ -929,6 +1139,15 @@ public class ZFile : IDisposable
         {
             level = LogLevel.Warning;
             message = "[zFile]del:文件名不能为空";
+            return false;
+        }
+
+        var lockPath = ResolveLockPath(fileName);
+        using var gate = TryEnterGate(lockPath, out var lockFail);
+        if (lockFail != null)
+        {
+            level = LogLevel.Error;
+            message = lockFail;
             return false;
         }
 
@@ -962,6 +1181,7 @@ public class ZFile : IDisposable
         _fs = null;
         _currentFile = "";
         _eol = null;
+        _lockPath = null;
     }
 
     /// <summary>取本次打开期间缓存的新行风格;首次调用时探测一次(空文件按 LF)。</summary>

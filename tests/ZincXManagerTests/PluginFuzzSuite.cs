@@ -11,7 +11,7 @@ using ZincXManagerServer.Plugins; // PluginSource、PluginGate、PluginManifest�
 namespace ZincXManagerTests;
 
 /// <summary>
-/// 套件 36:插件注入测试。用敌意输入打 F 版的包来源与四道门:
+/// 套件 36:插件注入测试。用敌意输入打 F 版的包来源与五道门:
 /// 坏包、重名、控制字符、路径字面、已删除的限额、目录形态、并发打开,
 /// 以及 manifest 九个字段与 id / name / zxm / loader / JSON 深度的极端写法。
 /// 不起 ZXMS,纯进程内单测;坏包与越界包全部在临时目录现造。
@@ -897,9 +897,9 @@ public static class PluginFuzzSuite
             + (shallowOk ? "解析成功" : codeC + " " + detailC));
     }
 
-    // ─────────────── 端到端:zip 过四道门 ───────────────
+    // ─────────────── 端到端:zip 过五道门 ───────────────
 
-    /// <summary>zip 形态的完整包过一次四道门,证明前面的结论不是只在视图里成立。</summary>
+    /// <summary>zip 形态的完整包过一次五道门,证明前面的结论不是只在视图里成立。</summary>
     private static void GateEndToEndZip(SuiteResult r, string root)
     {
         string zip = Path.Combine(root, "good.zip");
@@ -911,7 +911,7 @@ public static class PluginFuzzSuite
         });
 
         PluginGateResult result = GateCheckSafe(zip);
-        r.Add("E2E zip 包四道门通过", result.Passed && result.Manifest is not null
+        r.Add("E2E zip 包五道门通过", result.Passed && result.Manifest is not null
                 && string.Equals(result.Manifest.Id, "fuzz_e2e", StringComparison.Ordinal),
             "期望 通过并带出清单;实际 " + result.ErrorCode + " " + result.Detail);
         r.Add("E2E 通过后带出包来源", result.Source is not null && result.Manifest is not null
@@ -975,7 +975,7 @@ public static class PluginFuzzSuite
         }
     }
 
-    /// <summary>走四道门,异常收成一条失败结果。</summary>
+    /// <summary>走五道门,异常收成一条失败结果。</summary>
     private static PluginGateResult GateCheckSafe(string path)
     {
         try
@@ -988,7 +988,7 @@ public static class PluginFuzzSuite
         }
     }
 
-    /// <summary>带着自定义清单走四道门(用于要替换清单字段的包);条目带上源码文本,门 4 才看得到导出标记。</summary>
+    /// <summary>带着自定义清单走五道门(用于要替换清单字段的包);条目带上源码文本,门 4 才看得到导出标记。</summary>
     private static PluginGateResult GateCheckSafe(string path, string manifest)
     {
         try

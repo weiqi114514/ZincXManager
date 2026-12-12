@@ -74,7 +74,7 @@ internal sealed class PluginGateResult
     /// <summary>包内出现过的全部命名空间（含未导出），供消费者侧 E160 判「用了没导出的」。</summary>
     internal IReadOnlyList<string> DeclaredNamespaces { get; set; } = Array.Empty<string>();
 
-    /// <summary>四道门是否全部通过。</summary>
+    /// <summary>五道门是否全部通过。</summary>
     internal bool Passed => ErrorCode.Length == 0;
 
     /// <summary>记一次失败，后续门不再执行。</summary>
@@ -86,7 +86,7 @@ internal sealed class PluginGateResult
 }
 
 /// <summary>
-/// 四道门，顺序固定，任一失败即停：读包（E101）→ 清单（E102 / E104）→ 身份（E103）→ 契约（E122 / E160）。
+/// 五道门，顺序固定，任一失败即停：读包（E101）→ 清单（E102 / E104）→ 身份（E103）→ 契约（E122 / E160）。
 /// 限额、路径防护、files 路径复查、「decl 必 api&gt;0」已按方案第四章删除，不再修补。
 /// </summary>
 internal static class PluginGate
@@ -96,7 +96,7 @@ internal static class PluginGate
 
     private static readonly Regex IdPattern = new("^[a-z][a-z0-9_]{1,31}$", RegexOptions.CultureInvariant);
 
-    /// <summary>从包路径走完四道门。</summary>
+    /// <summary>从包路径走完五道门。</summary>
     /// <param name="packagePath">zip 文件或解包目录。</param>
     /// <param name="reservedIds">已占用的 id：内置模块 id 与已发现的插件 id，可为 null。</param>
     /// <param name="skipDeadLoop">是否完全跳过死循环扫描。</param>

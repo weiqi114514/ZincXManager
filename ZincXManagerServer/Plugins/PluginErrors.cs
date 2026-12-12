@@ -12,7 +12,7 @@ internal static class PluginErrors
     /// <summary>清单非法：JSON 语法、字段集不符、requires 缺必填、files 为空。</summary>
     internal const string ManifestInvalid = "E102";
 
-    /// <summary>id 非法、撞内置、同 id 多份全拒。</summary>
+    /// <summary>插件 id 非法、与内置重名或同 id 有多份。</summary>
     internal const string IdInvalid = "E103";
 
     /// <summary>zxm 范围不含当前版本，或 loader 不支持。</summary>
@@ -53,8 +53,8 @@ internal static class PluginErrors
     /// <summary>入口不可实例化：无公开无参构造，或本身是程序（Main / 顶层语句）。</summary>
     internal const string EntryNotConstructible = "E143";
 
-    /// <summary>通道混用：源码文件与 <c>lib/</c> 里同名声明，两条通道互斥。</summary>
-    /// <remarks>F 版删掉了「预编译通道未开放」那条判据，只剩同名冲突。</remarks>
+    /// <summary>通道混用：清单把程序集当源码声明，<c>files[]</c> 包含 <c>.dll</c>。</summary>
+    /// <remarks>程序集走 <c>lib/</c> 加载通道，不在源码通道声明。</remarks>
     internal const string ChannelMixed = "E144";
 
     /// <summary><c>[ZxmService]</c> 与实现不一致（双向）：有标记没实现、有实现没标记，都拒加载。</summary>
@@ -99,7 +99,7 @@ internal static class PluginErrors
         {
             PackageBroken => "包结构或编码有问题",
             ManifestInvalid => "清单非法",
-            IdInvalid => "插件 id 非法",
+            IdInvalid => "插件 id 非法、与内置重名或同 id 有多份",
             VersionMismatch => "版本或加载器不匹配",
             DependencyCycle => "依赖成环",
             DependencyMissing => "缺前置插件",
@@ -111,7 +111,7 @@ internal static class PluginErrors
             EntryMissing => "找不到入口类",
             EntryMultiple => "入口类不唯一",
             EntryNotConstructible => "入口类不能实例化",
-            ChannelMixed => "源码与 lib 同名冲突",
+            ChannelMixed => "清单把程序集当成源码声明（与 lib/ 通道混用）",
             ProxyMismatch => "服务标记与实现不一致",
             DeadLoop => "源码里有不会退出的循环",
             ContractShape => "契约形态违规",

@@ -28,7 +28,7 @@ public sealed class ClientInfo
     /// <summary>权限等级(登录后由账号决定;没登录是 "-")。</summary>
     public string Level { get; set; } = "-";
 
-    /// <summary>客户端自报的版本号(登录 / 注册负载最后一段,如 <c>b0.3.2a</c>)。 老客户端没有这一段,这里就是空串 —— 空串等于"版本未知",强制更新时按太旧处理。</summary>
+    /// <summary>客户端自报的版本号(登录 / 注册负载最后一段,如 <c>b0.5.0</c>)。 老客户端没有这一段,这里就是空串 —— 空串等于"版本未知",强制更新时按太旧处理。</summary>
     public string Version { get; set; } = "";
 
     /// <summary>对端 IP。</summary>

@@ -289,18 +289,22 @@ internal static class DeclContract
     /// <returns>null 表示通过。</returns>
     internal static DeclViolation? CheckContractOnly(CompilationUnitSyntax root, IReadOnlyList<string> exportNamespaces)
     {
-        Dictionary<string, BaseNamespaceDeclarationSyntax> spaces = NamespacesOf(root);
+        Dictionary<string, List<BaseNamespaceDeclarationSyntax>> spaces = NamespacesOf(root);
         foreach (string wanted in exportNamespaces)
         {
-            if (!spaces.TryGetValue(wanted, out BaseNamespaceDeclarationSyntax? space))
+            if (!spaces.TryGetValue(wanted, out List<BaseNamespaceDeclarationSyntax>? declarations))
             {
                 return new DeclViolation(PluginErrors.DeclApiMismatch, $"导出标记 {wanted}：包里没有这个命名空间");
             }
 
-            DeclViolation? violation = CheckExportMembers(space.Members, wanted);
-            if (violation is not null)
+            // 同一命名空间允许拆成多个声明，逐个验，漏一个就是跨文件绕过
+            foreach (BaseNamespaceDeclarationSyntax declaration in declarations)
             {
-                return violation;
+                DeclViolation? violation = CheckExportMembers(declaration.Members, wanted);
+                if (violation is not null)
+                {
+                    return violation;
+                }
             }
         }
 
@@ -383,29 +387,38 @@ internal static class DeclContract
 
         var declared = CollectDeclared(trees); // 包里出现过的全部命名空间（含未导出）
 
-        // 命名空间可能分散在多个 .cs 里，所以先按整包建一次索引，再逐个导出命名空间验形态。
-        // 早先按文件逐个调用，会把别的文件声明的导出命名空间当成「包里没有」，多文件包必然 E122。
-        var spaces = new Dictionary<string, BaseNamespaceDeclarationSyntax>(StringComparer.Ordinal);
+        // 命名空间可能分散在多个 .cs 里，也可能在同一文件里拆成多段声明。
+        // 只留第一个声明节点等于让后面的非法成员隐形：这里按命名空间收全部声明节点。
+        var spaces = new Dictionary<string, List<BaseNamespaceDeclarationSyntax>>(StringComparer.Ordinal);
         foreach ((DeclFile file, CompilationUnitSyntax root) in trees)
         {
-            foreach (KeyValuePair<string, BaseNamespaceDeclarationSyntax> pair in NamespacesOf(root))
+            foreach (KeyValuePair<string, List<BaseNamespaceDeclarationSyntax>> pair in NamespacesOf(root))
             {
-                spaces.TryAdd(pair.Key, pair.Value);
+                if (!spaces.TryGetValue(pair.Key, out List<BaseNamespaceDeclarationSyntax>? declarations))
+                {
+                    spaces[pair.Key] = new List<BaseNamespaceDeclarationSyntax>(pair.Value);
+                    continue;
+                }
+
+                declarations.AddRange(pair.Value);
             }
         }
 
         foreach (string wanted in namespaces)
         {
-            if (!spaces.TryGetValue(wanted, out BaseNamespaceDeclarationSyntax? space))
+            if (!spaces.TryGetValue(wanted, out List<BaseNamespaceDeclarationSyntax>? declarations))
             {
                 return result.Fail(new DeclViolation(PluginErrors.DeclApiMismatch,
                     $"导出标记 {wanted}：包里没有这个命名空间"));
             }
 
-            DeclViolation? violation = CheckExportMembers(space.Members, wanted);
-            if (violation is not null)
+            foreach (BaseNamespaceDeclarationSyntax declaration in declarations)
             {
-                return result.Fail(violation);
+                DeclViolation? violation = CheckExportMembers(declaration.Members, wanted);
+                if (violation is not null)
+                {
+                    return result.Fail(violation);
+                }
             }
         }
 
@@ -415,14 +428,11 @@ internal static class DeclContract
             CollectTypes(root, namespaces, types);
         }
 
+        // 注入按命名空间而不是按文件：同一个导出命名空间可能拆在多个文件里，
+        // 只收带标记的那份会让消费者少拿到一半契约。
         var texts = new List<string>();
         foreach ((DeclFile file, CompilationUnitSyntax root) in trees)
         {
-            if (ParseExportMarkers(root, file.Path, out _).Count == 0)
-            {
-                continue; // 没有标记的文件不参与注入
-            }
-
             string? text = BuildInjection(root, namespaces);
             if (text is not null)
             {
@@ -551,18 +561,30 @@ internal static class DeclContract
         IReadOnlyList<(DeclFile File, CompilationUnitSyntax Root)> trees)
     {
         var declared = CollectDeclared(trees);
+        var spaces = new Dictionary<string, List<BaseNamespaceDeclarationSyntax>>(StringComparer.Ordinal);
         foreach ((DeclFile file, CompilationUnitSyntax root) in trees)
         {
-            foreach (KeyValuePair<string, BaseNamespaceDeclarationSyntax> pair in NamespacesOf(root))
+            foreach (KeyValuePair<string, List<BaseNamespaceDeclarationSyntax>> pair in NamespacesOf(root))
             {
-                if (!FirstSegmentEquals(pair.Key, pluginId) || !LooksLikeContract(pair.Value.Members))
+                if (!spaces.TryGetValue(pair.Key, out List<BaseNamespaceDeclarationSyntax>? declarations))
                 {
+                    spaces[pair.Key] = new List<BaseNamespaceDeclarationSyntax>(pair.Value);
                     continue;
                 }
 
-                return result.Fail(new DeclViolation(PluginErrors.DeclApiMismatch,
-                    $"decl 里没有任何导出标记：{pair.Key} 里只放了契约类型，缺 [assembly: Export(\"{pair.Key}\")]"));
+                declarations.AddRange(pair.Value);
             }
+        }
+
+        foreach ((string space, List<BaseNamespaceDeclarationSyntax> declarations) in spaces)
+        {
+            if (!FirstSegmentEquals(space, pluginId) || !LooksLikeContract(declarations))
+            {
+                continue;
+            }
+
+            return result.Fail(new DeclViolation(PluginErrors.DeclApiMismatch,
+                $"decl 里没有任何导出标记：{space} 里只放了契约类型，缺 [assembly: Export(\"{space}\")]"));
         }
 
         return result.Keep(Array.Empty<DeclType>(), Array.Empty<string>(), Array.Empty<string>(), declared);
@@ -593,10 +615,27 @@ internal static class DeclContract
     /// 直接复用 CheckExportMembers 而不是另写一套：形态口径只有一处，避免「带方法的 sealed class」
     /// 在这里被当成契约、到了门 4 又按 E160 判成实现类。
     /// </summary>
-    /// <param name="members">命名空间成员。</param>
+    /// <param name="declarations">同名命名空间的全部分段声明。</param>
     /// <returns>全是契约形状则真。</returns>
-    private static bool LooksLikeContract(SyntaxList<MemberDeclarationSyntax> members) =>
-        members.Count > 0 && CheckExportMembers(members, string.Empty) is null;
+    private static bool LooksLikeContract(IReadOnlyList<BaseNamespaceDeclarationSyntax> declarations)
+    {
+        bool any = false;
+        foreach (BaseNamespaceDeclarationSyntax declaration in declarations)
+        {
+            if (declaration.Members.Count == 0)
+            {
+                continue;
+            }
+
+            any = true;
+            if (CheckExportMembers(declaration.Members, string.Empty) is not null)
+            {
+                return false;
+            }
+        }
+
+        return any;
+    }
 
     /// <summary>注入文本：只留导出命名空间，并剥掉导出标记；空串表示没有可注入的内容。</summary>
     /// <param name="root">源码根。</param>
@@ -605,21 +644,20 @@ internal static class DeclContract
     private static string? BuildInjection(CompilationUnitSyntax root, IReadOnlyList<string> exportNamespaces)
     {
         CompilationUnitSyntax stripped = StripExportAttributes(root);
-        var kept = new List<MemberDeclarationSyntax>(); // 保留下来的顶层成员
-        foreach (MemberDeclarationSyntax member in stripped.Members)
+        var kept = new List<string>(); // 每个导出命名空间的注入文本块
+        foreach ((string full, List<BaseNamespaceDeclarationSyntax> declarations) in NamespacesOf(stripped))
         {
-            switch (member)
+            if (!exportNamespaces.Contains(full, StringComparer.Ordinal))
             {
-                case BaseNamespaceDeclarationSyntax space
-                    when exportNamespaces.Contains(space.Name.ToString(), StringComparer.Ordinal):
-                    kept.Add(space);
-                    break;
-                case BaseNamespaceDeclarationSyntax:
-                    continue; // 未导出的命名空间不注入：消费者拿不到它，也不会持有第二份状态
-                case GlobalStatementSyntax:
-                    continue;
-                default:
-                    break; // 顶层散落类型属形不成契约，CheckContractOnly 已判过，这里不再重复报
+                continue; // 未导出的命名空间不注入：消费者拿不到它，也不会持有第二份状态
+            }
+
+            foreach (BaseNamespaceDeclarationSyntax declaration in declarations)
+            {
+                // 顶层声明原样搬；嵌套写法（namespace a { namespace b）在注入文本里够不着，重建成顶层全名块
+                kept.Add(declaration.Parent == stripped
+                    ? declaration.ToFullString().TrimEnd()
+                    : RebuildNamespace(full, declaration));
             }
         }
 
@@ -635,12 +673,30 @@ internal static class DeclContract
             text.AppendLine(directive.ToFullString().TrimEnd());
         }
 
-        foreach (MemberDeclarationSyntax member in kept)
+        foreach (string block in kept)
+        {
+            text.AppendLine(block);
+        }
+
+        return text.ToString();
+    }
+
+    /// <summary>把嵌套声明的命名空间重建成顶层全名块。</summary>
+    /// <param name="full">命名空间全名。</param>
+    /// <param name="declaration">原始声明节点。</param>
+    /// <returns>可拼进注入文本的命名空间块。</returns>
+    private static string RebuildNamespace(string full, BaseNamespaceDeclarationSyntax declaration)
+    {
+        var text = new StringBuilder();
+        text.AppendLine("namespace " + full);
+        text.AppendLine("{");
+        foreach (MemberDeclarationSyntax member in declaration.Members)
         {
             text.AppendLine(member.ToFullString().TrimEnd());
         }
 
-        return text.ToString();
+        text.AppendLine("}");
+        return text.ToString().TrimEnd();
     }
 
     /// <summary>登记导出命名空间里的契约类型；非白名单成员由 CheckExportMembers 拦，这里只登记能登记的。</summary>
@@ -650,16 +706,16 @@ internal static class DeclContract
     private static void CollectTypes(CompilationUnitSyntax root, IReadOnlyList<string> exportNamespaces,
         List<DeclType> types)
     {
+        Dictionary<string, List<BaseNamespaceDeclarationSyntax>> spaces = NamespacesOf(root);
         foreach (string space in exportNamespaces)
         {
-            foreach (BaseNamespaceDeclarationSyntax declaration in
-                     root.DescendantNodes().OfType<BaseNamespaceDeclarationSyntax>())
+            if (!spaces.TryGetValue(space, out List<BaseNamespaceDeclarationSyntax>? declarations))
             {
-                if (!string.Equals(declaration.Name.ToString(), space, StringComparison.Ordinal))
-                {
-                    continue;
-                }
+                continue;
+            }
 
+            foreach (BaseNamespaceDeclarationSyntax declaration in declarations)
+            {
                 foreach (MemberDeclarationSyntax member in declaration.Members)
                 {
                     (string? name, ContractKind kind) = Describe(member);
@@ -947,22 +1003,22 @@ internal static class DeclContract
         return literal.IsKind(SyntaxKind.StringLiteralExpression) ? literal.Token.ValueText : null;
     }
 
-    /// <summary>收集整棵树里所有命名空间名到声明的映射，供导出命名空间的存在性检查。</summary>
+    /// <summary>收集整棵树里所有命名空间名到声明列表的映射；同名声明全部保留。</summary>
     /// <param name="root">编译单元根。</param>
-    /// <returns>全名 → 声明。</returns>
-    private static Dictionary<string, BaseNamespaceDeclarationSyntax> NamespacesOf(CompilationUnitSyntax root)
+    /// <returns>全名 → 该命名空间的全部声明节点。</returns>
+    private static Dictionary<string, List<BaseNamespaceDeclarationSyntax>> NamespacesOf(CompilationUnitSyntax root)
     {
-        var spaces = new Dictionary<string, BaseNamespaceDeclarationSyntax>(StringComparer.Ordinal);
+        var spaces = new Dictionary<string, List<BaseNamespaceDeclarationSyntax>>(StringComparer.Ordinal);
         CollectNamespaces(root.Members, string.Empty, spaces);
         return spaces;
     }
 
-    /// <summary>递归收集命名空间，遇到重名留第一个。</summary>
+    /// <summary>递归收集命名空间，重名的只追加到同一个列表，不丢弃。</summary>
     /// <param name="members">当前成员列表。</param>
     /// <param name="container">外层命名空间。</param>
     /// <param name="spaces">收集区。</param>
     private static void CollectNamespaces(SyntaxList<MemberDeclarationSyntax> members, string container,
-        Dictionary<string, BaseNamespaceDeclarationSyntax> spaces)
+        Dictionary<string, List<BaseNamespaceDeclarationSyntax>> spaces)
     {
         foreach (MemberDeclarationSyntax member in members)
         {
@@ -972,7 +1028,13 @@ internal static class DeclContract
             }
 
             string full = Qualify(container, space.Name.ToString()); // 命名空间全名
-            spaces.TryAdd(full, space);
+            if (!spaces.TryGetValue(full, out List<BaseNamespaceDeclarationSyntax>? declarations))
+            {
+                declarations = new List<BaseNamespaceDeclarationSyntax>();
+                spaces[full] = declarations;
+            }
+
+            declarations.Add(space);
             CollectNamespaces(space.Members, full, spaces);
         }
     }

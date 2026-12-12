@@ -117,7 +117,7 @@ internal sealed class PluginState
             WaitingReason.UpstreamClosed => $"临时禁用：上游已关闭 {UpstreamId}",
             WaitingReason.VersionMismatch => $"临时禁用：前置 {UpstreamId} 版本 {UpstreamVersion}，要求 {RequiredVersion}",
             WaitingReason.UpstreamCompileFailed => $"临时禁用：上游编译失败 {UpstreamId}（E130）",
-            WaitingReason.UpstreamTemporarilyDisabled => $"临时禁用：上游临时禁用 {UpstreamId}",
+            WaitingReason.UpstreamTemporarilyDisabled => $"临时禁用：上游未就绪 {UpstreamId}",
 
             // 只管了 UpstreamId 的产出点（含 DeclContract.Blocked）走这条：它判的就是前置物理关闭
             _ => $"临时禁用：上游已关闭 {UpstreamId}"

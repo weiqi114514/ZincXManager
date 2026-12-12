@@ -165,8 +165,7 @@ public static class PluginCompilerSuite
     }
 
     /// <summary>
-    /// 把 .dll 写进 files[]：它不在包内容里（lib/ 之外的程序集不登记），因此第 1 步就回 E101。
-    /// <para>第 2 步的通道混用判据在 PluginSource 之下没有可达路径，本用例记的是实际行为。</para>
+    /// 把 .dll 写进 files[]：先判通道混用，再收集源码，确保 E144 可达。
     /// </summary>
     private static void RunAssemblyInFilesCase(SuiteResult r, string root)
     {
@@ -184,9 +183,9 @@ public static class PluginCompilerSuite
             manifest, source, "plugin.json", Array.Empty<string>(), CancellationToken.None);
 
         r.Add("files 里写 .dll 被拦下", !result.Success, result.ErrorCode ?? "却成功了");
-        r.Add("拦住它的错误码是 E101", result.ErrorCode == PluginErrors.PackageBroken, result.ErrorCode ?? "null");
-        r.Add("文案点名声明过的程序集路径",
-            (result.Detail ?? string.Empty).Contains("清单里声明的 src/x.dll 不在包内", StringComparison.Ordinal),
+        r.Add("通道混用可达：错误码是 E144", result.ErrorCode == PluginErrors.ChannelMixed, result.ErrorCode ?? "null");
+        r.Add("通道混用文案点名程序集路径",
+            (result.Detail ?? string.Empty).Contains("清单把程序集 src/x.dll 当成源码声明，与包内 lib/ 通道混用", StringComparison.Ordinal),
             result.Detail ?? "（无文案）");
         r.Add("没有产出程序集字节", result.AssemblyBytes is null, result.AssemblyBytes?.Length.ToString() ?? "null");
     }

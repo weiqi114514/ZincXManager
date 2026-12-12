@@ -7,6 +7,7 @@
   <Project Path="ZincXManagerShared/ZincXManagerShared.csproj" />
   <Project Path="ZincXManagerClient/ZincXManagerClient.csproj" />
   <Project Path="ZincXManagerServer/ZincXManagerServer.csproj" Id="49f098e6-a8c8-498a-b2ce-1044ea662874" />
+  <Project Path="tests/ZincXManagerLockProbe/ZincXManagerLockProbe.csproj" />
   <Folder Name="/ZincXManagerMod/">
     <File Path="ZincXManagerMod/build.gradle" />
     <File Path="ZincXManagerMod/settings.gradle" />

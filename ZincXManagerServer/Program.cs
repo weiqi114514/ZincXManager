@@ -201,7 +201,7 @@ internal static partial class Program
     /// <summary>强制更新开关(config 的 forceupdate,默认 0 = 关)。开了以后版本低于门槛的 ZXMC 登录被拒、在线的被踢。</summary>
     private const string KeyForceUpdate = "forceupdate";
 
-    /// <summary>强制更新的最低版本(config 的 minversion,形如 <c>b0.3.2a</c>)。 留空 = 用本端自己的版本号(<see cref="AppVersion"/>)。</summary>
+    /// <summary>强制更新的最低版本(config 的 minversion,形如 <c>b0.5.0</c>)。 留空 = 用本端自己的版本号(<see cref="AppVersion"/>)。</summary>
     private const string KeyMinVersion = "minversion";
 
     /// <summary>强制更新开关当前值(启动时读配置,配置模式里改立刻生效)。</summary>
@@ -534,7 +534,7 @@ internal static partial class Program
         }
     }
 
-    /// <summary>版本号(程序集 InformationalVersion,形如 a0.3.1)。</summary>
+    /// <summary>版本号(程序集 InformationalVersion,形如 b0.5.0)。</summary>
     private static string AppVersion { get; } =
         ((System.Reflection.AssemblyInformationalVersionAttribute?)System.Attribute.GetCustomAttribute(
             typeof(Program).Assembly, typeof(System.Reflection.AssemblyInformationalVersionAttribute)))
@@ -1343,7 +1343,7 @@ internal static partial class Program
                 {
                     Logger.Log(LogLevel.Warning, $"[安全] 拒绝明文登录 ← {Where(packet.Connection)}(客户端过旧,需更新)");
                     await packet.Connection.SendAsync(Protocol.AccountLoginAck,
-                        "err|客户端版本过旧(缺少加密会话),请更新到 a0.3.1 或更高版本", packet.Id);
+                        "err|客户端版本过旧(缺少加密会话),请更新到 b0.5.0 或更高版本", packet.Id);
                     break;
                 }
 
@@ -1356,7 +1356,7 @@ internal static partial class Program
                 // 第 6/7 段是挑战-响应(loginNonce / proof),用于本地账号增强校验
                 var loginNonce = parts.Length > 6 ? parts[6].Trim() : "";
                 var loginProof = parts.Length > 7 ? parts[7].Trim() : "";
-                // 第 9 段是客户端版本(b0.3.2a);老客户端没有这一段,当"版本未知"
+                // 第 9 段是客户端版本(b0.5.0);老客户端没有这一段,当"版本未知"
                 var loginVersion = parts.Length > 8 ? parts[8].Trim() : "";
                 // 第 10 段是"这次是不是免登录重放"(1 = 是);老客户端没有这一段,按否处理
                 var autoLogin = parts.Length > 9 && parts[9].Trim() == "1";
@@ -3603,7 +3603,7 @@ internal static partial class Program
                 // 留空 = 跟本端版本一致;填了必须是能认出类型的版本号,否则比较永远判旧、谁都进不来
                 if (value.Length > 0 && !LooksLikeVersion(value))
                 {
-                    return "要填版本号(如 b0.3.2a),留空表示跟本端版本一致";
+                    return "要填版本号(如 b0.5.0),留空表示跟本端版本一致";
                 }
 
                 _minVersion = value;

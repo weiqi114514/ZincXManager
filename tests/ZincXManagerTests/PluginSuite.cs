@@ -630,6 +630,7 @@ public static class PluginSuite
             r.Add("第二插件拿到 4.0 那份 Demo", outputTwo.Contains("lib-who:demo-4.0", StringComparison.Ordinal), Tail(outputTwo));
 
             // ---------- ③ lib/ 放名叫契约程序集的假货 → 仍走契约分支 ----------
+            // _publish-aot.ps1 同名过滤与 IsHostAssembly 统一排除宿主程序集同名文件，不是测试放宽。
             string dirFake = NewPackageDir(root, "fake",
                 CompileAssembly("ZincXManager.PluginApiFake", FakeContractSource), "ZincXManager.PluginApi.dll");
             File.Copy(Path.Combine(dirOne, "lib", "A.dll"), Path.Combine(dirFake, "lib", "A.dll"), overwrite: true); // 顺带带上真 lib，进入 Enter 才跑得动
@@ -644,11 +645,11 @@ public static class PluginSuite
                 }
 
                 IReadOnlyDictionary<string, byte[]> map = PluginLoadContext.BuildLibMap(source);
-                r.Add("假契约名也被登记进映射（证明真的存在同名 lib）",
-                    map.ContainsKey(PluginLoadContext.ContractAssemblyName), string.Join(",", map.Keys));
-                byte[]? fakeImage = map.TryGetValue(PluginLoadContext.ContractAssemblyName, out byte[]? bytes) ? bytes : null;
-                r.Add("映射里存的是假货的字节（不是在磁盘上现读路径）",
-                    fakeImage is not null && fakeImage.Length > 0, (fakeImage?.Length ?? -1) + " 字节");
+                r.Add("宿主程序集同名 lib 不进映射（改由宿主提供）",
+                    !map.ContainsKey(PluginLoadContext.ContractAssemblyName), string.Join(",", map.Keys));
+                byte[]? libraryImage = map.TryGetValue("A", out byte[]? bytes) ? bytes : null;
+                r.Add("包内普通库仍按字节进映射",
+                    map.ContainsKey("A") && libraryImage is not null && libraryImage.Length > 0, (libraryImage?.Length ?? -1) + " 字节");
 
                 var alc = new PluginLoadContext("lib-fake", map);
                 Assembly assembly = alc.LoadFromBytes(consumerOne);
@@ -657,7 +658,7 @@ public static class PluginSuite
                     ReferenceEquals(contract, typeof(IZxmPlugin)),
                     contract?.AssemblyQualification() ?? "null");
 
-                // 路由在 Load 里先判契约名再查映射，所以映射里有假货也不会被载入
+                // BuildLibMap 过滤宿主同名库，Load 的宿主优先路由继续保证契约类型一致。
                 Assembly hostContract = typeof(IZxmPlugin).Assembly;
                 bool fakeContractLoaded = AppDomain.CurrentDomain.GetAssemblies().Any(a =>
                     string.Equals(a.GetName().Name, PluginLoadContext.ContractAssemblyName, StringComparison.Ordinal)

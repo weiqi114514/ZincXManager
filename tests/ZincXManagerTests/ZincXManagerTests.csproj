@@ -11,7 +11,7 @@
     <RootNamespace>ZincXManagerTests</RootNamespace>
 
     <InvariantGlobalization>true</InvariantGlobalization>
-    <!-- 版本跟着主版本走:显示用 b0.2.0a,文件版本必须纯数字 -->
+    <!-- 版本跟着主版本走:显示用 b0.5.0,文件版本必须纯数字 -->
     <Version>0.5.0</Version>
     <FileVersion>0.5.0.0</FileVersion>
     <InformationalVersion>b0.5.0</InformationalVersion>
