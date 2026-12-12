@@ -1,6 +1,6 @@
 ---
 title: 插件契约参考
-description: 宿主承诺的完整口径：清单字段、四道门、契约形态、注入调用与错误码。
+description: 宿主承诺的完整口径：清单字段、五道门、契约形态、注入调用与错误码。
 ---
 
 # ZXM 插件系统 · 冻结契约（F 版）
@@ -10,7 +10,7 @@ description: 宿主承诺的完整口径：清单字段、四道门、契约形�
 > 事实来源是代码本身：`ZincXManager.PluginApi/`（契约工程）与 `ZincXManagerServer/Plugins/`（宿主实现）。
 > 裁决记录：内部裁决记录（不随文档发布）。裁决与本文冲突时，以裁决为准。
 
-## 一、版本与适用范围
+## 一、版本与适用范围 {#p-contract-1}
 
 | 项 | 值 | 出处 |
 |---|---|---|
@@ -23,11 +23,11 @@ description: 宿主承诺的完整口径：清单字段、四道门、契约形�
 适用范围：
 
 - 本契约只描述源码插件：包内 `.cs` 由宿主现场编译成内存程序集。
-- 包内 `lib/` 下的 `.dll` 是自带库通道：字节进编译引用集（源码可 `using`），运行期由装配上下文按包内字节 `LoadFromStream` 载入，zip 与目录两种形态都支持（`PluginSource.IsLibrary` / `PluginLoadContext.BuildLibMap`）。
+- 包内 `lib/` 下的 `.dll` 是自带库通道：字节进编译引用集（源码可 `using`），运行期由装配上下文按包内字节 `LoadFromStream` 载入，zip 与目录两种形态都支持（`PluginSource.IsLibrary` / `PluginLoadContext.BuildLibMap`）。包内 `lib/` 里与宿主或契约同名的 dll 不生效（宿主优先）：`ZincXManagerServer`、`ZincXManagerOServer`、`ZincXManagerClient`、`ZincXManagerShared`、`ZincXManager.PluginApi` 五名由 `PluginLoadContext.IsHostAssembly` 判定，编译引用集（`PluginCompiler.cs:244`）与运行期 lib 映射（`PluginLoadContext.cs:165`）都跳过，发布时 `_publish-aot.ps1` 也把 `ZincXManager*` 从 `lib/` 过滤掉（Linux `:322`、Windows `:477`）。
 - 不在本版范围：权限、沙箱、签名、限速、禁用 API 扫描、包体积上限、编译超时、decl 数量与体积限额；能力面（玩家 / 卡片 / 命令 / 网络 / 事件）。
   这些不是「以后补」，是裁决明确不做（`PluginGate` 类注释、`PluginCompiler` 类注释、裁决 64）。
 
-## 二、术语
+## 二、术语 {#p-contract-2}
 
 | 词 | 含义 | 代码 |
 |---|---|---|
@@ -41,14 +41,14 @@ description: 宿主承诺的完整口径：清单字段、四道门、契约形�
 | 入口 | 实现 `IZxmPlugin` 的那个公开类 | `PluginEntryDiscovery` |
 | 装配上下文 | 每个插件一个可回收 `AssemblyLoadContext` | `PluginLoadContext` |
 
-## 三、机制契约（C1–C10）
+## 三、机制契约（C1–C10） {#p-contract-3}
 
 C1  唯一配置开关是 `fn.plugin`，判据 `!ModuleRegistry.IsDisabled(ModuleIds.FuncPlugin) && !ModuleRegistry.IsHalf(ModuleIds.FuncPlugin)`；`fn.plugin:half` 按不启动处理。
     插件本身不吃任何配置开关。
 C2  包发现按需重扫：启动时与每次 `reload` 都枚举一次 `plugins/` 一级条目，跳过以 `.` 开头的名字（`.cache`、`.tools`）；没有监听或轮询文件变化的路径。
     没有手写后缀约定，没有 FileSystemWatcher。发现阶段只认 `.zip` 与目录；开关由 `plugins disable` / `plugins enable` 执行，zip 形态改包名（`.dis` 是产物，不是作者要记的约定），目录形态只记内存态。
 C3  绝不持有文件句柄：zip 用 `ZipFile.OpenRead` 加 `using` 一次读完即关；目录在打开时整读进内存（`PluginSource.OpenZip` / `OpenDirectory`）。
-C4  全进程只有一份契约类型：`PluginLoadContextCore.Load` 对契约程序集名回 `null`，委托默认上下文；包内 `lib/` 命中时按包内字节 `LoadFromStream` 载入自己那份，其余一律 `null`。
+C4  全进程只有一份契约类型：`PluginLoadContextCore.Load` 对契约程序集名回 `null`，委托默认上下文；包内 `lib/` 命中时按包内字节 `LoadFromStream` 载入自己那份；与宿主或契约同名的 dll（`ZincXManagerServer`、`ZincXManagerOServer`、`ZincXManagerClient`、`ZincXManagerShared`、`ZincXManager.PluginApi`）不登记进 lib 映射（`IsHostAssembly` 名单，`BuildLibMap` 在 `PluginLoadContext.cs:165` 跳过），一律用宿主那份；其余一律 `null`。
 C5  零执行：门禁、契约形态检查、编译全部先于加载；没有「加载后再校验」的路径（`PluginRegistry.StartAt` 的顺序）。
 C6  每个插件一个可回收装配上下文（`new AssemblyLoadContext("plugin:<id>", isCollectible: true)`）。
 C7  卸载残留如实显示：`Unload` 后 `IsAlive` 仍为真就落 `Residue` 状态，不假装成功。
@@ -56,7 +56,7 @@ C8  跨插件只过字符串通道与 PluginApi 定义的类型：`IPluginServic
 C9  图阶段判定结果只存内存，不得落盘；依赖缺失的临时禁用靠每次启动重算恢复（`DependencyGraph.cs` 文件头注释）。
 C10 契约形态只在门 4 判一次，编译期不重复判（`PluginGate.GateContract` 与 `PluginRegistry.RecordContracts` 注释、裁决 67）。
 
-## 四、接口约束（I1–I4）
+## 四、接口约束（I1–I4） {#p-contract-4}
 
 I1  恰好一个入口，且宿主不接受「程序」：任何时候出现 `Main` 方法或顶层语句，一律按 E143 拒。
 I2  跨边界数据不得使用领域类型，也不得要求宿主解释载荷语义。
@@ -66,7 +66,7 @@ I4  生命周期只有两个动词：一次 `Enter`、一次 `Exit`。没有第�
 推论（来自 I2）：允许 `PluginApi` 定义的类型、`string`、值类型、契约里声明的 sealed 数据类；
 不允许任一方插件自定义类型直传（两个装配上下文没有类型身份）。
 
-## 五、技术前提（P1–P3）
+## 五、技术前提（P1–P3） {#p-contract-5}
 
 P1  所有插件装配上下文对 `ZincXManager.PluginApi` 的 `Load` 一律返回 `null`（委托默认上下文）。
 P2  跨插件只发代理，不发裸实例：调用方拿到的是自己程序集里生成的代理类，背后是宿主包装过的服务句柄。
@@ -74,7 +74,7 @@ P3  跨插件调用是同步的：`IPluginService.Invoke` 返回 `string`，没�
 
 违反 P1 的后果：各上下文各有一份类型实例，`IZxmPlugin` 强转失败，插件永远进不来。
 
-## 六、契约面全文（逐字，不许增删成员）
+## 六、契约面全文（逐字，不许增删成员） {#p-contract-6}
 
 ```csharp
 // ZincXManager.PluginApi/IZxmPlugin.cs
@@ -170,7 +170,7 @@ public sealed class PluginDependencyException : Exception
 
 说明：`ZxmPluginAttribute` 的 `Inherited` 取默认值 `true`，派生类继承该声明。
 
-## 七、语义细则
+## 七、语义细则 {#p-contract-7}
 
 ### Enter
 
@@ -232,7 +232,7 @@ public sealed class PluginDependencyException : Exception
 - 一个插件一份文件 `Config/<插件 id>.ini`，落在宿主目录下（`PluginPaths.ConfigFile`），宿主整份读进内存；同一进程里插件与控制台 `config <id>` 看到同一份（`PluginConfigStore.Stores`）。
 - `Get(key)`：键不存在或配置面不可用时回 `null`，没有默认值。
 - `Set(key, value)`：`value` 是原样文本，宿主不解析格式、不转义、不套引号，写进文件就是它本身；传 `null` 删除该键；键为空只记日志不写入。
-- 文件格式是插件配置的写法，不是全局 `config.ini` 那一套：全局中文名标记用 `&`，这里用 `#`。一行一项 `键=值`，值末尾可跟 ` #中文名`（空格 + `#`），中文名只给控制台表格用，不参与取值；`#` 或 `;` 开头的整行是注释，空行跳过；读不懂的行记一条 Warn 后跳过。插件侧 `Set` 可以新增键，控制台的 `config <id>` 只能改已有键。
+- 文件格式与全局 `config.ini` 同形：一行一项 `键=值`，值末尾可跟 ` &中文名`（空格 + `&`），中文名只给控制台表格用，不参与取值；`#` 或 `;` 开头的整行是注释，空行跳过；读不懂的行记一条 Warn 后跳过。插件侧 `Set` 可以新增键，控制台的 `config <id>` 只能改已有键。`Set` 拒收会被当成元数据的值：以 `&` 或 `%` 开头、含「空格 + `&`」、含「空格 + `%`」、含「空白 + `#` + 汉字」（旧写法 `#中文名` 的形态）时记一条 Warn 后返回，不抛、不截断、不落盘（`PluginConfigStore.ContainsMetadataShape`，`PluginConfigStore.cs:225-245`）；值拒写日志是 `[plugin:<id>] 配置值含 & 或 % 元数据写法，换一个值`。键名另有一道守卫：含 `=`、或首尾空白、或以 `#` / `;` 开头时记 `[plugin:<id>] 配置键不能以 # 或 ; 开头，换一个键名` 或 `配置键不能含 = 或首尾空白，换一个键名`（`PluginConfigStore.TrySet`，`PluginConfigStore.cs:171-181`）；旧写法 `键=值 #中文名` 仍能读回中文名——先认 `&`，没有 `&` 时只看最后一个 `#`，前一位是空白且 `#` 后到行尾至少含一个汉字才切（`ip=1.2.3.4 #IP地址`、`n=1 #QQ号`），`color=base #fff` 的值就是 `base #fff`，纯 ASCII 旧名（`#name`）不认，属有意取舍（`PluginConfigStore.FindChineseName`，`PluginConfigStore.cs:371-388`；旧写法判定在 `FindLegacyHashNameStart`，`:251-266`）。拒写与旧写法都为了同一个结果：这些形态读回时会被当成中文名或范围切开，所以在写入口先拦；读取侧只认「空白 + `#` + 含汉字」，是为了不把 `#fff`、`#1` 这类字面值切坏，写入侧连这种形态也拦。以下字面值照常放行：`50%`、`http://x/?a=1&b=2`、`base #fff`、`main #1`、`#fff #00ff00`。
 - 写盘整份重写：先写 `<id>.ini.tmp`，再改名覆盖（`File.Move(overwrite: true)`）；写不进去只记日志并置写封锁，不抛给插件。
 - 文件读不出、写不进都只记日志，不抛给插件、不挡启动。
 
@@ -267,7 +267,7 @@ public sealed class PluginDependencyException : Exception
 - 导出单位是命名空间，不是文件；宿主只按这个标记找契约，不看清单里的 `files[]`。
 - 一个包可以有多个标记（`AllowMultiple = true`）。
 
-## 八、manifest 规范
+## 八、manifest 规范 {#p-contract-8}
 
 `plugin.json` 必须在包的根目录；包装目录一律不容忍（`PluginSource.TryFindManifest` 的 `清单必须在包的根目录`）。
 
@@ -336,7 +336,7 @@ JSON 样例：
 | requires 未知字段 | `requires 里不认识的字段：{字段名}` |
 | requires 缺 version | `requires 缺少必填字段：version` |
 
-## 九、版本范围
+## 九、版本范围 {#p-contract-9}
 
 唯一解析器 `VersionRange`，`zxm` 与 `requires[].version` 共用同一套语法。
 
@@ -354,9 +354,9 @@ JSON 样例：
 - 解析失败时 `Text` 原样返回，不猜默认值：`zxm 写法不认识（只支持 0.5.0 / >=0.5.0 / >=0.5.0 <1.0.0）：{原文}`。
 - `zxm` 不含宿主版本 → `需要 zxm {原文}，当前 {宿主版本}`。
 
-## 十、四道门
+## 十、五道门 {#p-contract-10}
 
-顺序固定，任一失败即停该包（`PluginGate.Check`）。门 4 的结果就是契约面的唯一口径，后续不再重扫。
+顺序固定，任一失败即停该包（`PluginGate.Check`）。门 4 的结果就是契约面的唯一口径，后续不再重扫。门 5 在编译缓存命中前跑，跳过它只能走 `plugins enable <id> -f`。
 
 | 门 | 判据 | 错误码 |
 |---|---|---|
@@ -364,6 +364,7 @@ JSON 样例：
 | 2 清单 | `TryParse` 全过、`zxm` 范围可用且含宿主版本、`loader` 至少一项为 1 | E102 / E104 |
 | 3 身份 | `id` 匹配 `^[a-z][a-z0-9_]{1,31}$`，不与已占用的 id 重复 | E103 |
 | 4 契约 | 导出标记与契约形态检查，见第十一节 | E122 / E160 |
+| 5 死循环 | 源码里有不会退出的循环：默认全文扫（`config.ini` 的 `plugin.deadloop`，缺省 `whole`），`enter` 档只看 `Enter` 方法体；线程体里的循环不算命中，看不清的只记警告。命中的包不编译也不加载（`PluginDeadLoopScan.Scan`）；`plugins enable <id> -f` 跳过这一门 | E146 |
 
 门 1 的细节文案（`PluginSource`）：
 
@@ -388,7 +389,7 @@ JSON 样例：
 | id 不匹配正则 | `id 不合法（要求 ^[a-z][a-z0-9_]{1,31}$）：{id}` |
 | id 已被占用 | `id 已被占用：{id}` |
 
-## 十一、契约：导出、注入、消费
+## 十一、契约：导出、注入、消费 {#p-contract-11}
 
 ### 导出标记
 
@@ -409,7 +410,7 @@ E122 的六种情形（`DeclContract.CollectExports`）：
 
 ### 形态白名单（E160）
 
-导出命名空间里只许三形态，其余一律 E160（`DeclContract.CheckExportMembers` / `CheckDataBody` / `CheckContractInterface`）：
+导出命名空间里只许四形态，其余一律 E160（`DeclContract.CheckExportMembers` / `CheckContractInterface` / `CheckDataBody`）：
 
 | 形态 | 允许内容 |
 |---|---|
@@ -431,7 +432,9 @@ E160 的文案：
 | 数据类里有构造体 | `导出命名空间 {ns} 里的 {类型} 有构造体，数据契约只许自动属性` |
 | 数据类字段非只读 | `导出命名空间 {ns} 里的 {类型}.{字段} 不是只读字段` |
 | 数据类属性非自动或带 set | `导出命名空间 {ns} 里的 {类型}.{属性} 不是 get/init 自动属性` |
-| 其它成员 | `导出命名空间 {ns} 里的 {成员种类} 不是契约类型。实现请放到不导出的命名空间。` |
+| 其它成员 | `导出命名空间 {ns} 里的 {成员种类} 不是契约类型。实现请放到不导出的命名空间。`（`CheckExportMembers`，`DeclContract.cs:794-795`） |
+| 接口里出现其它成员 | `导出命名空间 {ns} 里的 {类型} 里有 {成员种类}，接口只许字段以外的契约成员`（`CheckContractInterface`，`DeclContract.cs:840`） |
+| 数据类里出现其它成员 | `导出命名空间 {ns} 里的 {类型} 里有 {成员种类}，数据契约只许自动属性与只读字段`（`CheckDataBody`，`DeclContract.cs:883`） |
 
 判 E160 的理由：实现类放进导出命名空间会被注入进每个消费者，各拿一份状态，编译期没有任何报错。
 
@@ -472,7 +475,7 @@ E160 的文案：
 - 服务端 `Invoke` 的 `default` 分支抛 `MissingMethodException("没有这个方法: " + method)`；宿主侧对应错误码 E162。
 - 生成器必须覆盖门 4 放行的每一种成员：遇到生成不了的成员（泛型/静态方法、索引器、未知种类、事件）当场报 `ZXMGEN021`–`ZXMGEN027`，**不许静默跳过**让消费者去面对 `CS0535`。事件在门 4 就被 E160 拒，生成器这一侧只是兜底。
 
-## 十二、依赖图
+## 十二、依赖图 {#p-contract-12}
 
 输入是全部过门清单，输出拓扑序与被拒插件（`DependencyGraph.Build`）。
 
@@ -505,37 +508,39 @@ E160 的文案：
 
 判定结果只存内存，不落盘（C9）。
 
-## 十三、编译管线
+## 十三、编译管线 {#p-contract-13}
 
 十步顺序固定（`PluginCompiler.Compile`）。
 
 | 步 | 动作 | 失败码 |
 |---|---|---|
 | 0 | 清单路径自校验：`source.ReadText(manifestPath)` 取不到 | E101 `清单路径与包内容不一致：{路径}` |
-| 1 | 收集 `files[]` 声明的源码 | E101 `清单里声明的 {路径} 不在包内`；空则 E141 `清单里没有声明任何 .cs 源码` |
-| 2 | 通道检查：`files[]` 里出现 `.dll` | E144 `清单把程序集 {路径} 当成源码声明，与包内 lib/ 通道混用` |
-| 3 | 算 sourceHash：源码、注入的 decl、清单原文、`PluginGate.LoaderVersion`、Roslyn 版本五段拼 SHA256 | — |
+| 1 | 通道检查：`files[]` 里出现 `.dll` | E144 `清单把程序集 {路径} 当成源码声明，与包内 lib/ 通道混用` |
+| 2 | 收集 `files[]` 声明的源码 | E101 `清单里声明的 {路径} 不在包内`；空则 E141 `清单里没有声明任何 .cs 源码` |
+| 3 | 算 sourceHash：八段拼 SHA256 —— 源码内容、注入的 decl 文本、包内 `lib/` 每个 dll 的字节哈希、清单原文、契约程序集指纹、`PluginGate.LoaderVersion`、宿主版本、Roslyn 编译器版本（`PluginCompiler.ComputeSourceHash`，段间有显式分隔符） | — |
 | 4 | 查缓存 `plugins/.cache/<id>-<hash8>.dll`，命中直接回字节 | — |
 | 5 | 每文件一棵语法树，路径用合成名；注入的 decl 每份过 `FilterForExport` | — |
 | 5.5 | 程序形态检查：顶层语句或 `Main` | E143 |
-| 6 | 建 `CSharpCompilation`：`plugin.{id}`、Release、确定性、`allowUnsafe: false`；引用 = 全量 TPA + 契约程序集 + 包内 `lib/*.dll` 的字节 | E130（契约程序集不可用） |
+| 6 | 建 `CSharpCompilation`：`plugin.{id}`、Release、确定性、`allowUnsafe: false`；引用 = 全量 TPA（减宿主与契约程序集）+ 契约程序集 + 包内 `lib/*.dll` 的字节 | E130（契约程序集不可用） |
 | 6.1 | 驱动三个源生成器 | E130（生成器 Error 折成编译失败） |
 | 6.x | 取编译诊断 | E130 |
 | 7 | Emit 到内存 | E130 |
 | 9 | 写缓存，失败只 Warn，不影响本次结果 | — |
 | 10 | 返回程序集字节 | — |
 
+先判通道再收集，避免把程序集当源码读。
+
 细节约定：
 
 - 语法树路径（`SyntheticPath`）：zip 形态 `{id}.zip!{包内路径}`，目录形态 `{id}/!{包内路径}`；注入的契约树固定为 `.../decl.cs`。
 - 诊断文案最多列 5 条，超出折叠成一行 `…另有 {n} 条错误未列出`。
 - 诊断里的插件根目录替换成 `<plugins>`。
-- 框架引用集取运行时全量 TPA（`TRUSTED_PLATFORM_ASSEMBLIES`），没有白名单；缺项点名后跳过，不阻断编译。
-- 包内 `lib/` 下的 `.dll` 按字节加进同一份引用集（`MetadataReference.CreateFromImage`），所以插件源码能直接 `using` 自带库；路径与源码通道分开登记，`files[]` 里写 `.dll` 会在第 2 步报 E144。
+- 框架引用集取运行时全量 TPA（`TRUSTED_PLATFORM_ASSEMBLIES`）减去宿主与契约程序集（`ZincXManagerServer` / `ZincXManagerOServer` / `ZincXManagerClient` / `ZincXManagerShared` / `ZincXManager.PluginApi`，名单在 `PluginLoadContext.IsHostAssembly`，`PluginLoadContext.cs:142-147`）；没有白名单，缺项点名后跳过，不阻断编译。发布态优先用 `lib\` 下的框架程序集，但 `lib\System.Runtime.dll` 版本与宿主运行时不符时记 Warn 并回落 TPA（`PluginCompiler.BuildFrameworkReferences`，`PluginCompiler.cs:991-1001`）。排除宿主名是为了不让插件绑到宿主副本导致类型不一致（`PluginLoadContext.IsHostAssembly`，编译侧在 `PluginCompiler.AddLibReferences` 的 `:1010`）。
+- 包内 `lib/` 下的 `.dll` 按字节加进同一份引用集（`MetadataReference.CreateFromImage`），所以插件源码能直接 `using` 自带库；路径与源码通道分开登记，`files[]` 里写 `.dll` 会在第 1 步报 E144。与宿主或契约同名的 dll 不加进引用集（`PluginCompiler.cs:244` 用 `PluginLoadContext.IsHostAssembly` 跳过），引用集里只留宿主那份。
 - 契约程序集先落到 `plugins/.tools/ZincXManager.PluginApi.dll`，写不进去回落宿主目录；两处都失败才报 E130。
 - 没有限额、没有编译超时、没有禁用 API 扫描。
 
-## 十四、生命周期与卸载顺序
+## 十四、生命周期与卸载顺序 {#p-contract-14}
 
 状态枚举 `PluginStateKind`：`Discovered`、`Rejected`、`WaitingDeps`、`Compiling`、`Running`、`Stopped`、`CompileFailed`、`Residue`、`StoppedForced`。
 
@@ -543,7 +548,7 @@ E160 的文案：
 
 ```
 枚举 plugins/ 一级条目
- → 逐包过四道门（失败 MarkRejected）
+ → 逐包过五道门（失败 MarkRejected）
  → DependencyGraph.Build（被拒落状态）
  → 按拓扑序逐个 Launch
     → DeclContract.Resolve（前置关闭则 WaitingDeps）
@@ -584,7 +589,7 @@ E160 的文案：
 - 日志 `[plugin:{id}] 卸载残留：内存未释放，重启后彻底卸载`。
 - 清空引用并走 `[MethodImpl(NoInlining)]` 的三个独立栈帧，避免调用方根引用误判残留。
 
-## 十五、命令与状态文案
+## 十五、命令与状态文案 {#p-contract-15}
 
 ### 命令
 
@@ -594,15 +599,15 @@ E160 的文案：
 |---|---|
 | `plugins` | 每个插件一行：`[plugin] {id} {版本} {状态文案}`；版本取自清单，未过门禁显示 `-`；`hotReload` 为 false 的行尾追加 ` (不热更)`，读不到清单的不加 |
 | `plugins info <id>` | 八项正文：首行 `{清单 name}（{id}）`，`简介` / `版本` / `加载器版本` / `热重载`，随后 `前置` / `后置` / `包含库` 三段；空段打 `无` |
-| `plugins mem` | 只列「有宿主」或「装配上下文还活着」的插件：首行 `插件内存`、空行，每行 `  {id}` + 体积，末行 `合计 {体积}`；非运行中（有上下文但没宿主）的行尾多一句 `⚠ 已关闭但未回收`（`ResidueNotice`，`PluginRegistry.cs:46`）；全都没有时 `[plugin] 没有占着内存的插件` |
+| `plugins mem` | 只列「有宿主」或「装配上下文还活着」的插件：首行 `插件内存`、空行，每行 `  {id}` + 体积，末行 `合计 {体积}`；有上下文但没宿主的行尾多一句 `⚠ 已关闭但未回收`（`ResidueNotice`，`PluginRegistry.cs:50`），运行中但磁盘上已没有包的行尾多一句 `⚠ 磁盘已无此包，实例仍在运行`（`OrphanNotice`，`PluginRegistry.cs:53`），热重载换下的旧实例按残留账目补行、该 id 现在还有运行实例时行尾再带 `（旧实例）`，这类体积同样计入合计；合计里含磁盘已无包的实例时再补一句 `其中 {体积} 属于磁盘已无包的实例`；全都没有时 `[plugin] 没有占着内存的插件` |
 | `plugins errors` | 读环形缓冲（最近 20 条），每条四件套：`[{id}] {码} {中文名}`、位置缩两格、源码行缩四格加脱字符、Detail 按行拆每行缩两格；超 20 条时末尾补一句 `（累计 {n} 次失败，这里只列最近 {m} 次）` |
 | `plugins disable <id>` | 关：zip 改名为 `{原名}.dis`，目录形态记内存态；卸宿主并沿 `requires` 级联下游 |
 | `plugins disable <id> -f` | 同上，宿主走 `ForceExit()`：跳过 `Exit` / `Dispose` / `Track` |
-| `plugins enable <id>` | 开：装回原名、清内存标记、重新过门禁载入，再一次拓扑传播拉起等待中的下游 |
-| `reload` | 全量重扫：`Stop()` 后重新发现并加载，收尾 `[plugin] 重扫完成：发现 {n} 个包，运行 {m} 个` |
+| `plugins enable <id> [-f]` | 开：装回原名、清内存标记、重新过门禁载入，再一次拓扑传播拉起等待中的下游；`-f` 跳过死循环扫描 |
+| `reload` | 全量重扫：`Stop(preserveClosed: true)` 后重新发现并加载，收尾 `[plugin] 重扫完成：发现 {n} 个包，运行 {m} 个` |
 | `reload <id>` | 只重编重载一个，先编后卸；失败一律「旧实例继续服役」 |
 | `config` | 全局配置模式 |
-| `config <插件ID>` | 插件配置模式：就是原版 `config` 换了操作的文件 —— 同一套表格（中文名 / 键名 / 当前值 / 类型 / 作用）、同一套输入方式（`<键名\|中文名> <键值>`，`exitc` 退出），文件换成 `Config/<id>.ini`，并多认行尾 ` #中文名`（全局那份认的是 `&中文名`）；id 大小写不敏感，找不到打 `没有这个插件:{id}(输入 plugins 看插件清单)` |
+| `config <插件ID>` | 插件配置模式：就是原版 `config` 换了操作的文件 —— 同一套表格（中文名 / 键名 / 当前值 / 类型 / 作用）、同一套输入方式（`<键名\|中文名> <键值>`，`exitc` 退出），文件换成 `Config/<id>.ini`，并多认行尾 ` &中文名`；id 大小写不敏感，找不到打 `没有这个插件:{id}(输入 plugins 看插件清单)` |
 
 加载器版本取清单 `loader` 数组，整数 N 映射成 `N.0`，多个用 ` / ` 连接。后置段条目尾巴可能带 ` (已禁用)`：该下游状态是 `Stopped`、`StoppedForced`、`WaitingDeps`、`Rejected`、`CompileFailed` 之一就加。
 
@@ -636,7 +641,7 @@ E160 的文案：
 | `UpstreamClosed` | `临时禁用：上游已关闭 {上游id}` |
 | `VersionMismatch` | `临时禁用：前置 {上游id} 版本 {上游版本}，要求 {要求版本}` |
 | `UpstreamCompileFailed` | `临时禁用：上游编译失败 {上游id}（E130）` |
-| `UpstreamTemporarilyDisabled` | `临时禁用：上游临时禁用 {上游id}` |
+| `UpstreamTemporarilyDisabled` | `临时禁用：上游未就绪 {上游id}` |
 | `Unspecified` | `临时禁用：上游已关闭 {上游id}` |
 
 「消失了」与「在但不兼容」是天壤之别 —— 不兼容的包必须仍出现在列表里。
@@ -649,12 +654,12 @@ E160 的文案：
 | 文件名开关 | 发现阶段只认 `.zip` 与目录；`.dis` 是 `plugins disable` 的产物，`plugins enable` 负责装回 |
 | `PluginRegistry.Stop()` | 由 `reload`（`ReloadAll`）调用；全量重扫走这条路径 |
 | `E161` / 消费者 `using` 校验 | 由 `PluginCompiler` 第 5.1 步调用 `DeclContract.CheckConsumerUsings` |
-| `E162` | 常量已定义，产品代码里没有使用点 |
+| `E162` | 已在 `PluginHost.ObservedService.Invoke` 产出：捕获异常、记一条诊断再重抛（`ObservedService`，`PluginHost.cs:522-542`） |
 | `config <插件ID>` | 已接线：`ZxmsCommands.EnterPluginConfig` 按 id 进插件配置模式；配置模式下的整行由 `CommandHandler.LineInterceptor` 接管（`Program.cs` 接线），不再当命令分发 |
 
-## 十六、错误码表
+## 十六、错误码表 {#p-contract-16}
 
-21 个常量，与 `PluginErrors.cs` 逐字一致。一个值只许一义，不许新增段。
+22 个常量，与 `PluginErrors.cs` 逐字一致。一个值只许一义，不许新增段。
 
 | 值 | 常量名 | 含义 | 产出点 |
 |---|---|---|---|
@@ -674,9 +679,10 @@ E160 的文案：
 | E143 | `EntryNotConstructible` | 入口无公开无参构造，或本身是程序（`Main` / 顶层语句） | `PluginEntryDiscovery.Discover`、`PluginCompiler.HasProgramShape`、`PluginRegistry.CreateHost` |
 | E144 | `ChannelMixed` | `files[]` 把程序集当源码声明，与包内 `lib/` 通道混用 | `PluginCompiler.IsChannelMixed` |
 | E145 | `ProxyMismatch` | `[ZxmService]` 与实现不一致（双向） | `PluginRegistry.VerifyServiceMarkers` |
+| E146 | `DeadLoop` | 源码里有不会退出的循环（默认全文扫），扫描拒收 | `PluginGate.GateDeadLoop` → `PluginDeadLoopScan.Scan` |
 | E160 | `ContractShape` | 导出命名空间里放了非契约类型，或消费者用了未导出的命名空间 | `DeclContract.CheckExportMembers` / `CheckDataBody` / `CheckContractInterface` / `CheckConsumerUsings` |
 | E161 | `UsingUndeclared` | 消费者用了前置导出的命名空间，却没在 requires 声明该前置 | `DeclContract.CheckConsumerUsings` |
-| E162 | `InvokeFailed` | `Invoke` 抛异常 | 目前无使用点 |
+| E162 | `InvokeFailed` | `Invoke` 抛异常 | `PluginHost.ObservedService.Invoke`（`PluginHost.cs:537` 记诊断） |
 | E163 | `EnterFailed` | `Enter` 抛异常 | `PluginHost.TryEnter`、`PluginRegistry.CreateHost` |
 | E164 | `UnloadResidue` | `Unload` 后 `IsAlive` 仍为真 | `PluginHost.Exit` |
 
@@ -687,7 +693,7 @@ E160 的文案：
 | `SelfDependencyText` | `requires 里不能依赖自己：{0}` |
 | `DuplicateRequiresText` | `requires 里重复声明同一个前置：{0}` |
 
-## 十七、契约的变更流程
+## 十七、契约的变更流程 {#p-contract-17}
 
 | 想改 | 允许吗 |
 |---|---|
@@ -701,24 +707,25 @@ E160 的文案：
 | 把契约形态检查搬到编译期 | 不许（C10，裁决 67） |
 | 重新引入任何限额、超时、禁用 API 扫描 | 不许（裁决 64） |
 
-## 十八、已记录的变更
+## 十八、已记录的变更 {#p-contract-18}
 
 | 日期 | 变更 | 类型 | 说明 |
 |---|---|---|---|
 | 2026-11-22 | 新增 `[ZxmPlugin]` 标记特性 | 兼容 | 入口发现用；无参数、不授予能力、不影响 Enter/Exit |
 | 2026-11-22 | `ZxmServiceAttribute.PluginId` / `ZxmProxyAttribute.PluginId` 只读属性与公开构造 | 实现必需 | 第六节代码块按签名书写；成员语义不变 |
 | 2026-11-22 | 两个特性标 `Inherited = false`（`ZxmProxyAttribute` 另带 `AllowMultiple = true`） | 语义澄清 | 派生类不继承服务/代理声明，避免跨类型串味 |
-| 2026-11-25 | F 版：删 Api 与旧声明字段，改 export 标记 + 4 门 + 21 码表 | 破坏 | 见下 |
+| 2026-11-25 | F 版：删 Api 与旧声明字段，改 export 标记 + 4 门 + 21 码表 | 破坏 | 见下（现已 5 门 / 22 码：E101–E164，另 2 条为文案模板常量） |
 | 2026-11-28 | `IPluginContext` 增 `Config` 与 `Data`；新增 `IPluginConfig` / `IPluginData` | 兼容 | 接口由宿主实现，插件只消费；见下 |
 | 2026-11-28 | `PluginIdentity` 去掉 api 世代号字段与三参构造 | 破坏 | 兼容位随 api 世代号一起删；见下 |
 | 2026-11-28 | `lib/*.dll` 进编译引用集，运行期按包内字节加载（zip 与目录都支持） | 兼容 | 见下 |
 | 2026-11-28 | `config <插件ID>` 从「参数被忽略」改为进插件配置模式 | 兼容 | 见下 |
+| 2026-12-11 | 门禁加第 5 道：死循环扫描（E146） | 兼容 | 判据在 `PluginGate.GateDeadLoop`（`PluginGate.cs:241`），扫描器为 `PluginDeadLoopScan`；命中的包不编译、不加载；`plugins enable <id> -f` 是唯一放行方式 |
 
 F 版删掉的内容，逐条列出以便回溯：
 
 - 旧清单的 `api` / `decl` 声明字段与 api 世代号：契约面改由 `[assembly: Export]` 的命名空间描述；`requires[]` 只留 `{id, version}`，`version` 比前置自身版本。
 - `ZxmServiceAttribute.Api` 成员：已不存在。
-- 八道门 → 四道门；门 6 限额、门 7 files 路径复查、门 8 声明一致全部删除。
+- 八道门 → 四道门；门 6 限额、门 7 files 路径复查、门 8 声明一致全部删除。（现已 5 门 / 22 码：2026-12-11 补门 5 死循环扫描 E146；码表 E101–E164，另 2 条为文案模板常量）
 - 错误码 E105（包不安全）、E120（decl 非法）、E121（decl 超限）、E131（超行数）、E132（超时）、E133（通道混用，已并入 E144）、E150–E156（禁用 API 七码）全部删除。
 - `Enter` 失败的错误码从 E161 改为 E163；E161 改义为「用了未声明命名空间」。E144 改义为通道混用。E145 改义为双向校验。
 - 卸载顺序改为「先 `Exit` 再 `Dispose` 再逆序 Track」，删掉「清空本插件注册的全部命令名」一步。
@@ -731,7 +738,9 @@ F 版删掉的内容，逐条列出以便回溯：
 - `lib/*.dll`：从「不进编译文件集、只对目录形态生效」改为「字节进编译引用集（源码可 `using`）+ 运行期 `LoadFromStream` 按包内字节加载」，zip 与目录统一（`PluginCompiler` 第 6 步、`PluginLoadContext.BuildLibMap`）。
 - `config <插件ID>`：按 id 进插件配置模式，模式内的行由 `CommandHandler.LineInterceptor` 接管。
 
-## 十九、一句话
+## 十九、一句话 {#p-contract-19}
 
 > 这 10 条 C + 4 条 I + 3 条 P 是整套系统里唯一不能商量的部分。
 > 框架代码写得丑可以重写，契约错了要养两年。
+
+<!-- generated from docs-internal/plugins/CONTRACT.md；手改无效，重跑 prep_arch_md.py 覆盖 -->

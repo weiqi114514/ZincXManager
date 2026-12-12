@@ -15,7 +15,7 @@
       <a href="index.html#capabilities">架构</a>
       <a href="index.html#features">功能</a>
       <a href="download.html">下载</a>
-      <a href="help.html">文档</a>
+      <a href="help.html">文档中心</a>
       <a href="changelog.html">更新日志</a>
     </nav>
     <a class="nav-cta" href="download.html">下载客户端</a>
@@ -39,17 +39,17 @@
 <tr><td>NeoForge</td><td class="mono">21.1.x</td></tr>
 <tr><td>Java</td><td class="mono">21</td></tr>
 <tr><td>装在哪</td><td>只装 <b>MC 服务端</b>，客户端不用装也不需要（模组元数据里两个依赖都标了 <span class="mono">side = "SERVER"</span>）</td></tr>
-<tr><td>和谁配合</td><td>ZXMS 子服务端（<a href="zxms.html">部署教程</a>）；没有 ZXMS 就没有可校验的对象</td></tr>
+<tr><td>和谁配合</td><td>ZXMS 子服务端（<a href="guide-03.html">部署教程</a>）；没有 ZXMS 就没有可校验的对象</td></tr>
 </tbody></table>
 <p>模组元数据里写死的是 <span class="mono">neoforge [21.1.0,)</span> 与 <span class="mono">minecraft [1.21.1,1.22)</span>：NeoForge 21.1.x 的任意小版本都行，MC 不是 1.21.1 就加载不起来。</p>
 
 <h3>7.2 安装</h3>
 <ul>
 <li>先<b>关掉 MC 服务端</b>；</li>
-<li>把 <code>ZXMM-b0.3.2a.jar</code> 放进<b>服务端根目录</b>的 <code>mods\</code> 里（<span class="mono">mods</span> 里只能有一份 ZXMM 的 jar，旧的先删掉）；</li>
+<li>把 <code>ZXMM-b0.4.0.jar</code> 放进<b>服务端根目录</b>的 <code>mods\</code> 里（<span class="mono">mods</span> 里只能有一份 ZXMM 的 jar，旧的先删掉）；</li>
 <li>开服，控制台里看到这一行就装上了：</li>
 </ul>
-<pre><code>[ZXMM] 已加载 b0.3.2a，专用通道 127.0.0.1:21200，校验开，令牌未启用</code></pre>
+<pre><code>[ZXMM] 已加载 b0.4.0，专用通道 127.0.0.1:21200，校验开，令牌未启用，控制台桥接</code></pre>
 <p>第一次启动会顺手生成 <code>config/zxmm.properties</code>（带注释的默认配置）。日志里这一行的「校验开/关」来自 <span class="mono">check.enabled</span>，「令牌未启用/已启用」来自 <span class="mono">api.token</span>，先核对这两个再往下做。</p>
 <blockquote>⚠️ 不要装到客户端：客户端装了不起作用，也拿不到任何好处。要拦玩家进服，得装在<b>玩家实际连的那台 MC 服务端</b>上。</blockquote>
 
@@ -89,7 +89,7 @@
 
 <h3>7.5 更新</h3>
 <ul>
-<li>停服 → 删掉 <code>mods\</code> 里的旧 <code>ZXMM-*.jar</code> → 放进新的 <code>ZXMM-b0.3.2a.jar</code> → 开服；</li>
+<li>停服 → 删掉 <code>mods\</code> 里的旧 <code>ZXMM-*.jar</code> → 放进新的 <code>ZXMM-b0.4.0.jar</code> → 开服；</li>
 <li><code>config/zxmm.properties</code> 不用动：模组读现有值，只清旧键；</li>
 <li>升级后先看一眼日志首行的版本号，确认加载的是新 jar（两份 jar 并存会只认其中一份，别猜）。</li>
 </ul>
@@ -110,7 +110,7 @@
 
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:36px;padding-top:22px;border-top:1px solid var(--line)">
         <a class="btn" href="download.html">下载模组</a>
-        <a class="btn" href="zxms.html">子服务端教程</a>
+        <a class="btn" href="guide-03.html">子服务端教程</a>
         <a class="btn" href="help.html">文档中心</a>
       </div>
     </div></section>
@@ -133,15 +133,12 @@
       </div>
       <div>
         <h5>文档</h5>
-        <a href="help.html">文档与帮助</a>
-        <a href="zxms.html">子服务端教程</a>
-        <a href="zxmm.html">模组教程</a>
+        <a href="help.html">文档中心</a>
       </div>
       <div>
         <h5>其他</h5>
         <a href="https://github.com/weiqi114514/ZincXManager" target="_blank" rel="noopener">GitHub</a>
         <a href="https://github.com/weiqi114514/ZincXManager/releases" target="_blank" rel="noopener">Releases</a>
-        <a href="deploy.html">部署</a>
       </div>
     </div>
     <div class="foot-bot">

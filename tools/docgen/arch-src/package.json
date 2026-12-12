@@ -3,11 +3,16 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "predocs:dev": "py -3 ../prep_arch_md.py",
     "docs:dev": "vitepress dev",
+    "docs:check": "py -3 ../check_arch.py",
+    "predocs:build": "py -3 ../prep_arch_md.py",
     "docs:build": "vitepress build",
     "docs:preview": "vitepress preview"
   },
   "devDependencies": {
-    "vitepress": "^1.6.4"
+    "mermaid": "11.17.2",
+    "vitepress": "1.6.4",
+    "vitepress-plugin-mermaid": "2.0.17"
   }
 }

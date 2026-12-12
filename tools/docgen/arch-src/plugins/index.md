@@ -28,7 +28,7 @@ outline: false
 
 ### [插件契约参考](./contract)
 
-清单字段、四道门、契约形态、注入调用与错误码，宿主承诺的完整口径。
+清单字段、五道门、契约形态、注入调用与错误码，宿主承诺的完整口径。
 
 [开始阅读 →](./contract)
 
@@ -59,3 +59,5 @@ outline: false
 </section>
 
 </div>
+
+<!-- generated from tools/docgen/prep_arch_md.py；手改无效，重跑 prep_arch_md.py 覆盖 -->

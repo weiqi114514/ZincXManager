@@ -1,6 +1,10 @@
-import io, re, glob
+import io, re, glob, os
 
-FILES = sorted(glob.glob('*.md')) + sorted(glob.glob('plugins/*.md'))
+HERE = os.path.dirname(os.path.abspath(__file__))
+PATTERNS = ('*.md', 'plugins/*.md', 'zxm*/*.md',
+            '../arch/zxms/*.md', '../arch/zxmc/*.md', '../arch/zxmm/*.md',
+            '../arch/landing.md')
+FILES = sorted({f for pattern in PATTERNS for f in glob.glob(os.path.join(HERE, pattern))})
 
 for f in FILES:
     lines = io.open(f, encoding='utf-8').read().split('\n')

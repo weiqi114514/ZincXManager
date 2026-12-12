@@ -1,596 +1,966 @@
-[
-  {
-    "text": "架构",
-    "collapsed": false,
-    "items": [
-      {
-        "text": "第 1 章 简介",
-        "collapsed": false,
-        "items": [
-          {
-            "text": "1.1 一句话说明",
-            "collapsed": true,
-            "items": [
-              {
-                "text": "1.1.1 ZincXManager 是什么",
-                "link": "/01-intro#s-1-1-1"
-              },
-              {
-                "text": "1.1.2 它解决的具体问题",
-                "link": "/01-intro#s-1-1-2"
-              },
-              {
-                "text": "1.1.3 现在的能力边界",
-                "link": "/01-intro#s-1-1-3"
-              }
-            ],
-            "link": "/01-intro#s-1-1"
-          },
-          {
-            "text": "1.2 名词表",
-            "collapsed": true,
-            "items": [
-              {
-                "text": "1.2.1 程序与端",
-                "link": "/01-intro#s-1-2-1"
-              },
-              {
-                "text": "1.2.2 服与编号",
-                "link": "/01-intro#s-1-2-2"
-              },
-              {
-                "text": "1.2.3 账号与身份",
-                "link": "/01-intro#s-1-2-3"
-              },
-              {
-                "text": "1.2.4 功能与扩展",
-                "link": "/01-intro#s-1-2-4"
-              }
-            ],
-            "link": "/01-intro#s-1-2"
-          },
-          {
-            "text": "1.3 文档怎么读",
-            "collapsed": true,
-            "items": [
-              {
-                "text": "1.3.1 只想用起来",
-                "link": "/01-intro#s-1-3-1"
-              },
-              {
-                "text": "1.3.2 想改代码",
-                "link": "/01-intro#s-1-3-2"
-              },
-              {
-                "text": "1.3.3 想写插件",
-                "link": "/01-intro#s-1-3-3"
-              }
-            ],
-            "link": "/01-intro#s-1-3"
-          }
-        ]
-      },
-      {
-        "text": "第 2 章 系统总览",
-        "collapsed": false,
-        "items": [
-          {
-            "text": "2.1 进程与端口",
-            "collapsed": true,
-            "items": [
-              {
-                "text": "2.1.1 端口全表",
-                "link": "/02-overview#s-2-1-1"
-              },
-              {
-                "text": "2.1.2 谁监听、谁主动连",
-                "link": "/02-overview#s-2-1-2"
-              },
-              {
-                "text": "2.1.3 单实例与端口占用",
-                "link": "/02-overview#s-2-1-3"
-              }
-            ],
-            "link": "/02-overview#s-2-1"
-          },
-          {
-            "text": "2.2 拓扑",
-            "collapsed": true,
-            "items": [
-              {
-                "text": "2.2.1 连接拓扑图",
-                "link": "/02-overview#s-2-2-1"
-              },
-              {
-                "text": "2.2.2 子服与官方端的关系",
-                "link": "/02-overview#s-2-2-2"
-              },
-              {
-                "text": "2.2.3 模组与服务端的关系",
-                "link": "/02-overview#s-2-2-3"
-              }
-            ],
-            "link": "/02-overview#s-2-2"
-          },
-          {
-            "text": "2.3 一次完整链路",
-            "collapsed": true,
-            "items": [
-              {
-                "text": "2.3.1 客户端启动与上线",
-                "link": "/02-overview#s-2-3-1"
-              },
-              {
-                "text": "2.3.2 会话加密握手",
-                "link": "/02-overview#s-2-3-2"
-              },
-              {
-                "text": "2.3.3 登录与身份下发",
-                "link": "/02-overview#s-2-3-3"
-              },
-              {
-                "text": "2.3.4 拉模块清单",
-                "link": "/02-overview#s-2-3-4"
-              },
-              {
-                "text": "2.3.5 好友消息跨服",
-                "link": "/02-overview#s-2-3-5"
-              },
-              {
-                "text": "2.3.6 进服与登录确认",
-                "link": "/02-overview#s-2-3-6"
-              },
-              {
-                "text": "2.3.7 踢人",
-                "link": "/02-overview#s-2-3-7"
-              }
-            ],
-            "link": "/02-overview#s-2-3"
-          },
-          {
-            "text": "2.4 分层与边界",
-            "collapsed": true,
-            "items": [
-              {
-                "text": "2.4.1 五层各自的职责",
-                "link": "/02-overview#s-2-4-1"
-              },
-              {
-                "text": "2.4.2 越界的代价",
-                "link": "/02-overview#s-2-4-2"
-              }
-            ],
-            "link": "/02-overview#s-2-4"
-          }
-        ]
-      },
-      {
-        "text": "第 3 章 通信与协议",
-        "collapsed": false,
-        "items": [
-          {
-            "text": "3.1 报文格式",
-            "collapsed": true,
-            "items": [
-              {
-                "text": "3.1.1 包头结构",
-                "link": "/03-protocol#s-3-1-1"
-              },
-              {
-                "text": "3.1.2 加密标志位",
-                "link": "/03-protocol#s-3-1-2"
-              },
-              {
-                "text": "3.1.3 负载上限",
-                "link": "/03-protocol#s-3-1-3"
-              }
-            ],
-            "link": "/03-protocol#s-3-1"
-          },
-          {
-            "text": "3.2 协议号",
-            "collapsed": true,
-            "items": [
-              {
-                "text": "3.2.1 编码规则",
-                "link": "/03-protocol#s-3-2-1"
-              },
-              {
-                "text": "3.2.2 段划分",
-                "link": "/03-protocol#s-3-2-2"
-              },
-              {
-                "text": "3.2.3 代码里的唯一来源",
-                "link": "/03-protocol#s-3-2-3"
-              }
-            ],
-            "link": "/03-protocol#s-3-2"
-          },
-          {
-            "text": "3.3 协议码表",
-            "collapsed": true,
-            "items": [
-              {
-                "text": "3.3.1 全表",
-                "link": "/03-protocol#s-3-3-1"
-              },
-              {
-                "text": "3.3.2 请求与应答的配对",
-                "link": "/03-protocol#s-3-3-2"
-              },
-              {
-                "text": "3.3.3 已废弃的协议",
-                "link": "/03-protocol#s-3-3-3"
-              }
-            ],
-            "link": "/03-protocol#s-3-3"
-          },
-          {
-            "text": "3.4 会话加密",
-            "collapsed": true,
-            "items": [
-              {
-                "text": "3.4.1 换密钥",
-                "link": "/03-protocol#s-3-4-1"
-              },
-              {
-                "text": "3.4.2 派生对称密钥",
-                "link": "/03-protocol#s-3-4-2"
-              },
-              {
-                "text": "3.4.3 加密与解密",
-                "link": "/03-protocol#s-3-4-3"
-              },
-              {
-                "text": "3.4.4 握手与加密包的竞态",
-                "link": "/03-protocol#s-3-4-4"
-              }
-            ],
-            "link": "/03-protocol#s-3-4"
-          },
-          {
-            "text": "3.5 分派与流控",
-            "collapsed": true,
-            "items": [
-              {
-                "text": "3.5.1 从报文到处理函数",
-                "link": "/03-protocol#s-3-5-1"
-              },
-              {
-                "text": "3.5.2 串行分派与它带来的限制",
-                "link": "/03-protocol#s-3-5-2"
-              },
-              {
-                "text": "3.5.3 限流与失败节流",
-                "link": "/03-protocol#s-3-5-3"
-              },
-              {
-                "text": "3.5.4 超时与重连",
-                "link": "/03-protocol#s-3-5-4"
-              }
-            ],
-            "link": "/03-protocol#s-3-5"
-          },
-          {
-            "text": "3.6 命令表",
-            "collapsed": true,
-            "items": [
-              {
-                "text": "3.6.1 命令从哪来",
-                "link": "/03-protocol#s-3-6-1"
-              },
-              {
-                "text": "3.6.2 命令全表",
-                "link": "/03-protocol#s-3-6-2"
-              },
-              {
-                "text": "3.6.3 命令归属的模块",
-                "link": "/03-protocol#s-3-6-3"
-              }
-            ],
-            "link": "/03-protocol#s-3-6"
-          },
-          {
-            "text": "3.7 模组专用通道",
-            "collapsed": true,
-            "items": [
-              {
-                "text": "3.7.1 为什么单独开一条通道",
-                "link": "/03-protocol#s-3-7-1"
-              },
-              {
-                "text": "3.7.2 行格式",
-                "link": "/03-protocol#s-3-7-2"
-              },
-              {
-                "text": "3.7.3 谁监听、谁连接",
-                "link": "/03-protocol#s-3-7-3"
-              },
-              {
-                "text": "3.7.4 方法表",
-                "link": "/03-protocol#s-3-7-4"
-              },
-              {
-                "text": "3.7.5 超时与重连",
-                "link": "/03-protocol#s-3-7-5"
-              },
-              {
-                "text": "3.7.6 令牌与失败约定",
-                "link": "/03-protocol#s-3-7-6"
-              }
-            ],
-            "link": "/03-protocol#s-3-7"
-          }
-        ]
-      },
-      {
-        "text": "第 4 章 五个程序",
-        "collapsed": false,
-        "items": [
-          {
-            "text": "4.1 谁在跑，谁连谁",
-            "link": "/04-programs#s-4-1"
-          },
-          {
-            "text": "4.2 ZXMC 客户端",
-            "link": "/04-programs#s-4-2"
-          },
-          {
-            "text": "4.3 ZXMS 子服务端",
-            "collapsed": true,
-            "items": [
-              {
-                "text": "4.3.1 接入时的三个包",
-                "link": "/04-programs#s-4-3-1"
-              },
-              {
-                "text": "4.3.2 断开时收尾",
-                "link": "/04-programs#s-4-3-2"
-              },
-              {
-                "text": "4.3.3 内存里的几本表",
-                "link": "/04-programs#s-4-3-3"
-              }
-            ],
-            "link": "/04-programs#s-4-3"
-          },
-          {
-            "text": "4.4 ZXMChat 聊天宿主",
-            "link": "/04-programs#s-4-4"
-          },
-          {
-            "text": "4.5 ZXMOS 官方端",
-            "link": "/04-programs#s-4-5"
-          },
-          {
-            "text": "4.6 ZXMTL 许可证工具",
-            "link": "/04-programs#s-4-6"
-          },
-          {
-            "text": "4.7 边界与越界代价",
-            "link": "/04-programs#s-4-7"
-          }
-        ]
-      },
-      {
-        "text": "第 5 章 模块体系",
-        "collapsed": false,
-        "items": [
-          {
-            "text": "5.1 同一份清单，三处使用",
-            "link": "/05-modules#s-5-1"
-          },
-          {
-            "text": "5.2 编号的三条写法",
-            "link": "/05-modules#s-5-2"
-          },
-          {
-            "text": "5.3 十一个导航分区",
-            "link": "/05-modules#s-5-3"
-          },
-          {
-            "text": "5.4 六十五个模块的分布",
-            "link": "/05-modules#s-5-4"
-          },
-          {
-            "text": "5.5 三种装配强度",
-            "link": "/05-modules#s-5-5"
-          },
-          {
-            "text": "5.6 关掉一个模块会发生什么",
-            "link": "/05-modules#s-5-6"
-          },
-          {
-            "text": "5.7 归属表怎么维护",
-            "link": "/05-modules#s-5-7"
-          },
-          {
-            "text": "5.8 客户端怎么摆入口",
-            "link": "/05-modules#s-5-8"
-          }
-        ]
-      },
-      {
-        "text": "第 6 章 插件系统",
-        "collapsed": false,
-        "items": [
-          {
-            "text": "6.1 插件是什么",
-            "link": "/06-plugins#s-6-1"
-          },
-          {
-            "text": "6.2 四道门",
-            "link": "/06-plugins#s-6-2"
-          },
-          {
-            "text": "6.3 依赖图",
-            "link": "/06-plugins#s-6-3"
-          },
-          {
-            "text": "6.4 编译",
-            "link": "/06-plugins#s-6-4"
-          },
-          {
-            "text": "6.5 加载与隔离",
-            "link": "/06-plugins#s-6-5"
-          },
-          {
-            "text": "6.6 接口面",
-            "link": "/06-plugins#s-6-6"
-          },
-          {
-            "text": "6.7 错误码全表",
-            "link": "/06-plugins#s-6-7"
-          },
-          {
-            "text": "6.8 插件的三份落盘",
-            "link": "/06-plugins#s-6-8"
-          },
-          {
-            "text": "6.9 运维命令",
-            "link": "/06-plugins#s-6-9"
-          }
-        ]
-      },
-      {
-        "text": "第 7 章 数据与落盘",
-        "collapsed": false,
-        "items": [
-          {
-            "text": "7.1 文件在哪",
-            "link": "/07-data#s-7-1"
-          },
-          {
-            "text": "7.2 唯一的读写层",
-            "link": "/07-data#s-7-2"
-          },
-          {
-            "text": "7.3 配置怎么写",
-            "collapsed": true,
-            "items": [
-              {
-                "text": "7.3.1 一行的四段",
-                "link": "/07-data#s-7-3-1"
-              },
-              {
-                "text": "7.3.2 范围与类型",
-                "link": "/07-data#s-7-3-2"
-              },
-              {
-                "text": "7.3.3 分组与 #list",
-                "link": "/07-data#s-7-3-3"
-              },
-              {
-                "text": "7.3.4 全局与插件配置的差别",
-                "link": "/07-data#s-7-3-4"
-              },
-              {
-                "text": "7.3.5 配置键全表",
-                "link": "/07-data#s-7-3-5"
-              }
-            ],
-            "link": "/07-data#s-7-3"
-          },
-          {
-            "text": "7.4 多服数据分离",
-            "link": "/07-data#s-7-4"
-          },
-          {
-            "text": "7.5 落盘时机与三个坑",
-            "link": "/07-data#s-7-5"
-          },
-          {
-            "text": "7.6 官方端的落盘",
-            "link": "/07-data#s-7-6"
-          },
-          {
-            "text": "7.7 模组配置",
-            "link": "/07-data#s-7-7"
-          }
-        ]
-      },
-      {
-        "text": "第 8 章 发布与产物",
-        "collapsed": false,
-        "items": [
-          {
-            "text": "8.1 版本号必须四处一致",
-            "link": "/08-release#s-8-1"
-          },
-          {
-            "text": "8.2 打包脚本",
-            "link": "/08-release#s-8-2"
-          },
-          {
-            "text": "8.3 产物长什么样",
-            "link": "/08-release#s-8-3"
-          },
-          {
-            "text": "8.4 站点发布",
-            "link": "/08-release#s-8-4"
-          },
-          {
-            "text": "8.5 端口与网络约束",
-            "link": "/08-release#s-8-5"
-          },
-          {
-            "text": "8.6 启动期的自检依赖",
-            "link": "/08-release#s-8-6"
-          }
-        ]
-      },
-      {
-        "text": "第 9 章 附录",
-        "collapsed": false,
-        "items": [
-          {
-            "text": "9.1 源码地图",
-            "link": "/09-appendix#s-9-1"
-          },
-          {
-            "text": "9.2 名词表",
-            "link": "/09-appendix#s-9-2"
-          },
-          {
-            "text": "9.3 协议码怎么看",
-            "link": "/09-appendix#s-9-3"
-          },
-          {
-            "text": "9.4 出错先查什么",
-            "link": "/09-appendix#s-9-4"
-          },
-          {
-            "text": "9.5 三个容易混的事",
-            "link": "/09-appendix#s-9-5"
-          }
-        ]
-      }
-    ]
-  },
-  {
-    "text": "插件参考",
-    "collapsed": false,
-    "items": [
-      {
-        "text": "插件文档总览",
-        "link": "/plugins/index"
-      },
-      {
-        "text": "插件作者指南",
-        "link": "/plugins/author"
-      },
-      {
-        "text": "插件契约参考",
-        "link": "/plugins/contract"
-      },
-      {
-        "text": "插件设计说明",
-        "link": "/plugins/design"
-      },
-      {
-        "text": "插件运维手册",
-        "link": "/plugins/ops"
-      }
-    ]
-  }
-]
+{
+  "/zxmc/": [
+    {
+      "text": "ZXMC 框架",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "第 1 章 客户端做什么",
+          "link": "/zxmc/01-overview",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "1.1 四个职责",
+              "link": "/zxmc/01-overview#s-1-1",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "1.2 启动三步",
+              "link": "/zxmc/01-overview#s-1-2",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "1.3 连哪三个对端",
+              "link": "/zxmc/01-overview#s-1-3",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "1.4 越界代价",
+              "link": "/zxmc/01-overview#s-1-4",
+              "collapsed": true,
+              "items": []
+            }
+          ]
+        },
+        {
+          "text": "第 2 章 界面与导航",
+          "link": "/zxmc/02-ui",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "2.1 导航分区",
+              "link": "/zxmc/02-ui#s-2-1",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "2.2 卡片与模块入口",
+              "link": "/zxmc/02-ui#s-2-2",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "2.3 入口跟服务端清单走",
+              "link": "/zxmc/02-ui#s-2-3",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "2.4 关掉模块的界面表现",
+              "link": "/zxmc/02-ui#s-2-4",
+              "collapsed": true,
+              "items": []
+            }
+          ]
+        },
+        {
+          "text": "第 3 章 客户端怎么连",
+          "link": "/zxmc/03-protocol",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "3.1 上线与握手",
+              "link": "/zxmc/03-protocol#s-3-1",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "3.2 登录",
+              "link": "/zxmc/03-protocol#s-3-2",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "3.3 登录确认弹窗",
+              "link": "/zxmc/03-protocol#s-3-3",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "3.4 好友消息发送与补发",
+              "link": "/zxmc/03-protocol#s-3-4",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "3.5 与官方端",
+              "link": "/zxmc/03-protocol#s-3-5",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "3.6 超时、心跳、重连",
+              "link": "/zxmc/03-protocol#s-3-6",
+              "collapsed": true,
+              "items": []
+            }
+          ]
+        },
+        {
+          "text": "第 4 章 本机这一份",
+          "link": "/zxmc/04-local",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "4.1 配置文件",
+              "link": "/zxmc/04-local#s-4-1",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "4.2 配置迁移",
+              "link": "/zxmc/04-local#s-4-2",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "4.3 日志",
+              "link": "/zxmc/04-local#s-4-3",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "4.4 单实例",
+              "link": "/zxmc/04-local#s-4-4",
+              "collapsed": true,
+              "items": []
+            }
+          ]
+        },
+        {
+          "text": "第 5 章 构建与产物",
+          "link": "/zxmc/05-build",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "5.1 构建产物",
+              "link": "/zxmc/05-build#s-5-1",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "5.2 平台差异",
+              "link": "/zxmc/05-build#s-5-2",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "5.3 版本号",
+              "link": "/zxmc/05-build#s-5-3",
+              "collapsed": true,
+              "items": []
+            }
+          ]
+        },
+        {
+          "text": "第 6 章 附录",
+          "link": "/zxmc/06-appendix",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "6.1 源码地图",
+              "link": "/zxmc/06-appendix#s-6-1",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "6.2 出错先查",
+              "link": "/zxmc/06-appendix#s-6-2",
+              "collapsed": true,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "/zxmm/": [
+    {
+      "text": "ZXMM 框架",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "第 1 章 模组做什么",
+          "link": "/zxmm/01-overview",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "1.1 只做两件事",
+              "link": "/zxmm/01-overview#s-1-1",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "1.2 加载与生命周期",
+              "link": "/zxmm/01-overview#s-1-2",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "1.3 为什么判断都在服务端",
+              "link": "/zxmm/01-overview#s-1-3",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "1.4 越界代价",
+              "link": "/zxmm/01-overview#s-1-4",
+              "collapsed": true,
+              "items": []
+            }
+          ]
+        },
+        {
+          "text": "第 2 章 专用通道 21200",
+          "link": "/zxmm/02-channel",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "2.1 为什么是文本行协议",
+              "link": "/zxmm/02-channel#s-2-1",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "2.2 八种行格式",
+              "link": "/zxmm/02-channel#s-2-2",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "2.3 监听、连接、令牌",
+              "link": "/zxmm/02-channel#s-2-3",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "2.4 方法表",
+              "link": "/zxmm/02-channel#s-2-4",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "2.5 主线程执行",
+              "link": "/zxmm/02-channel#s-2-5",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "2.6 超时、心跳、重连",
+              "link": "/zxmm/02-channel#s-2-6",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "2.7 失败约定",
+              "link": "/zxmm/02-channel#s-2-7",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "2.8 断链行为",
+              "link": "/zxmm/02-channel#s-2-8",
+              "collapsed": true,
+              "items": []
+            }
+          ]
+        },
+        {
+          "text": "第 3 章 上报的三个事件",
+          "link": "/zxmm/03-events",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "3.1 evt|joined",
+              "link": "/zxmm/03-events#s-3-1",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "3.2 evt|joining",
+              "link": "/zxmm/03-events#s-3-2",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "3.3 evt|console",
+              "link": "/zxmm/03-events#s-3-3",
+              "collapsed": true,
+              "items": []
+            }
+          ]
+        },
+        {
+          "text": "第 4 章 配置、写 server.properties、构建",
+          "link": "/zxmm/04-config",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "4.1 配置文件与键",
+              "link": "/zxmm/04-config#s-4-1",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "4.2 写 server.properties",
+              "link": "/zxmm/04-config#s-4-2",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "4.3 构建与部署",
+              "link": "/zxmm/04-config#s-4-3",
+              "collapsed": true,
+              "items": []
+            }
+          ]
+        },
+        {
+          "text": "第 5 章 附录",
+          "link": "/zxmm/05-appendix",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "5.1 源码地图",
+              "link": "/zxmm/05-appendix#s-5-1",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "5.2 出错先查",
+              "link": "/zxmm/05-appendix#s-5-2",
+              "collapsed": true,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "/zxms/": [
+    {
+      "text": "ZXMS 框架",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "第 1 章 这一端在链路里负责什么",
+          "link": "/zxms/01-overview",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "1.1 服务端负责什么",
+              "link": "/zxms/01-overview#s-1-1",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "1.2 进程与端口",
+              "link": "/zxms/01-overview#s-1-2",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "1.3 启动顺序与自检",
+              "link": "/zxms/01-overview#s-1-3",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "1.4 越界代价",
+              "link": "/zxms/01-overview#s-1-4",
+              "collapsed": true,
+              "items": []
+            }
+          ]
+        },
+        {
+          "text": "第 2 章 会话：谁连上服务端，怎么建立",
+          "link": "/zxms/02-session",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "2.1 谁连上服务端",
+              "link": "/zxms/02-session#s-2-1",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "2.2 会话建立",
+              "link": "/zxms/02-session#s-2-2",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "2.3 登录与身份",
+              "link": "/zxms/02-session#s-2-3",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "2.4 模块清单下发",
+              "link": "/zxms/02-session#s-2-4",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "2.5 登录确认与绑定",
+              "link": "/zxms/02-session#s-2-5",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "2.6 断线重连",
+              "link": "/zxms/02-session#s-2-6",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "2.7 会话内存表",
+              "link": "/zxms/02-session#s-2-7",
+              "collapsed": true,
+              "items": []
+            }
+          ]
+        },
+        {
+          "text": "第 3 章 通信与协议",
+          "link": "/zxms/03-protocol",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "3.1 包头",
+              "link": "/zxms/03-protocol#s-3-1",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "3.2 协议号规则",
+              "link": "/zxms/03-protocol#s-3-2",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "3.3 协议码表",
+              "link": "/zxms/03-protocol#s-3-3",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "3.4 码表怎么读",
+              "link": "/zxms/03-protocol#s-3-4",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "3.5 命令表",
+              "link": "/zxms/03-protocol#s-3-5",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "3.6 流控与超时",
+              "link": "/zxms/03-protocol#s-3-6",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "3.7 已废弃协议号",
+              "link": "/zxms/03-protocol#s-3-7",
+              "collapsed": true,
+              "items": []
+            }
+          ]
+        },
+        {
+          "text": "第 4 章 模块：功能怎么装、怎么关",
+          "link": "/zxms/04-modules",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "4.1 模块是什么",
+              "link": "/zxms/04-modules#s-4-1",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "4.2 三种强度",
+              "link": "/zxms/04-modules#s-4-2",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "4.3 装配步骤",
+              "link": "/zxms/04-modules#s-4-3",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "4.4 归属表",
+              "link": "/zxms/04-modules#s-4-4",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "4.5 关掉之后回什么",
+              "link": "/zxms/04-modules#s-4-5",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "4.6 父子、锁死与旧键迁移",
+              "link": "/zxms/04-modules#s-4-6",
+              "collapsed": true,
+              "items": []
+            }
+          ]
+        },
+        {
+          "text": "第 5 章 插件在哪跑、怎么过门",
+          "link": "/zxms/05-plugins",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "5.1 插件在服务端运行，客户端不感知",
+              "link": "/zxms/05-plugins#s-5-1",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "5.2 五道门",
+              "link": "/zxms/05-plugins#s-5-2",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "5.3 依赖图与编译",
+              "link": "/zxms/05-plugins#s-5-3",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "5.4 加载与隔离",
+              "link": "/zxms/05-plugins#s-5-4",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "5.5 插件接口面",
+              "link": "/zxms/05-plugins#s-5-5",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "5.6 错误码全表",
+              "link": "/zxms/05-plugins#s-5-6",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "5.7 插件落盘",
+              "link": "/zxms/05-plugins#s-5-7",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "5.8 运维命令",
+              "link": "/zxms/05-plugins#s-5-8",
+              "collapsed": true,
+              "items": []
+            }
+          ]
+        },
+        {
+          "text": "第 6 章 数据与配置",
+          "link": "/zxms/06-data",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "6.1 文件清单",
+              "link": "/zxms/06-data#s-6-1",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "6.2 ZFile 读写语义",
+              "link": "/zxms/06-data#s-6-2",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "6.3 配置怎么写",
+              "link": "/zxms/06-data#s-6-3",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "6.4 配置键全表",
+              "link": "/zxms/06-data#s-6-4",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "6.5 多服分离",
+              "link": "/zxms/06-data#s-6-5",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "6.6 落盘时机",
+              "link": "/zxms/06-data#s-6-6",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "6.7 官方端落盘",
+              "link": "/zxms/06-data#s-6-7",
+              "collapsed": true,
+              "items": []
+            }
+          ]
+        },
+        {
+          "text": "第 7 章 邻居：官方端、模组通道、聊天宿主",
+          "link": "/zxms/07-peers",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "7.1 五个程序谁连谁",
+              "link": "/zxms/07-peers#s-7-1",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "7.2 官方端 ZXMOS",
+              "link": "/zxms/07-peers#s-7-2",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "7.3 模组通道（ZXMS 侧）",
+              "link": "/zxms/07-peers#s-7-3",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "7.4 聊天宿主",
+              "link": "/zxms/07-peers#s-7-4",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "7.5 许可证工具",
+              "link": "/zxms/07-peers#s-7-5",
+              "collapsed": true,
+              "items": []
+            }
+          ]
+        },
+        {
+          "text": "第 8 章 版本、打包、发布",
+          "link": "/zxms/08-release",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "8.1 版本号四处一致",
+              "link": "/zxms/08-release#s-8-1",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "8.2 打包脚本真实链路",
+              "link": "/zxms/08-release#s-8-2",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "8.3 文档站发布",
+              "link": "/zxms/08-release#s-8-3",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "8.4 产物",
+              "link": "/zxms/08-release#s-8-4",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "8.5 端口与网络约束",
+              "link": "/zxms/08-release#s-8-5",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "8.6 启动自检",
+              "link": "/zxms/08-release#s-8-6",
+              "collapsed": true,
+              "items": []
+            }
+          ]
+        },
+        {
+          "text": "第 9 章 附录",
+          "link": "/zxms/09-appendix",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "9.1 源码地图",
+              "link": "/zxms/09-appendix#s-9-1",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "9.2 出错先查",
+              "link": "/zxms/09-appendix#s-9-2",
+              "collapsed": true,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "/plugins/": [
+    {
+      "text": "插件参考",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "插件文档总览",
+          "link": "/plugins/index"
+        },
+        {
+          "text": "插件作者指南",
+          "link": "/plugins/author",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "一、五分钟写第一个插件",
+              "link": "/plugins/author#p-author-1"
+            },
+            {
+              "text": "二、plugin.json 逐字段说明",
+              "link": "/plugins/author#p-author-2"
+            },
+            {
+              "text": "三、入口类与生命周期",
+              "link": "/plugins/author#p-author-3"
+            },
+            {
+              "text": "四、对外提供服务",
+              "link": "/plugins/author#p-author-4"
+            },
+            {
+              "text": "五、依赖别的插件",
+              "link": "/plugins/author#p-author-5"
+            },
+            {
+              "text": "六、能做什么、不能做什么",
+              "link": "/plugins/author#p-author-6"
+            },
+            {
+              "text": "七、调试与常见错误码",
+              "link": "/plugins/author#p-author-7"
+            },
+            {
+              "text": "八、打包与分发",
+              "link": "/plugins/author#p-author-8"
+            },
+            {
+              "text": "九、未确认",
+              "link": "/plugins/author#p-author-9"
+            }
+          ]
+        },
+        {
+          "text": "插件契约参考",
+          "link": "/plugins/contract",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "一、版本与适用范围",
+              "link": "/plugins/contract#p-contract-1"
+            },
+            {
+              "text": "二、术语",
+              "link": "/plugins/contract#p-contract-2"
+            },
+            {
+              "text": "三、机制契约（C1–C10）",
+              "link": "/plugins/contract#p-contract-3"
+            },
+            {
+              "text": "四、接口约束（I1–I4）",
+              "link": "/plugins/contract#p-contract-4"
+            },
+            {
+              "text": "五、技术前提（P1–P3）",
+              "link": "/plugins/contract#p-contract-5"
+            },
+            {
+              "text": "六、契约面全文（逐字，不许增删成员）",
+              "link": "/plugins/contract#p-contract-6"
+            },
+            {
+              "text": "七、语义细则",
+              "link": "/plugins/contract#p-contract-7"
+            },
+            {
+              "text": "八、manifest 规范",
+              "link": "/plugins/contract#p-contract-8"
+            },
+            {
+              "text": "九、版本范围",
+              "link": "/plugins/contract#p-contract-9"
+            },
+            {
+              "text": "十、五道门",
+              "link": "/plugins/contract#p-contract-10"
+            },
+            {
+              "text": "十一、契约：导出、注入、消费",
+              "link": "/plugins/contract#p-contract-11"
+            },
+            {
+              "text": "十二、依赖图",
+              "link": "/plugins/contract#p-contract-12"
+            },
+            {
+              "text": "十三、编译管线",
+              "link": "/plugins/contract#p-contract-13"
+            },
+            {
+              "text": "十四、生命周期与卸载顺序",
+              "link": "/plugins/contract#p-contract-14"
+            },
+            {
+              "text": "十五、命令与状态文案",
+              "link": "/plugins/contract#p-contract-15"
+            },
+            {
+              "text": "十六、错误码表",
+              "link": "/plugins/contract#p-contract-16"
+            },
+            {
+              "text": "十七、契约的变更流程",
+              "link": "/plugins/contract#p-contract-17"
+            },
+            {
+              "text": "十八、已记录的变更",
+              "link": "/plugins/contract#p-contract-18"
+            },
+            {
+              "text": "十九、一句话",
+              "link": "/plugins/contract#p-contract-19"
+            }
+          ]
+        },
+        {
+          "text": "插件设计说明",
+          "link": "/plugins/design",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "一、要解决的问题",
+              "link": "/plugins/design#p-design-1"
+            },
+            {
+              "text": "二、总体结构",
+              "link": "/plugins/design#p-design-2"
+            },
+            {
+              "text": "三、主要取舍",
+              "link": "/plugins/design#p-design-3"
+            },
+            {
+              "text": "四、被否方案（记录原因，避免重来）",
+              "link": "/plugins/design#p-design-4"
+            },
+            {
+              "text": "五、已知风险",
+              "link": "/plugins/design#p-design-5"
+            },
+            {
+              "text": "六、不做的事",
+              "link": "/plugins/design#p-design-6"
+            }
+          ]
+        },
+        {
+          "text": "插件运维手册",
+          "link": "/plugins/ops",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "一、插件放在哪",
+              "link": "/plugins/ops#p-ops-1"
+            },
+            {
+              "text": "二、开关",
+              "link": "/plugins/ops#p-ops-2"
+            },
+            {
+              "text": "三、安装与升级",
+              "link": "/plugins/ops#p-ops-3"
+            },
+            {
+              "text": "四、看状态",
+              "link": "/plugins/ops#p-ops-4"
+            },
+            {
+              "text": "五、状态文案对照",
+              "link": "/plugins/ops#p-ops-5"
+            },
+            {
+              "text": "六、错误码速查",
+              "link": "/plugins/ops#p-ops-6"
+            },
+            {
+              "text": "七、热重载与级联",
+              "link": "/plugins/ops#p-ops-7"
+            },
+            {
+              "text": "八、常见问题",
+              "link": "/plugins/ops#p-ops-8"
+            },
+            {
+              "text": "九、边界与未验证项",
+              "link": "/plugins/ops#p-ops-9"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "text": "框架文档",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "ZXMC 框架",
+          "link": "/zxmc/01-overview"
+        },
+        {
+          "text": "ZXMM 框架",
+          "link": "/zxmm/01-overview"
+        },
+        {
+          "text": "ZXMS 框架",
+          "link": "/zxms/01-overview"
+        }
+      ]
+    }
+  ]
+}

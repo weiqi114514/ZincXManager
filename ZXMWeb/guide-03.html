@@ -15,7 +15,7 @@
       <a href="index.html#capabilities">架构</a>
       <a href="index.html#features">功能</a>
       <a href="download.html">下载</a>
-      <a href="help.html">文档</a>
+      <a href="help.html">文档中心</a>
       <a href="changelog.html">更新日志</a>
     </nav>
     <a class="nav-cta" href="download.html">下载客户端</a>
@@ -54,7 +54,7 @@ config.ini                 配置(第一次运行会自动补全缺失项)
 <p>| <code>zxmmapi</code> | ZXMM 模组的专用通道地址(格式 <code>地址:端口</code>) | 127.0.0.1:21200 |</p>
 <p>| <code>zxmmtoken</code> | 和模组 <code>api.token</code> 一致的共享令牌(空 = 不校验) | 空 |</p>
 <p>| <code>forceupdate</code> | <b>强制更新开关</b>:1 = 开启,0 = 不检查 | 0 |</p>
-<p>| <code>minversion</code> | 最低允许的 ZXMC 版本号(如 <code>b0.3.2a</code>);<b>留空 = 用 ZXMS 自己的版本号</b> | 空 |</p>
+<p>| <code>minversion</code> | 最低允许的 ZXMC 版本号(如 <code>b0.5.0</code>);<b>留空 = 用 ZXMS 自己的版本号</b> | 空 |</p>
 <blockquote>⚠️ <code>connectOS</code> 的 1/0 是和「配置版本 2」一起改过来的:现在是 <b>1 = 连、0 = 不连</b>。老配置里反着写的会被自动迁移,你手改时别按老习惯填反。</blockquote>
 <blockquote>⚠️ <code>czport</code> 这一项缺省时会在启动时问你;直接回车用的是程序内置默认值,和本文示例的 21000 不一定相同 —— 以你填进去、日志里打印出来的为准。</blockquote>
 <blockquote>⚠️ <b><code>servercode</code> 和 <code>oshash</code> 千万别手改</b>:</blockquote>
@@ -262,7 +262,7 @@ ID   名称        等级
 <p>两个开关,都在 <code>config.ini</code> 或控制台的 <code>config</code> 模式里改:</p>
 <table><thead><tr><th>键</th><th>中文名</th><th>取值</th><th>作用</th></tr></thead><tbody>
 <tr><td><code>forceupdate</code></td><td>强制更新</td><td><code>1</code> / <code>0</code></td><td><code>1</code> = 开启;<code>0</code> 或没写 = 不检查(默认 0)</td></tr>
-<tr><td><code>minversion</code></td><td>最低版本</td><td>版本号文本,如 <code>b0.3.2a</code></td><td>最低允许的 ZXMC 版本;<b>留空 = 用 ZXMS 自己的版本号</b></td></tr>
+<tr><td><code>minversion</code></td><td>最低版本</td><td>版本号文本,如 <code>b0.5.0</code></td><td>最低允许的 ZXMC 版本;<b>留空 = 用 ZXMS 自己的版本号</b></td></tr>
 </tbody></table>
 <p><b>用控制台改(推荐,改完立刻生效,不用重启):</b></p>
 <pre><code>&gt; config
@@ -275,13 +275,13 @@ ID   名称        等级
 &gt; 强制更新 1
 输出:
 forceupdate(强制更新)已设置为 1
-[强制更新] 已开启,门槛 b0.3.2a;正在检查在线客户端
+[强制更新] 已开启,门槛 b0.5.0;正在检查在线客户端
 [强制更新] 在线旧版客户端 2 个已踢下线
 
-&gt; 最低版本 b0.3.2a
+&gt; 最低版本 b0.5.0
 输出:
-minversion(最低版本)已设置为 b0.3.2a
-[强制更新] 门槛已设为 b0.3.2a
+minversion(最低版本)已设置为 b0.5.0
+[强制更新] 门槛已设为 b0.5.0
 [强制更新] 在线客户端版本都够,没人被踢
 
 &gt; exitc
@@ -290,21 +290,21 @@ minversion(最低版本)已设置为 b0.3.2a
 <ul>
 <li>键名和中文名<b>都能用</b>,不分大小写(<code>forceupdate 1</code> 和 <code>强制更新 1</code> 一样);</li>
 <li>退出是 <code>exitc</code>,<b>不是 <code>exit</code></b> —— 在配置模式里敲 <code>exit</code> 会提示「配置模式下不能用命令 exit:先输入 exitc 退出配置模式,再执行它」;</li>
-<li>填错会直接告诉你:<code>forceupdate 2</code> → 「只能填 1(旧版拒绝登录并踢下线)或 0(不检查)」;<code>minversion abc</code> → 「要填版本号(如 b0.3.2a),留空表示跟本端版本一致」;</li>
+<li>填错会直接告诉你:<code>forceupdate 2</code> → 「只能填 1(旧版拒绝登录并踢下线)或 0(不检查)」;<code>minversion abc</code> → 「要填版本号(如 b0.5.0),留空表示跟本端版本一致」;</li>
 <li><b>想把门槛改回「跟本端版本一致」,不能在配置模式里留空</b>(空值会被当成没写)。停服,把 <code>config.ini</code> 里的 <code>minversion=</code> 后面清空,再启动。</li>
 </ul>
 <p><b>开启之后会发生什么:</b></p>
 <table><thead><tr><th>场景</th><th>ZXMS 怎么做</th><th>玩家看到什么 / 日志</th></tr></thead><tbody>
-<tr><td>旧版客户端登录(600)</td><td>直接回 601 的 <code>err|本服已开启强制更新:请更新到最新版 ZXMC(当前 b0.3.0,本服要求 b0.3.2a)</code>,不去校验密码</td><td>登录窗口弹「登录失败」,正文里写着本服要求的最低版本号;日志 <code>[强制更新] 拒绝登录 名称(客户端=b0.3.0,本条要求 ≥ b0.3.2a)</code></td></tr>
+<tr><td>旧版客户端登录(600)</td><td>直接回 601 的 <code>err|本服已开启强制更新:请更新到最新版 ZXMC(当前 b0.3.0,本服要求 b0.5.0)</code>,不去校验密码</td><td>登录窗口弹「登录失败」,正文里写着本服要求的最低版本号;日志 <code>[强制更新] 拒绝登录 名称(客户端=b0.3.0,本条要求 ≥ b0.5.0)</code></td></tr>
 <tr><td>旧版客户端注册(602)</td><td>同样拒绝,回 603 的 <code>err|…</code></td><td>弹「注册失败」;日志 <code>[强制更新] 拒绝注册 …</code></td></tr>
 <tr><td>版本未知(老客户端根本不报版本)</td><td>按「太旧」处理,一律拒绝</td><td>弹窗里当前版本显示为「未知版本」。这是故意的 —— 否则不发那一段就能绕过开关</td></tr>
-<tr><td>已经在线但版本不够</td><td>先发一个 634 包说明原因,再断开这条连接</td><td>收到提示更新的消息后被断开;日志 <code>[强制更新] 踢下线 2 个旧版客户端(本服要求 ≥ b0.3.2a):甲(b0.3.0)、乙(未知版本)</code></td></tr>
-<tr><td>版本够(新客户端)</td><td>正常放行</td><td>日志 <code>[强制更新] 登录放行 名称(客户端=b0.3.2a ≥ b0.3.2a)</code></td></tr>
+<tr><td>已经在线但版本不够</td><td>先发一个 634 包说明原因,再断开这条连接</td><td>收到提示更新的消息后被断开;日志 <code>[强制更新] 踢下线 2 个旧版客户端(本服要求 ≥ b0.5.0):甲(b0.3.0)、乙(未知版本)</code></td></tr>
+<tr><td>版本够(新客户端)</td><td>正常放行</td><td>日志 <code>[强制更新] 登录放行 名称(客户端=b0.5.0 ≥ b0.5.0)</code></td></tr>
 </tbody></table>
 <p>启动时也会打印当前开关状态,一眼能看出来有没有生效:</p>
-<pre><code>[强制更新] 开:客户端版本低于 b0.3.2a 一律拒绝登录并踢下线
+<pre><code>[强制更新] 开:客户端版本低于 b0.5.0 一律拒绝登录并踢下线
 # 或
-[强制更新] 关(config 里 forceupdate=1 可开,门槛用 minversion,留空 = 本端版本 b0.3.2a)</code></pre>
+[强制更新] 关(config 里 forceupdate=1 可开,门槛用 minversion,留空 = 本端版本 b0.5.0)</code></pre>
 <p><b>版本号怎么比大小</b>(填 <code>minversion</code> 前务必看清,填错会把人挡在门外):</p>
 <ul>
 <li>格式是 <b>版本类型 + 大.中.小 + 修复字母</b>,例:<code>b0.3.2a</code> = 类型 <code>b</code>、<code>0.3.2</code>、修复 <code>a</code>;</li>
@@ -321,7 +321,7 @@ minversion(最低版本)已设置为 b0.3.2a
 <ul>
 <li>停掉正在跑的 <code>ZincXManagerServer.exe</code>(控制台敲 <code>exit</code>,或直接关窗口);</li>
 <li>把新包里<b>同名的文件覆盖过去</b>:<code>ZincXManagerServer.exe</code>;如果新包里带了 <code>ZincXManagerChat.exe</code>,它<b>必须和 ZincXManagerServer.exe 放在同一个目录</b>(缺了日志会报「聊天宿主启动失败:…(好友聊天不可用)」);</li>
-<li>重新启动,第一行会打印版本:<code>当前版本为 ZXMS-b0.3.2a</code>。</li>
+<li>重新启动,第一行会打印版本:<code>当前版本为 ZXMS-b0.5.0</code>。</li>
 </ul>
 <p><b>不要动的:</b><code>config.ini</code>(里面是 <code>servercode</code> / <code>oshash</code> 这些本实例的身份)、<code>Data\</code>、<code>User\</code>、<code>logs\</code>、<code>bans.json</code>、<code>messages.json</code>。新包解压出来一般不带这些,别顺手把整个目录删了重来 —— <code>servercode</code> 一换,官方端会判成「换了台实例」。</p>
 <p>新版可能会往 <code>config.ini</code> 里补新键(例如 <code>forceupdate</code> / <code>minversion</code>),启动日志会写一行 <code>[CONFIG]forceupdate 未配置,已写入默认值 0(强制更新关)</code>,属正常现象,不用管。</p>
@@ -365,14 +365,12 @@ minversion(最低版本)已设置为 b0.3.2a
       </div>
       <div>
         <h5>文档</h5>
-        <a href="help.html">文档与帮助</a>
-        <a href="zxms.html">子服务端教程</a>
+        <a href="help.html">文档中心</a>
       </div>
       <div>
         <h5>其他</h5>
         <a href="https://github.com/weiqi114514/ZincXManager" target="_blank" rel="noopener">GitHub</a>
         <a href="https://github.com/weiqi114514/ZincXManager/releases" target="_blank" rel="noopener">Releases</a>
-        <a href="deploy.html">部署</a>
       </div>
     </div>
     <div class="foot-bot">

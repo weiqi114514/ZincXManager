@@ -182,6 +182,10 @@ body {
   font-size: 13px;
 }
 @media (max-width: 720px) {
+  .vp-doc table {
+    display: block;
+    overflow-x: auto;
+  }
   .plugin-cards {
     grid-template-columns: 1fr;
   }
