@@ -7,7 +7,7 @@ description: 从零写一个插件：包结构、plugin.json、入口类、生�
 
 > 面向第一次写 ZXM 插件的人：你只写源码，宿主负责编译、加载与调用。
 > 契约细节与宿主承诺见 [CONTRACT.md](contract)（F 版冻结契约），运维视角见 [OPS.md](ops)；本文只讲怎么从零写一个插件。
-> 三份文档与代码冲突时，以 `ZincXManagerServer/Plugins` 与 `ZincXManager.PluginApi` 的实现为准。
+> 三份文档与代码冲突时，以 `ZincXManagerServer/Plugins` 与 `ZincXManagerShared/Plugins` 的实现为准（契约命名空间仍是 `ZincXManager.PluginApi`）。
 
 ## 一、五分钟写第一个插件 {#p-author-1}
 
@@ -75,7 +75,7 @@ public sealed class HelloPlugin : IZxmPlugin
 
 ## 三、入口类与生命周期 {#p-author-3}
 
-三个方法逐字签名（抄自 `ZincXManager.PluginApi/IZxmPlugin.cs`）：
+三个方法逐字签名（抄自 `ZincXManagerShared/Plugins/IZxmPlugin.cs`）：
 
 ```csharp
 IPluginService? Enter(IPluginContext ctx);
@@ -278,7 +278,7 @@ public sealed class HelloPlugin : IZxmPlugin
 3. 同 id 多份：按清单里的 `id` 判，不管形态组合，报 E103「出现多份：…」并点名每一个包——一个都不进。只留一份才能加载。
 4. 关闭 zip 插件：`plugins disable <id>`，包改名为 `hello.zip.dis`，当场停宿主、沿 `requires` 级联下游；重启后仍是关闭态。`plugins enable <id>` 装回原名。
 5. 关闭目录插件：`plugins disable <id>`，改不了名，只记内存态；重启后恢复加载。手写改名不是开关，改后缀只会让包不被发现。
-6. `lib/*.dll` 是自带库通道：编译引用集是运行时全量 TPA 减去宿主与契约程序集五个名字（`ZincXManagerServer` / `ZincXManagerOServer` / `ZincXManagerClient` / `ZincXManagerShared` / `ZincXManager.PluginApi`，`PluginLoadContext.IsHostAssembly`），插件不许绑宿主副本；源码可以直接 `using`，运行期按包内那份字节载入，同名以包内为准。zip 与目录两种形态都支持。把 `.dll` 写进 `files[]` 反而报 E144。包内 `lib/` 里与宿主或契约同名的 dll 不生效（宿主优先）：`ZincXManagerServer`、`ZincXManagerOServer`、`ZincXManagerClient`、`ZincXManagerShared`、`ZincXManager.PluginApi` 这五个名字在编译引用集（`PluginCompiler.cs:244`）与运行期映射（`PluginLoadContext.BuildLibMap`，`PluginLoadContext.cs:165`）都跳过，`_publish-aot.ps1` 发布时也把 `ZincXManager*` 从 `lib/` 滤掉（Linux `:322`、Windows `:477`）。
+6. `lib/*.dll` 是自带库通道：编译引用集是运行时全量 TPA 减去宿主与契约程序集五个名字（`ZincXManagerServer` / `ZincXManagerOServer` / `ZincXManagerClient` / `ZincXManagerShared` / 旧契约名 `ZincXManager.PluginApi`，`PluginLoadContext.IsHostAssembly`），插件不许绑宿主副本；源码可以直接 `using`，运行期按包内那份字节载入，同名以包内为准。zip 与目录两种形态都支持。把 `.dll` 写进 `files[]` 反而报 E144。包内 `lib/` 里与宿主或契约同名的 dll 不生效（宿主优先）：`ZincXManagerServer`、`ZincXManagerOServer`、`ZincXManagerClient`、`ZincXManagerShared`、旧契约名 `ZincXManager.PluginApi`（仅用于挡旧插件包 `lib/` 里的副本，新插件不要再用）这五个名字在编译引用集（`PluginCompiler.cs:244`）与运行期映射（`PluginLoadContext.BuildLibMap`，`PluginLoadContext.cs:165`）都跳过，`_publish-aot.ps1` 发布时也把 `ZincXManager*` 从 `lib/` 滤掉（Linux `:322`、Windows `:477`）。旧插件包 `lib/` 里若带 `ZincXManager.PluginApi.dll`，宿主按旧契约名过滤，不会加载；插件源码继续 `using ZincXManager.PluginApi;` 即可，不需要改命名空间。
 7. 其它扩展名（`.bak`、`~$`）当不存在；`plugin.json` 与 `.cs` 之外的文件不参与编译。
 8. 包体不设大小上限；编译缓存落在 `plugins/.cache/<id>-<哈希前 8 位>.dll`。
 

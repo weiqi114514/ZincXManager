@@ -25,13 +25,13 @@
 
 `Sync-Versions` 覆盖的 7 个工程（`:149-157`）：Client、Server、Shared、Chat、`tests\ZincXManagerTests`，以及官方仓的 `ZincXManagerOServer` 与 `ZincXManagerLicTool`。
 
-`ZincXManager.PluginApi.csproj:13` 只有 `Version`，没有另外两个字段。它是契约程序集，版本跟着发布走。
+契约程序集现在就是 `ZincXManagerShared`，版本不再单独维护：`ZincXManagerShared.csproj:12-14` 三个字段齐全（`Version` / `FileVersion` / `InformationalVersion`），`Sync-Versions` 的 7 个工程里已含 Shared（`_publish-aot.ps1:149-157`），契约跟着 Shared 的版本走。
 
 ## 8.2 打包脚本真实链路 {#s-8-2}
 
 打包只有一个入口：仓库根目录的 `_publish-aot.ps1`。
 
-任务书里提到的 `_refresh-desktop.ps1` 与 `_build-installer.ps1` 在仓里不存在。刷新桌面目录与生成安装包都是这个脚本内部的步骤，见 `:836` 与 `:607`。
+任务书里提到的 `_refresh-desktop.ps1` 与 `_build-installer.ps1` 在仓里不存在。刷新桌面目录与生成安装包都是这个脚本内部的步骤，见 `:835` 与 `:606`。
 
 脚本分 9 段，段名就是日志里的 `N/7` 前缀：
 
@@ -39,15 +39,15 @@
 | --- | --- | --- |
 | 0/7 | `:186-200` | 前置自检 |
 | 1/7 | `:202-239` | 解析版本、同步版本、列出参与构建的端 |
-| 2/7 | `:241-514` | Windows 各端编译，Linux job 并行开跑 |
+| 2/7 | `:241-513` | Windows 各端编译，Linux job 并行开跑 |
 | 2.5/7 | `:395-418` | 聊天宿主（非 AOT，自包含单文件） |
-| 2.6/7 | `:419-514` | ZXMS 的 `lib\` 装配 |
-| 3/7 | `:515-529` | 等 Linux job 收尾 |
-| 4/7 | `:530-576` | macOS 两端 |
-| 5/7 | `:577-606` | 模组 jar 与客户端更新日志 |
-| 6/7 | `:607-835` | MSI、便携 zip、Linux tar.gz、macOS tar.gz |
-| 7/7 | `:836-901` | 刷新桌面交付目录、写 SHA256 |
-| 7.5/8 | `:902-959` | 硬校验交付包 |
+| 2.6/7 | `:419-513` | ZXMS 的 `lib\` 装配 |
+| 3/7 | `:514-528` | 等 Linux job 收尾 |
+| 4/7 | `:529-575` | macOS 两端 |
+| 5/7 | `:576-605` | 模组 jar 与客户端更新日志 |
+| 6/7 | `:606-834` | MSI、便携 zip、Linux tar.gz、macOS tar.gz |
+| 7/7 | `:835-900` | 刷新桌面交付目录、写 SHA256 |
+| 7.5/8 | `:900-956` | 硬校验交付包 |
 
 三条容易踩的实现约束：
 
@@ -55,11 +55,11 @@
 2. **ZXMS 单文件会丢框架引用**。`:420-423` 记录：单文件下 TPA 指向 exe 内部，Roslyn 拿不到框架程序集，插件全报 CS0518。做法是另发一份带 `IncludeAllContentForSelfExtract` 的副本跑一次，从解包目录取框架 dll 放进 `lib\`（`:435-436`）。
 3. **正式 exe 不能带解包开关**。`:423` 写明：带了运行期把 `AppContext.BaseDirectory` 搬到 `%TEMP%`，`plugins\` 与 `logs\` 全跑偏。
 
-模组 jar 不在脚本里编译。脚本只去 `build\libs` 取现成产物，找不到就抛错（`:585-588`）。
+模组 jar 不在脚本里编译。脚本只去 `build\libs` 取现成产物，找不到就抛错（`:579-587`）。
 
 MSI 版本要换算。`Get-MsiVersion`（`:174-184`）把 `x.y.z` 映射成 `x.y.(z*100+修正字母序号)`，三段上限 255.255.65535。
 
-硬校验段是这套脚本的准出闸。每个端只认自己的主 exe 名（`:923-929`），比对 `ProductVersion`。对不上就让打包失败，不靠人记。要跳过校验显式传 `-SkipPackCheck`（`:906`）。
+硬校验段是这套脚本的准出闸。每个端只认自己的主 exe 名（`:921-927`），比对 `ProductVersion`。对不上就让打包失败，不靠人记。要跳过校验显式传 `-SkipPackCheck`（`:904`）。
 
 ## 8.3 文档站发布 {#s-8-3}
 
@@ -82,15 +82,15 @@ MSI 版本要换算。`Get-MsiVersion`（`:174-184`）把 `x.y.z` 映射成 `x.y
 
 | 端 | 产物 | 形态 | 关键依赖 |
 | --- | --- | --- | --- |
-| ZXMS | `ZincXManagerServer.exe` | 单文件 + R2R | 同目录 `lib\` 提供 Roslyn 引用（`:419-514`） |
+| ZXMS | `ZincXManagerServer.exe` | 单文件 + R2R | 同目录 `lib\` 提供 Roslyn 引用（`:419-513`） |
 | ZXMS | `ZincXManagerChat.exe` | 非 AOT，自包含单文件 | `IncludeNativeLibrariesForSelfExtract`（`:403`） |
-| ZXMS | `ZincXManager.PluginApi.dll` | 契约程序集，不并进 exe | 刷新桌面时特意保留（`:853-859`） |
-| ZXMC | `ZincXManagerClient.exe` + MSI + 便携 zip | AOT 单文件 | MSI 由 `installer\zxmc.wxs` 生成（`:627`） |
-| ZXMM | `ZXMM-<版本>.jar` | NeoForge 模组 | 取自 `build\libs`（`:585`） |
+| ZXMS | `ZincXManagerShared.dll` | 契约程序集，不并进 exe | 刷新桌面时特意保留（`:852-858`） |
+| ZXMC | `ZincXManagerClient.exe` + MSI + 便携 zip | AOT 单文件 | MSI 由 `installer\zxmc.wxs` 生成（`:626`） |
+| ZXMM | `ZXMM-<版本>.jar` | NeoForge 模组 | 取自 `build\libs`（`:582`） |
 | ZXMOS | `ZincXManagerOServer.exe` | AOT 单文件 | 需 `official.lic` 才能起 |
 | ZXMTL | `ZincXManagerLicTool.exe` | AOT 单文件 | 许可证签发与校验 |
 
-桌面交付目录由 `$map`（`:839-845`）决定：
+桌面交付目录由 `$map`（`:838-844`）决定：
 
 | 目录 | 内容 |
 | --- | --- |
@@ -99,13 +99,13 @@ MSI 版本要换算。`Get-MsiVersion`（`:174-184`）把 `x.y.z` 映射成 `x.y
 | `3-客户端 ZXMC` | 客户端与 `UpdateLog.MD` |
 | `4-许可证工具 ZXMTL` | 许可证工具 |
 | `5-全量测试 ZincXManagerTests` | 测试程序 |
-| `6-模组 ZXMM` | 模组 jar（`:882-889`） |
+| `6-模组 ZXMM` | 模组 jar（`:880-887`） |
 
-拷贝只做顶层加 `lib\` 整目录（`:852`）。老写法递归拷贝会把 `lib\` 里的 dll 摊回根目录，单文件形态就废了。
+拷贝只做顶层加 `lib\` 整目录（`:851`）。老写法递归拷贝会把 `lib\` 里的 dll 摊回根目录，单文件形态就废了。
 
-ZXMS 刷新前会清掉根目录残留的 dll 与 pdb，只留契约程序集（`:853-859`）。
+ZXMS 刷新前会清掉根目录残留的 dll 与 pdb，只留契约程序集（`:852-858`）。
 
-安装包目录写 `SHA256.txt`，只算本次生成的包（`:891-900`）。
+安装包目录写 `SHA256.txt`，只算本次生成的包（`:889-898`）。
 
 ## 8.5 端口与网络约束 {#s-8-5}
 
@@ -162,4 +162,4 @@ ZXMS 刷新前会清掉根目录残留的 dll 与 pdb，只留契约程序集（
 
 ### 打包产物自检
 
-`7.5/8` 段（`:902-959`）在交付包目录里逐端比对主 exe 的 `ProductVersion`。交付包目录按仓库相对位置找（`:52-64`），也可用环境变量 `ZXM_AOT_PACK` 指定。
+`7.5/8` 段（`:900-956`）在交付包目录里逐端比对主 exe 的 `ProductVersion`。交付包目录按仓库相对位置找（`:52-64`），也可用环境变量 `ZXM_AOT_PACK` 指定。

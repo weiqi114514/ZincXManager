@@ -65,14 +65,13 @@ wix build installer\zxmc.wxs -o out\ZincXManagerClient-x64.msi `
 | `ZincXManagerOServerNO` | 官方服务端 **ZXMOS**:官方账号、头像、消息分发,仅由官方运行 |
 | `ZincXManagerMod` | 模组端 **ZXMM**:NeoForge 1.21.1 服务端模组,上报进服事件、执行 ZXMS 通过 21200 调用的方法 |
 | `ZincXManagerChat` | 好友私聊宿主(BareChat) |
-| `ZincXManager.PluginApi` / `ZincXManager.PluginApi.Generator` | 插件契约程序集与代理生成器 |
 | `ZincXManagerLicTool` | 许可签发工具 |
 | `tests/` | 回归测试工程(套件口径见 `tests\ZincXManagerTests\Program.cs` 的 `TotalSuites`) |
 | `docs-internal/` | 内部文档:模组说明、ZXMOS 设计稿、法律文本 |
-| `docs/` | 站点构建发布说明 |
 | `tools/docgen` | 架构文档源与生成脚本 |
 | `ZXMWeb/` | 官网发布目录:根目录为手写 HTML 页面,`arch/` 为 VitePress 构建产物(源在 `tools\docgen\arch`,构建工程在 `tools\docgen\arch-src`) |
-| `ZincXManagerShared` | 三端共用:协议、账号与权限、命令分发、日志、官方验证 |
+| `ZincXManagerShared` | 三端共用:协议、账号与权限、命令分发、日志、官方验证;插件契约(命名空间仍为 `ZincXManager.PluginApi`) |
+| `ZincXManager.PluginApi.Generator` | 插件契约的代理生成器 |
 | `installer/` | 客户端 MSI 定义(WiX)与打包说明 |
 
 ## 四端架构与运行模式

@@ -58,8 +58,8 @@ internal sealed class PluginCompiler
 
     private static int _frameworkSetBuilds; // 引用集真实构建次数，用例据此证明 Lazy 只建一次
 
-    /// <summary>插件契约程序集文件名，与 PluginLoadContext 认的名字一致。</summary>
-    private const string ContractFileName = "ZincXManager.PluginApi.dll";
+    /// <summary>插件契约程序集文件名；程序集名见 PluginLoadContext.ContractAssemblyName。</summary>
+    private const string ContractFileName = "ZincXManagerShared.dll";
 
     /// <summary>框架引用集构建次数；Lazy 生效时全程只增一次。</summary>
     internal static int FrameworkSetBuilds => Volatile.Read(ref _frameworkSetBuilds);
@@ -458,7 +458,7 @@ internal sealed class PluginCompiler
 
         builder.Append("--manifest--\n");
         builder.Append(source.ReadText(manifestPath) ?? string.Empty).Append('\n');
-        // 契约程序集字节：换 PluginApi.dll 会改变插件可见的类型面，同名同版本替换也必须让缓存失效
+        // 契约程序集字节：换 ZincXManagerShared.dll 会改变插件可见的类型面，同名同版本替换也必须让缓存失效
         builder.Append("--contract--\n").Append(contractFingerprint).Append('\n');
         // 宿主 loader 契约版本；宿主语义变化时缓存必须全失效。T9 复核。
         builder.Append("--loader--\n").Append(PluginGate.LoaderVersion).Append('\n');

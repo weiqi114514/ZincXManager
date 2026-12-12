@@ -853,7 +853,7 @@ foreach ($name in $map.Keys) {
     if ($name -eq 'ZXMS') {
         # 换形态后根目录不该再有平铺 dll / pdb;清掉旧形态同步留下的残留(契约程序集必须留)
         Get-ChildItem $dst -File -Filter '*.dll' |
-            Where-Object { $_.Name -ne 'ZincXManager.PluginApi.dll' } |
+            Where-Object { $_.Name -ne 'ZincXManagerShared.dll' } |
             Remove-Item -Force -ErrorAction SilentlyContinue
         Get-ChildItem $dst -File -Filter '*.pdb' | Remove-Item -Force -ErrorAction SilentlyContinue
         Remove-Item (Join-Path $dst 'ZincXManager.PluginApi.xml') -Force -ErrorAction SilentlyContinue

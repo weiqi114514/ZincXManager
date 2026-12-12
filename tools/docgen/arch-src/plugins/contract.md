@@ -7,25 +7,27 @@ description: 宿主承诺的完整口径：清单字段、五道门、契约形�
 
 > 本文是唯一权威。其余文档与此冲突时，以本文为准。
 > 本文每一条都是承诺：改动即破坏兼容，必须有人拍板。
-> 事实来源是代码本身：`ZincXManager.PluginApi/`（契约工程）与 `ZincXManagerServer/Plugins/`（宿主实现）。
+> 事实来源是代码本身：`ZincXManagerShared/Plugins/`（契约源码；命名空间仍是 `ZincXManager.PluginApi`）与 `ZincXManagerServer/Plugins/`（宿主实现）。
 > 裁决记录：内部裁决记录（不随文档发布）。裁决与本文冲突时，以裁决为准。
 
 ## 一、版本与适用范围 {#p-contract-1}
 
 | 项 | 值 | 出处 |
 |---|---|---|
-| 契约工程版本 | `0.5.0` | `ZincXManager.PluginApi.csproj` |
+| 契约所在工程版本 | `0.5.0` | `ZincXManagerShared.csproj` |
 | 服务端版本 | `0.5.0` / 文件版本 `0.5.0.0` | `ZincXManagerServer.csproj` |
 | 宿主版本口径 | 程序集版本拼成 `{Major}.{Minor}.{Build}` | `PluginManifest.HostVersion` |
 | 加载器版本 | 只有一个，值为 `1` | `PluginGate.LoaderVersion` |
-| 目标框架 | `net10.0`（契约工程） | `ZincXManager.PluginApi.csproj` |
+| 目标框架 | `net10.0`（契约所在工程） | `ZincXManagerShared.csproj` |
 
 适用范围：
 
 - 本契约只描述源码插件：包内 `.cs` 由宿主现场编译成内存程序集。
-- 包内 `lib/` 下的 `.dll` 是自带库通道：字节进编译引用集（源码可 `using`），运行期由装配上下文按包内字节 `LoadFromStream` 载入，zip 与目录两种形态都支持（`PluginSource.IsLibrary` / `PluginLoadContext.BuildLibMap`）。包内 `lib/` 里与宿主或契约同名的 dll 不生效（宿主优先）：`ZincXManagerServer`、`ZincXManagerOServer`、`ZincXManagerClient`、`ZincXManagerShared`、`ZincXManager.PluginApi` 五名由 `PluginLoadContext.IsHostAssembly` 判定，编译引用集（`PluginCompiler.cs:244`）与运行期 lib 映射（`PluginLoadContext.cs:165`）都跳过，发布时 `_publish-aot.ps1` 也把 `ZincXManager*` 从 `lib/` 过滤掉（Linux `:322`、Windows `:477`）。
+- 包内 `lib/` 下的 `.dll` 是自带库通道：字节进编译引用集（源码可 `using`），运行期由装配上下文按包内字节 `LoadFromStream` 载入，zip 与目录两种形态都支持（`PluginSource.IsLibrary` / `PluginLoadContext.BuildLibMap`）。包内 `lib/` 里与宿主或契约同名的 dll 不生效（宿主优先）：`ZincXManagerServer`、`ZincXManagerOServer`、`ZincXManagerClient`、`ZincXManagerShared`、旧契约名 `ZincXManager.PluginApi`（仅用于挡旧插件包 `lib/` 里的副本，新插件不要再用）五名由 `PluginLoadContext.IsHostAssembly` 判定，编译引用集（`PluginCompiler.cs:244`）与运行期 lib 映射（`PluginLoadContext.cs:165`）都跳过，发布时 `_publish-aot.ps1` 也把 `ZincXManager*` 从 `lib/` 过滤掉（Linux `:322`、Windows `:477`）。
 - 不在本版范围：权限、沙箱、签名、限速、禁用 API 扫描、包体积上限、编译超时、decl 数量与体积限额；能力面（玩家 / 卡片 / 命令 / 网络 / 事件）。
   这些不是「以后补」，是裁决明确不做（`PluginGate` 类注释、`PluginCompiler` 类注释、裁决 64）。
+
+> 能力面：插件编译引用的是整个 `ZincXManagerShared.dll`，但契约承诺面只有 `ZincXManager.PluginApi` 命名空间。`ZincXManagerShared` 的其他公开类型（例如 `ZFile`、`Protocol`、`SessionCrypto`）不属于插件 API，兼容性不保证，插件不应使用。
 
 ## 二、术语 {#p-contract-2}
 
@@ -48,7 +50,7 @@ C1  唯一配置开关是 `fn.plugin`，判据 `!ModuleRegistry.IsDisabled(Modul
 C2  包发现按需重扫：启动时与每次 `reload` 都枚举一次 `plugins/` 一级条目，跳过以 `.` 开头的名字（`.cache`、`.tools`）；没有监听或轮询文件变化的路径。
     没有手写后缀约定，没有 FileSystemWatcher。发现阶段只认 `.zip` 与目录；开关由 `plugins disable` / `plugins enable` 执行，zip 形态改包名（`.dis` 是产物，不是作者要记的约定），目录形态只记内存态。
 C3  绝不持有文件句柄：zip 用 `ZipFile.OpenRead` 加 `using` 一次读完即关；目录在打开时整读进内存（`PluginSource.OpenZip` / `OpenDirectory`）。
-C4  全进程只有一份契约类型：`PluginLoadContextCore.Load` 对契约程序集名回 `null`，委托默认上下文；包内 `lib/` 命中时按包内字节 `LoadFromStream` 载入自己那份；与宿主或契约同名的 dll（`ZincXManagerServer`、`ZincXManagerOServer`、`ZincXManagerClient`、`ZincXManagerShared`、`ZincXManager.PluginApi`）不登记进 lib 映射（`IsHostAssembly` 名单，`BuildLibMap` 在 `PluginLoadContext.cs:165` 跳过），一律用宿主那份；其余一律 `null`。
+C4  全进程只有一份契约类型：`PluginLoadContextCore.Load` 对契约程序集名回 `null`，委托默认上下文；包内 `lib/` 命中时按包内字节 `LoadFromStream` 载入自己那份；与宿主或契约同名的 dll（`ZincXManagerServer`、`ZincXManagerOServer`、`ZincXManagerClient`、`ZincXManagerShared`、旧契约名 `ZincXManager.PluginApi`）不登记进 lib 映射（最后一个是旧契约名，仅用于挡旧插件包 `lib/` 里的副本，新插件不要再用）（`IsHostAssembly` 名单，`BuildLibMap` 在 `PluginLoadContext.cs:165` 跳过），一律用宿主那份；其余一律 `null`。
 C5  零执行：门禁、契约形态检查、编译全部先于加载；没有「加载后再校验」的路径（`PluginRegistry.StartAt` 的顺序）。
 C6  每个插件一个可回收装配上下文（`new AssemblyLoadContext("plugin:<id>", isCollectible: true)`）。
 C7  卸载残留如实显示：`Unload` 后 `IsAlive` 仍为真就落 `Residue` 状态，不假装成功。
@@ -63,12 +65,12 @@ I2  跨边界数据不得使用领域类型，也不得要求宿主解释载荷�
 I3  任何副作用必须经 `ctx.Track` 登记，宿主能单方面全部撤销。
 I4  生命周期只有两个动词：一次 `Enter`、一次 `Exit`。没有第三个入口。
 
-推论（来自 I2）：允许 `PluginApi` 定义的类型、`string`、值类型、契约里声明的 sealed 数据类；
+推论（来自 I2）：允许 `PluginApi` 命名空间定义的类型、`string`、值类型、契约里声明的 sealed 数据类；
 不允许任一方插件自定义类型直传（两个装配上下文没有类型身份）。
 
 ## 五、技术前提（P1–P3） {#p-contract-5}
 
-P1  所有插件装配上下文对 `ZincXManager.PluginApi` 的 `Load` 一律返回 `null`（委托默认上下文）。
+P1  所有插件装配上下文对契约程序集 `ZincXManagerShared` 与旧契约名 `ZincXManager.PluginApi` 的 `Load` 一律返回 `null`（委托默认上下文）。
 P2  跨插件只发代理，不发裸实例：调用方拿到的是自己程序集里生成的代理类，背后是宿主包装过的服务句柄。
 P3  跨插件调用是同步的：`IPluginService.Invoke` 返回 `string`，没有异步形式。
 
@@ -77,7 +79,7 @@ P3  跨插件调用是同步的：`IPluginService.Invoke` 返回 `string`，没�
 ## 六、契约面全文（逐字，不许增删成员） {#p-contract-6}
 
 ```csharp
-// ZincXManager.PluginApi/IZxmPlugin.cs
+// ZincXManagerShared/Plugins/IZxmPlugin.cs
 public interface IZxmPlugin
 {
     IPluginService? Enter(IPluginContext ctx);
@@ -114,7 +116,7 @@ public interface IPluginService
 ```
 
 ```csharp
-// ZincXManager.PluginApi/PluginIdentity.cs
+// ZincXManagerShared/Plugins/PluginIdentity.cs
 public readonly struct PluginIdentity
 {
     public string Id { get; }
@@ -124,7 +126,7 @@ public readonly struct PluginIdentity
 ```
 
 ```csharp
-// ZincXManager.PluginApi/ZxmAttributes.cs
+// ZincXManagerShared/Plugins/ZxmAttributes.cs
 [AttributeUsage(AttributeTargets.Class, AllowMultiple = false, Inherited = false)]
 public sealed class ZxmServiceAttribute : Attribute
 {
@@ -153,7 +155,7 @@ public sealed class ZxmPluginAttribute : Attribute
 ```
 
 ```csharp
-// ZincXManager.PluginApi/Failures.cs
+// ZincXManagerShared/Plugins/Failures.cs
 public enum DependencyFailure
 {
     NotDeclared, NotFound, Disabled, LoadFailed, Cycle, ApiMismatch, NoProxy, Unavailable
@@ -454,7 +456,7 @@ E160 的文案：
 - 用到某个前置导出的命名空间却没在 `requires` 声明该前置 → E161：`using {ns} 但 requires 里没有 {owner}`。
 - 用了前置声明过但没导出的命名空间 → E160：`消费者 using 了前置没导出的命名空间 {ns}：契约请放进导出命名空间里`。
 
-> 状态说明：E161 与「用了未导出命名空间」的判定实现是 `DeclContract.CheckConsumerUsings`，编译期第 5.1 步由 `PluginCompiler` 调用（`PluginCompiler.cs:196`），只查作者源码树、跳过自己。
+> 状态说明：E161 与「用了未导出命名空间」的判定实现是 `DeclContract.CheckConsumerUsings`，编译期第 5.1 步由 `PluginCompiler` 调用（`PluginCompiler.cs:205`），只查作者源码树、跳过自己。
 
 ### 生成器
 
@@ -535,9 +537,9 @@ E160 的文案：
 - 语法树路径（`SyntheticPath`）：zip 形态 `{id}.zip!{包内路径}`，目录形态 `{id}/!{包内路径}`；注入的契约树固定为 `.../decl.cs`。
 - 诊断文案最多列 5 条，超出折叠成一行 `…另有 {n} 条错误未列出`。
 - 诊断里的插件根目录替换成 `<plugins>`。
-- 框架引用集取运行时全量 TPA（`TRUSTED_PLATFORM_ASSEMBLIES`）减去宿主与契约程序集（`ZincXManagerServer` / `ZincXManagerOServer` / `ZincXManagerClient` / `ZincXManagerShared` / `ZincXManager.PluginApi`，名单在 `PluginLoadContext.IsHostAssembly`，`PluginLoadContext.cs:142-147`）；没有白名单，缺项点名后跳过，不阻断编译。发布态优先用 `lib\` 下的框架程序集，但 `lib\System.Runtime.dll` 版本与宿主运行时不符时记 Warn 并回落 TPA（`PluginCompiler.BuildFrameworkReferences`，`PluginCompiler.cs:991-1001`）。排除宿主名是为了不让插件绑到宿主副本导致类型不一致（`PluginLoadContext.IsHostAssembly`，编译侧在 `PluginCompiler.AddLibReferences` 的 `:1010`）。
+- 框架引用集取运行时全量 TPA（`TRUSTED_PLATFORM_ASSEMBLIES`）减去宿主与契约程序集（`ZincXManagerServer` / `ZincXManagerOServer` / `ZincXManagerClient` / `ZincXManagerShared` / 旧契约名 `ZincXManager.PluginApi`（仅用于挡旧插件包 `lib/` 里的副本，新插件不要再用），名单在 `PluginLoadContext.IsHostAssembly`，`PluginLoadContext.cs:141-147`）；没有白名单，缺项点名后跳过，不阻断编译。发布态优先用 `lib\` 下的框架程序集，但 `lib\System.Runtime.dll` 版本与宿主运行时不符时记 Warn 并回落 TPA（`PluginCompiler.BuildFrameworkReferences`，`PluginCompiler.cs:991-1001`）。排除宿主名是为了不让插件绑到宿主副本导致类型不一致（`PluginLoadContext.IsHostAssembly`，编译侧在 `PluginCompiler.AddLibReferences` 的 `:1010`）。
 - 包内 `lib/` 下的 `.dll` 按字节加进同一份引用集（`MetadataReference.CreateFromImage`），所以插件源码能直接 `using` 自带库；路径与源码通道分开登记，`files[]` 里写 `.dll` 会在第 1 步报 E144。与宿主或契约同名的 dll 不加进引用集（`PluginCompiler.cs:244` 用 `PluginLoadContext.IsHostAssembly` 跳过），引用集里只留宿主那份。
-- 契约程序集先落到 `plugins/.tools/ZincXManager.PluginApi.dll`，写不进去回落宿主目录；两处都失败才报 E130。
+- 契约程序集先落到 `plugins/.tools/ZincXManagerShared.dll`，写不进去回落宿主目录；两处都失败才报 E130。
 - 没有限额、没有编译超时、没有禁用 API 扫描。
 
 ## 十四、生命周期与卸载顺序 {#p-contract-14}

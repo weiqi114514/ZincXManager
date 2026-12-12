@@ -11,11 +11,11 @@
    - zip：扩展名 `.zip`（大小写不敏感），`plugin.json` 必须在 zip 根，多套一层目录直接 E101。
    - 目录：`plugins` 下任意子目录都算一个包，`plugin.json` 放该目录根。
 4. 只扫一层：`CollectPackages` 用 `EnumerateFileSystemInfos` 枚举，不递归；名字以 `.` 开头的条目直接跳过。
-5. 包内容分两条通道：`files[]` 声明的源码（`.cs`，宿主编译）与 `lib/` 下的 `.dll`（自带库，编译引用集与运行期加载都取包内那份字节，zip 与目录两种形态都支持）。两条通道不能混用：把 `lib/` 里的 dll 写进 `files[]` 报 E144。与宿主或契约同名的 dll 不生效（宿主优先）：`ZincXManagerServer`、`ZincXManagerOServer`、`ZincXManagerClient`、`ZincXManagerShared`、`ZincXManager.PluginApi` 一律用宿主那份，发布时也被 `_publish-aot.ps1` 从 `lib/` 滤掉。
+5. 包内容分两条通道：`files[]` 声明的源码（`.cs`，宿主编译）与 `lib/` 下的 `.dll`（自带库，编译引用集与运行期加载都取包内那份字节，zip 与目录两种形态都支持）。两条通道不能混用：把 `lib/` 里的 dll 写进 `files[]` 报 E144。与宿主或契约同名的 dll 不生效（宿主优先）：`ZincXManagerServer`、`ZincXManagerOServer`、`ZincXManagerClient`、`ZincXManagerShared`、旧契约名 `ZincXManager.PluginApi`（仅用于挡旧插件包 `lib/` 里的副本，新插件不要再用）一律用宿主那份，发布时也被 `_publish-aot.ps1` 从 `lib/` 滤掉。
 6. `files[]` 里的相对路径以 `plugin.json` 所在目录为基准；清单只认包根，所以基准恒等于包根：写 `src/Hello.cs` 就对应包内 `src/Hello.cs`，写错路径报 E101 `清单里声明的 {路径} 不在包内`。
 7. 两个以点开头的目录由宿主自用，别往里放插件：
    - `.cache/`：编译缓存，文件名 `<id>-<源码哈希前8位>.dll`，随时可整个删掉。
-   - `.tools/`：宿主把 `ZincXManager.PluginApi.dll` 落在这里供编译引用；不可写时记 `[plugin] plugins/.tools 不可写，改用宿主目录：{原因}` 并回落宿主目录。
+   - `.tools/`：宿主把 `ZincXManagerShared.dll` 落在这里供编译引用；不可写时记 `[plugin] plugins/.tools 不可写，改用宿主目录：{原因}` 并回落宿主目录。
 8. 插件自己的两个落点都在宿主目录下，路径由宿主保证：
    - `Config/<id>.ini`：插件配置，与全局 `config.ini` 同形（一行 `键=值`，值后可选 ` &中文名`）。`ctx.Config.Get/Set` 与 `config <id>` 读写同一份文件、同一份内存视图（见 §四）。`Set` 不收会被当成元数据的值：以 `&` 或 `%` 开头、含「空白 + `&`」、含「空白 + `%`」、含「空白 + `#` + 汉字」（旧写法 `#中文名` 的形态）→ 记 Warn 后丢弃，不抛、不截断、不落盘；键名另有一道守卫：含 `=`、以 `#` 或 `;` 开头、首字符或末字符是空白，一律拒写（`PluginConfigStore.TrySet`，`PluginConfigStore.cs:171-181`；日志原文见 `CONTRACT.md` 第七节 Config 条）；旧文件里的 `键=值 #中文名` 仍读回中文名，`color=base #fff` 这类纯 ASCII 尾巴按值处理。
    - `Data/plugins/<id>/`：插件数据目录。`ctx.Data.Directory` 给绝对路径，第一次取时创建。

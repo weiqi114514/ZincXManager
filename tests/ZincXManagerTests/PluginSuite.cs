@@ -631,9 +631,12 @@ public static class PluginSuite
 
             // ---------- ③ lib/ 放名叫契约程序集的假货 → 仍走契约分支 ----------
             // _publish-aot.ps1 同名过滤与 IsHostAssembly 统一排除宿主程序集同名文件，不是测试放宽。
-            string dirFake = NewPackageDir(root, "fake",
-                CompileAssembly("ZincXManager.PluginApiFake", FakeContractSource), "ZincXManager.PluginApi.dll");
+            byte[] fakeContract = CompileAssembly("ZincXManager.PluginApiFake", FakeContractSource);
+            string dirFake = NewPackageDir(root, "fake", fakeContract, "ZincXManagerShared.dll");
             File.Copy(Path.Combine(dirOne, "lib", "A.dll"), Path.Combine(dirFake, "lib", "A.dll"), overwrite: true); // 顺带带上真 lib，进入 Enter 才跑得动
+            string dirFakeOld = NewPackageDir(root, "fake-old",
+                CompileAssembly("ZincXManager.PluginApiOld", FakeContractSource), "ZincXManager.PluginApi.dll");
+            File.Copy(Path.Combine(dirOne, "lib", "A.dll"), Path.Combine(dirFakeOld, "lib", "A.dll"));
 
             string outputThree = CaptureConsole(() =>
             {
@@ -647,6 +650,15 @@ public static class PluginSuite
                 IReadOnlyDictionary<string, byte[]> map = PluginLoadContext.BuildLibMap(source);
                 r.Add("宿主程序集同名 lib 不进映射（改由宿主提供）",
                     !map.ContainsKey(PluginLoadContext.ContractAssemblyName), string.Join(",", map.Keys));
+                PluginSource? oldSource = PluginSource.OpenDirectory(dirFakeOld, out string oldCode, out string oldDetail);
+                if (oldSource is null)
+                {
+                    r.Add("旧名假货包打开失败", false, oldCode + " " + oldDetail);
+                    return;
+                }
+                IReadOnlyDictionary<string, byte[]> oldMap = PluginLoadContext.BuildLibMap(oldSource);
+                r.Add("旧名假货包的同包普通库 A 仍登记", oldMap.ContainsKey("A"));
+                r.Add("旧契约名 lib 也不进映射", !oldMap.ContainsKey("ZincXManager.PluginApi"), string.Join(",", oldMap.Keys));
                 byte[]? libraryImage = map.TryGetValue("A", out byte[]? bytes) ? bytes : null;
                 r.Add("包内普通库仍按字节进映射",
                     map.ContainsKey("A") && libraryImage is not null && libraryImage.Length > 0, (libraryImage?.Length ?? -1) + " 字节");
@@ -658,15 +670,14 @@ public static class PluginSuite
                     ReferenceEquals(contract, typeof(IZxmPlugin)),
                     contract?.AssemblyQualification() ?? "null");
 
-                // BuildLibMap 过滤宿主同名库，Load 的宿主优先路由继续保证契约类型一致。
-                Assembly hostContract = typeof(IZxmPlugin).Assembly;
-                bool fakeContractLoaded = AppDomain.CurrentDomain.GetAssemblies().Any(a =>
-                    string.Equals(a.GetName().Name, PluginLoadContext.ContractAssemblyName, StringComparison.Ordinal)
-                    && !ReferenceEquals(a, hostContract));
-                string zincxAssemblies = string.Join(",", AppDomain.CurrentDomain.GetAssemblies()
-                    .Select(a => a.GetName().Name)
-                    .Where(n => n is not null && n.StartsWith("ZincXManager", StringComparison.Ordinal)));
-                r.Add("假契约所在的程序集一次都没被载入", !fakeContractLoaded, zincxAssemblies);
+                var forcedMap = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+                {
+                    [PluginLoadContext.ContractAssemblyName] = fakeContract,
+                };
+                var alcForced = new PluginLoadContext("forced-contract", forcedMap);
+                Assembly forcedConsumer = alcForced.LoadFromBytes(consumerOne);
+                r.Add("map 里塞契约名假货仍解析到宿主",
+                    ReferenceEquals(FindInterface(forcedConsumer, typeof(IZxmPlugin)), typeof(IZxmPlugin)));
             });
 
             r.Add("假契约场景不执行插件代码（没有 lib-who 输出）",

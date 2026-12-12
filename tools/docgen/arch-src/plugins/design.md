@@ -46,7 +46,7 @@ plugins/
 | 取舍 | 选了 | 否了 | 为什么 |
 |---|---|---|---|
 | 隔离 | 每个插件一个 ALC | 全放默认上下文 | 卸载粒度、故障隔离；全放一起等于没有卸载 |
-| 契约程序集 | 独立 `ZincXManager.PluginApi`，ALC 对其返回 null | 直接引用 Server 程序集 | 类型身份唯一；插件不需要也不应该看见服务端内部 |
+| 契约程序集 | 并入 `ZincXManagerShared`（命名空间仍是 `ZincXManager.PluginApi`），ALC 对契约程序集名返回 null | 独立 `ZincXManager.PluginApi` 工程 / 直接引用 Server 程序集 | 类型身份仍唯一；早期拆独立工程是为隔离插件可见面，但契约仅 264 行却要同步工程/发布/文档/测试五处，2026-12 反转并入 Shared；插件可见面扩大到 Shared 公开类型，用户已接受 |
 | 插件形态 | 只接受入口类，拒绝 Main | 允许任意程序 | 插件是被调用的，不是自己跑的进程 |
 | 跨插件 | 导出标记 + 源码注入 + 字符串调用 | 直接互引程序集 | 编译期无引用，靠注入契约源码与 `ctx.Service<T>`，才能各自卸载 |
 | 发现 | 扫目录、命令开关 | 配置注册 | 服主不改配置；关掉一个包用 `plugins disable`，包名与内存态由宿主维护 |
@@ -57,11 +57,19 @@ plugins/
 | 编译 | Roslyn 进程内 + 磁盘缓存 | 外部 csc / 预编译 dll | 部署简单；缓存解决首启慢 |
 | 发布 | R2R 单文件 | AOT | 插件要动态编译与加载，AOT 下 Roslyn 与 ALC 都受限 |
 
+### 历史决策：契约程序集为什么不单独开工程
+
+最初把契约拆成独立工程 `ZincXManager.PluginApi`，只为让插件看得见的类型面尽量小：插件程序集只引用这一个 dll，服务端内部类型进不了它的引用集。
+代价是同一份契约要同步五处——工程、发布脚本、文档、测试、生成器；契约本身只剩 264 行，同步成本比隔离收益大。
+2026-12 反转：契约源码并入 `ZincXManagerShared`，插件编译时引用整个 `ZincXManagerShared.dll`；类型身份仍唯一（P1 改成对契约程序集名返回 null），卸载语义不变。
+副作用是插件可见面扩大到 Shared 的公开类型；承诺面收在 [CONTRACT.md](contract) 的「能力面」一段里，不再靠程序集边界隔离。
+命名空间没有跟着改：全仓被跟踪的 `.cs` 有 90 处（88 行）`ZincXManager.PluginApi`，其中测试 64 处（63 行），含生成器写进产出源码的字符串，以及两处反射读 `ZincXManager.PluginApi.Generated.PluginBootstrap`（`PluginRegistry.cs:2303`、`GeneratorSuite.cs:1316`）。改名等于让已发布插件的源码全部失效。
+
 ## 四、被否方案（记录原因，避免重来） {#p-design-4}
 
 1. **AOT 保留**：Roslyn 与 `AssemblyLoadContext` 在 NativeAOT 下不可用，插件系统从根上站不住。ZXMS 因此改走 R2R 单文件，其余端仍 AOT。
 2. **预编译 dll 分发**：看似省事，但作者要装 SDK、版本漂移无人管。
-3. **每插件一个 AssemblyLoadContext 且各自加载 PluginApi 副本**：类型强转必然失败（P1）。
+3. **每插件一个 AssemblyLoadContext 且各自加载契约程序集副本**：类型强转必然失败（P1）。
 4. **跨插件直传实例**：前置卸载后调用方手里是死引用，访问即崩（P2）。
 5. **插件自己起线程/定时器**：卸载时无法收住，等于泄漏线程与内存（P3 的延伸）。
 6. **MSBuild target 生成代理**：构建脚本改动面大，且仓库现有发布脚本一个都不能动（L4）。

@@ -822,7 +822,7 @@ if (SuiteFilter.Want()) {
         var serverExeExists = File.Exists(Path.Combine(aotMs, "ZincXManagerServer.exe"));
         var serverRootDlls = Directory.GetFiles(aotMs, "*.dll", SearchOption.TopDirectoryOnly);
         var contractAtRoot = serverRootDlls.Length == 1
-            && string.Equals(Path.GetFileName(serverRootDlls[0]), "ZincXManager.PluginApi.dll", StringComparison.OrdinalIgnoreCase);
+            && string.Equals(Path.GetFileName(serverRootDlls[0]), "ZincXManagerShared.dll", StringComparison.OrdinalIgnoreCase);
         var serverLibPath = Path.Combine(aotMs, "lib");
         var serverLibDllCount = Directory.Exists(serverLibPath)
             ? Directory.GetFiles(serverLibPath, "*.dll", SearchOption.TopDirectoryOnly).Length

@@ -14,7 +14,7 @@
 
 这条文案在 `ZincXManagerServer\Plugins\PluginRegistry.cs:2528`（常量在 `:44`）。
 
-列表入口只在服务端控制台。客户端协议里没有插件号段，`ZincXManagerShared\Network\Protocol.cs` 无插件相关常量。插件能力面只有四面，见 `ZincXManager.PluginApi\IZxmPlugin.cs:54-56` 的注释原话：「v1 能力面就这四面 —— Self（含 Track）、Log、Config、Data；Require / Service 是依赖取用通道，不另开面」。
+列表入口只在服务端控制台。客户端协议里没有插件号段，`ZincXManagerShared\Network\Protocol.cs` 无插件相关常量。插件能力面只有四面，见 `ZincXManagerShared\Plugins\IZxmPlugin.cs:54-56` 的注释原话：「v1 能力面就这四面 —— Self（含 Track）、Log、Config、Data；Require / Service 是依赖取用通道，不另开面」。
 
 ### 包形态
 
@@ -115,15 +115,15 @@
 
 ## 5.4 加载与隔离 {#s-5-4}
 
-每个插件一个加载上下文，`isCollectible: true`：`PluginLoadContext.cs:171-175`。这样卸得掉。
+每个插件一个加载上下文，`isCollectible: true`：`PluginLoadContext.cs:187`。这样卸得掉。
 
-`Load()` 契约走三路判定，顺序固定：`PluginLoadContext.cs:193-211`。
+`Load()` 契约走三路判定，顺序固定：`PluginLoadContext.cs:201-219`。
 
 1. 契约程序集名 → 回 `null`，由宿主提供唯一一份。
 2. 包内 `lib\` 有同名 → 用 `LoadFromStream` 载自己的那份。
 3. 其余 → 回 `null`，交回默认上下文。
 
-`lib\` 的名字表不区分大小写，同名取第一份：`:149-165`。
+`lib\` 的名字表不区分大小写，同名取第一份：`:157-173`（同名取先 `:168-169`）。
 
 进入流程在 `PluginHost.cs:124-172`：建实例、找入口、调 `Enter(ctx)`。成功后状态 `Running`，并写一行 `[plugin:{id}] 已进入`。
 
@@ -147,7 +147,7 @@
 
 ## 5.5 插件接口面 {#s-5-5}
 
-对外只有五个类型，全在 `ZincXManager.PluginApi\IZxmPlugin.cs`。
+对外只有五个类型，全在 `ZincXManagerShared\Plugins\IZxmPlugin.cs`。
 
 | 类型 | 成员 | 用途 | 行 |
 |---|---|---|---|

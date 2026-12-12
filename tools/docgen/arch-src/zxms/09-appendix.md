@@ -8,7 +8,7 @@
 
 | 仓 | 本地路径 | 分支 | 内容 |
 | --- | --- | --- | --- |
-| 主仓 | `E:\report\ZincXManager` | `master` | ZXMS、ZXMC、Shared、PluginApi、tests、文档站、打包脚本 |
+| 主仓 | `E:\report\ZincXManager` | `master` | ZXMS、ZXMC、Shared（含插件契约）、tests、文档站、打包脚本 |
 | 官方仓 | `E:\report\ZincXManager-Official` | `main` | ZXMOS、ZXMTL |
 | 模组工程 | `E:\report\ZincXManagerMod` | 无 git | ZXMM（NeoForge） |
 
@@ -57,7 +57,7 @@ ZXMS 的协议号全在 `ZincXManagerShared\Network\Protocol.cs`。业务代码�
 | `Update\` | `VersionRules`、`MirrorDownloader`、`MirrorSpeedPolicy` |
 | `Verify\` | `OfficialLicense`、`OfficialGuard`、`OfficialKey`、`OfficialHandshake` |
 
-插件契约在 `ZincXManager.PluginApi\`：`IZxmPlugin.cs`、`ZxmAttributes.cs`、`PluginIdentity.cs`、`Failures.cs`。
+插件契约在 `ZincXManagerShared\Plugins\`：`IZxmPlugin.cs`、`ZxmAttributes.cs`、`PluginIdentity.cs`、`Failures.cs`。
 
 ### 官方仓 · ZXMOS 与 ZXMTL
 

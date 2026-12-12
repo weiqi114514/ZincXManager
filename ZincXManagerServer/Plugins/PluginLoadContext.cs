@@ -15,7 +15,7 @@ namespace ZincXManagerServer.Plugins;
 internal sealed class PluginLoadContext : IDisposable
 {
     /// <summary>契约程序集名；对它的加载请求必须回 null，全进程才只有一份类型实例。</summary>
-    internal const string ContractAssemblyName = "ZincXManager.PluginApi";
+    internal const string ContractAssemblyName = "ZincXManagerShared";
 
     private readonly string _pluginId; // 插件 id，只用于日志
 
@@ -143,8 +143,8 @@ internal sealed class PluginLoadContext : IDisposable
         string.Equals(name, "ZincXManagerServer", StringComparison.OrdinalIgnoreCase)
         || string.Equals(name, "ZincXManagerOServer", StringComparison.OrdinalIgnoreCase)
         || string.Equals(name, "ZincXManagerClient", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(name, "ZincXManagerShared", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(name, ContractAssemblyName, StringComparison.OrdinalIgnoreCase);
+        || string.Equals(name, ContractAssemblyName, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "ZincXManager.PluginApi", StringComparison.OrdinalIgnoreCase); // 旧契约名：只用于挡旧插件包 lib/ 里的副本，新插件不要再用
 
     /// <summary>
     /// 由包内 lib/ 登记的 dll 构造「程序集名 → 字节」映射，供运行期 Load 按需命中。
