@@ -583,6 +583,8 @@ body.dl-lock{overflow:hidden}
 .card,.admin-grid article,.card-block,.compare,.compare-col,.steps,.steps li,.tags span,.faq-list details,.hg-cell,.trio,.trio article,.doc-nav,.dl-box{border-radius:10px}
 .hero-shot,.shot{border-radius:10px;overflow:hidden}
 .hero-v2 .hero-tag{border-radius:4px}
+/* 首页版本标签由 releases.js 拉 GitHub 填充；拉不到就保持空 -> 整块不显示，不占位不显示假版本 */
+#hero-version:empty{display:none}
 .hero-v2 .hg-cell{border-radius:8px;background:rgba(16,23,21,.78)}
 .strip-grid>div,.strip-grid>div:first-child,.strip-grid>div:last-child{border-radius:0}
 .sec-title .k,.hero-meta li,.steps b,.compare-col h4{letter-spacing:.16em}
