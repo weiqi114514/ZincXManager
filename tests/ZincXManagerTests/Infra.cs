@@ -1,6 +1,7 @@
 using System.Diagnostics;  // 进程 / 调试
 using System.Linq;  // Where / TakeLast：失败取证挑关键行
 using System.Net.Sockets;  // TCP 套接字
+using System.Security.Cryptography;  // SHA256：比对契约程序集字节，决定缓存能不能复用
 using System.Text;  // 文本编码与 StringBuilder
 using ZincXManagerShared.Network;  // 共享库
 using ZincXManagerShared.Security;  // 共享库
@@ -61,10 +62,39 @@ public sealed class Svc : IDisposable
     /// <summary>
     /// 把某个程序 bin 目录整个复制到临时目录(服务端把数据目录取在 exe 同目录,
     /// 所以要连 config.ini 一起摆到那边,不能只改工作目录)。
+    /// <para>插件编译缓存只复用本目录上一轮留下的那份。
+    /// 缓存文件名里的指纹包含 plugins\.tools\ZincXManagerShared.dll 的字节哈希,
+    /// 所以复用前逐字节比对契约程序集:对不上就整份丢弃,本次冷启动重编一次。</para>
     /// </summary>
     public static string PrepareBin(string binDir, string targetDir)
     {
-        if (Directory.Exists(targetDir)) { Directory.Delete(targetDir, true); }
+        // 服务端从 exe 同目录的 ZincXManagerShared.dll 铺契约副本,bin 里的 plugins\.tools 是上一次跑留下的旧货,不能当基准
+        byte[] contractHash = HashFile(Path.Combine(binDir, "ZincXManagerShared.dll"));
+
+        // 先把上一轮的编译产物挪出去,目录清空后再按契约决定搬不搬回来
+        var keepRoot = targetDir + ".keep";
+        if (Directory.Exists(keepRoot)) { try { Directory.Delete(keepRoot, true); } catch { } }
+        if (Directory.Exists(targetDir))
+        {
+            foreach (var name in new[] { ".cache", ".tools" })
+            {
+                var src = Path.Combine(targetDir, "plugins", name);
+                if (!Directory.Exists(src)) { continue; }
+                try
+                {
+                    Directory.CreateDirectory(keepRoot);
+                    var dst = Path.Combine(keepRoot, name);
+                    if (Directory.Exists(dst)) { Directory.Delete(dst, true); }
+                    Directory.Move(src, dst);
+                }
+                catch
+                {
+                    // 被进程占用或跨卷都放弃保留,本次按冷启动处理
+                }
+            }
+            Directory.Delete(targetDir, true);
+        }
+
         Directory.CreateDirectory(targetDir);
         foreach (var f in Directory.GetFiles(binDir, "*", SearchOption.AllDirectories))
         {
@@ -73,9 +103,66 @@ public sealed class Svc : IDisposable
             Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
             File.Copy(f, dst, true);
         }
+
+        var plugins = Path.Combine(targetDir, "plugins");
+        Directory.CreateDirectory(plugins);
+        AdoptCache(Path.Combine(keepRoot, ".tools"), Path.Combine(keepRoot, ".cache"), plugins, contractHash);
+        try { if (Directory.Exists(keepRoot)) { Directory.Delete(keepRoot, true); } } catch { }
+
         var logs = Path.Combine(targetDir, "logs");
         if (Directory.Exists(logs)) { Directory.Delete(logs, true); }
         return targetDir;
+    }
+
+    /// <summary>读文件哈希;读不到返回空数组(当作没有契约程序集,直接不复用)。</summary>
+    private static byte[] HashFile(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? SHA256.HashData(File.ReadAllBytes(path)) : Array.Empty<byte>();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Array.Empty<byte>();
+        }
+    }
+
+    /// <summary>契约程序集逐字节相同才能复用缓存(缓存名里的指纹就来自它)。</summary>
+    private static bool ContractMatches(string toolsDir, byte[] contractHash)
+    {
+        if (contractHash.Length == 0) { return false; }
+        var bytes = HashFile(Path.Combine(toolsDir, "ZincXManagerShared.dll"));
+        return bytes.Length == contractHash.Length && bytes.AsSpan().SequenceEqual(contractHash);
+    }
+
+    /// <summary>把上一轮留下的缓存铺进本次目录;契约对不上、缓存是空的、复制失败都当没有,调用方按冷启动走。</summary>
+    private static void AdoptCache(string toolsDir, string cacheDir, string pluginsDir, byte[] contractHash)
+    {
+        if (!ContractMatches(toolsDir, contractHash)) { return; }
+        // 只有 .tools 没有 .cache 说明那份目录被清过(或上次跑崩了),借过去仍旧要重编
+        if (!Directory.Exists(cacheDir) || Directory.GetFiles(cacheDir, "*.dll").Length == 0) { return; }
+        try
+        {
+            CopyDir(toolsDir, Path.Combine(pluginsDir, ".tools"));
+            CopyDir(cacheDir, Path.Combine(pluginsDir, ".cache"));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // 复制不动就当没借到,本次重编
+        }
+    }
+
+    /// <summary>递归复制目录(目标先清空)。</summary>
+    private static void CopyDir(string src, string dst)
+    {
+        if (Directory.Exists(dst)) { Directory.Delete(dst, true); }
+        Directory.CreateDirectory(dst);
+        foreach (var f in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
+        {
+            var target = Path.Combine(dst, Path.GetRelativePath(src, f));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(f, target, true);
+        }
     }
 
     /// <summary>启动一个进程(可顺带写 config.ini),输出与错误都异步收集起来。</summary>
@@ -113,13 +200,25 @@ public sealed class Svc : IDisposable
         Proc.StandardInput.Flush();
     }
 
-    /// <summary>等端口被监听(返回 true 表示起来了)。</summary>
-    public bool WaitPort(int port, int seconds = 20)
+    /// <summary>等端口的默认预算（秒）：默认 60，环境变量 <c>ZXM_WAIT_PORT_SECONDS</c> 可覆盖（反证/压测用）。</summary>
+    public static int DefaultWaitPortSeconds { get; } = ReadDefaultWaitPortSeconds();
+
+    private static int ReadDefaultWaitPortSeconds()
     {
-        var end = DateTime.UtcNow.AddSeconds(seconds);
-        while (DateTime.UtcNow < end)
+        var raw = Environment.GetEnvironmentVariable("ZXM_WAIT_PORT_SECONDS");
+        return int.TryParse(raw, out var seconds) && seconds > 0 ? seconds : 60;
+    }
+
+    /// <summary>等端口被监听(返回 true 表示起来了)；超时打印自诊断(端口 / 实际等了多久 / 进程是否存活)。</summary>
+    /// <param name="port">要等的本地端口。</param>
+    /// <param name="seconds">预算秒数；省略时用 <see cref="DefaultWaitPortSeconds"/>。</param>
+    public bool WaitPort(int port, int? seconds = null)
+    {
+        var budget = seconds ?? DefaultWaitPortSeconds;
+        var started = Stopwatch.StartNew();
+        while (started.Elapsed.TotalSeconds < budget)
         {
-            if (Proc.HasExited) { return false; }
+            if (Proc.HasExited) { break; }
             try
             {
                 using var c = new SocketClient();
@@ -129,7 +228,27 @@ public sealed class Svc : IDisposable
             catch { }
             Thread.Sleep(200);
         }
+        // 失败现场直接打到回归输出：只说「ZXMS 监听 21403」看不出端口没起还是进程死了
+        var pid = SafePid();
+        var state = Proc.HasExited
+            ? "子进程 pid " + pid + " 已退出(退出码 " + SafeExitCode() + ")"
+            : "子进程 pid " + pid + " 仍在运行";
+        Console.WriteLine("[等端口] 端口 " + port + " 超时：预算 " + budget + " 秒，实际等了 "
+            + started.Elapsed.TotalSeconds.ToString("0.0") + " 秒；" + state);
+        var tail = Out.Split('\n', StringSplitOptions.RemoveEmptyEntries).TakeLast(3).Select(l => l.Trim());
+        var last = string.Join(" / ", tail.Where(l => l.Length > 0));
+        if (last.Length > 0) { Console.WriteLine("[等端口] 最近输出：" + last); }
         return false;
+    }
+
+    private string SafePid()
+    {
+        try { return Proc.Id.ToString(); } catch { return "?"; }
+    }
+
+    private string SafeExitCode()
+    {
+        try { return Proc.ExitCode.ToString(); } catch { return "?"; }
     }
 
     /// <summary>

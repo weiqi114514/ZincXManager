@@ -316,7 +316,7 @@ internal sealed class PluginCompiler
             }
 
             // 第 9 步：写缓存；失败不致命，只警告
-            WriteCache(cacheDirectory, cachePath, assemblyBytes);
+            WriteCache(cacheDirectory, cachePath, assemblyBytes, manifest.Id);
 
             // 第 10 步：返回字节
             Logger.Log(LogLevel.Info, $"[plugin:{manifest.Id}] 编译完成，{assemblyBytes.Length} 字节，耗时 {stopwatch.ElapsedMilliseconds} ms");
@@ -514,17 +514,50 @@ internal sealed class PluginCompiler
         }
     }
 
-    private void WriteCache(string cacheDirectory, string cachePath, byte[] assemblyBytes)
+    private void WriteCache(string cacheDirectory, string cachePath, byte[] assemblyBytes, string pluginId)
     {
         try
         {
             Directory.CreateDirectory(cacheDirectory);
             File.WriteAllBytes(cachePath, assemblyBytes);
+            PruneStaleCacheEntries(cacheDirectory, pluginId, cachePath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
             // 缓存只是加速手段，写不进去不影响本次结果（.cache 只读、或被同名文件占位都走这条）
             Logger.Log(LogLevel.Warning, $"[plugin] 编译缓存写入失败（不影响加载，本次按未命中处理）：{cachePath} —— {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 同一个插件只留当前这份缓存产物。
+    /// <para>缓存文件名里的指纹包含 .tools 里契约程序集的字节哈希，每次重新铺 .tools 指纹就变一次，
+    /// 旧产物再也命中不了；不清理它们只会让 .cache 不断堆积过期字节，跟着临时目录一起复制。</para>
+    /// </summary>
+    /// <param name="cacheDirectory">缓存目录。</param>
+    /// <param name="pluginId">插件 id，缓存文件名前缀。</param>
+    /// <param name="keepPath">刚写好的那份产物。</param>
+    private static void PruneStaleCacheEntries(string cacheDirectory, string pluginId, string keepPath)
+    {
+        try
+        {
+            foreach (string stale in Directory.EnumerateFiles(cacheDirectory, pluginId + "-*.dll"))
+            {
+                if (string.Equals(stale, keepPath, StringComparison.OrdinalIgnoreCase)) { continue; }
+                try
+                {
+                    File.Delete(stale);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // 删不掉不影响编译结果，只是留着占位置
+                    Logger.Log(LogLevel.Debug, $"[plugin:{pluginId}] 旧缓存删除失败（不影响本次）：{stale} —— {ex.Message}");
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
+        {
+            Logger.Log(LogLevel.Debug, $"[plugin:{pluginId}] 缓存目录扫描失败（不影响本次）：{cacheDirectory} —— {ex.Message}");
         }
     }
 

@@ -4,6 +4,7 @@ using System.IO;   // Path / File
 using System.Runtime.InteropServices;   // DllImport / StructLayout:把子进程关进作业对象
 using System.Text;   // Encoding
 using System.Threading;   // Thread.Sleep:等宿主把端口打开
+using System.Threading.Tasks;   // Task:限时读宿主 stderr,进程活着时不会永久阻塞
 using ZincXManagerShared.Logging;   // Logger / LogLevel
 
 namespace ZincXManagerServer.Chat;   // 子服侧的聊天宿主管理:拉起、健康检查、收尾
@@ -54,8 +55,14 @@ internal sealed class ChatHostRunner : IDisposable
     /// <returns>启动成功返回 true。</returns>
     internal bool Start(string executablePath, int port, string dataDirectory, string secret)
     {
-        if (IsRunning || executablePath.Length == 0 || secret.Length < 16)
+        if (IsRunning)
         {
+            return false;
+        }
+
+        if (executablePath.Length == 0 || secret.Length < 16)
+        {
+            LogFriendsUnavailable(executablePath.Length == 0 ? "没有配置聊天宿主路径" : "聊天密钥不足 16 字符");
             return false;
         }
 
@@ -67,6 +74,7 @@ internal sealed class ChatHostRunner : IDisposable
         var launcher = ResolveLauncher(executablePath, out var argumentsBefore);
         if (launcher.Length == 0)
         {
+            LogFriendsUnavailable("找不到聊天宿主 " + executablePath);
             return false;
         }
 
@@ -96,6 +104,7 @@ internal sealed class ChatHostRunner : IDisposable
             _process = Process.Start(info);
             if (_process is null)
             {
+                LogFriendsUnavailable("聊天宿主进程没有起来");
                 return false;
             }
 
@@ -116,6 +125,9 @@ internal sealed class ChatHostRunner : IDisposable
                 Logger.Log(LogLevel.Error,
                     $"[聊天] 聊天宿主起来了但端口 {port} 没在听(多半是端口被占或聊天库打不开),本次拉起算失败" +
                     (reason.Length > 0 ? ",宿主报错:" + reason : ""));
+                LogFriendsUnavailable(reason.Length > 0
+                    ? $"聊天宿主端口 {port} 没在听，宿主报错:{reason}"
+                    : $"聊天宿主端口 {port} 没在听");
                 Dispose();
                 return false;
             }
@@ -125,12 +137,17 @@ internal sealed class ChatHostRunner : IDisposable
         catch (Exception ex)
         {
             Logger.Log(LogLevel.Error, "[聊天] 拉起聊天宿主出错: " + ex.Message);
+            LogFriendsUnavailable("拉起聊天宿主出错:" + ex.Message);
             _process = null;
             return false;
         }
     }
 
-    /// <summary>把宿主 stderr 的末尾几行读出来(启动失败时用来解释原因);读不到就返回空串。</summary>
+    /// <summary>
+    /// 把宿主 stderr 的末尾几行读出来(启动失败时用来解释原因);读不到就返回空串。
+    /// 宿主进程还活着时 ReadToEnd 等不到 EOF,会把主线程永久挂住(套件 23 起服卡死的根因),
+    /// 所以限时 2 秒,超时放弃诊断直接走收尸。
+    /// </summary>
     private string ReadErrorTail()
     {
         try
@@ -140,7 +157,17 @@ internal sealed class ChatHostRunner : IDisposable
                 return "";
             }
 
-            var text = _process.StandardError.ReadToEnd();
+            var read = Task.Run(() =>
+            {
+                try { return _process.StandardError.ReadToEnd(); }
+                catch { return ""; }
+            });
+            if (!read.Wait(TimeSpan.FromSeconds(2)))
+            {
+                return "";
+            }
+
+            var text = read.Result;
             if (text.Length == 0)
             {
                 return "";
@@ -154,6 +181,18 @@ internal sealed class ChatHostRunner : IDisposable
         {
             return "";
         }
+    }
+
+    /// <summary>
+    /// 聊天后端起不来时的统一提示:只提示,不替用户改配置。
+    /// 写明配置项与取值,用户能自己关掉好友模块继续用其他功能。
+    /// </summary>
+    private static void LogFriendsUnavailable(string reason)
+    {
+        Logger.Log(LogLevel.Error,
+            "[聊天] 好友/聊天后端未能启动，本次启动好友与聊天功能不可用，其他功能正常。" +
+            "要手动关闭好友模块：config.ini 的 modules 键写 nav.friends（多个模块用逗号分隔；原本是 none 就直接换成 nav.friends），" +
+            "重启 ZXMS 生效。原因：" + reason);
     }
 
     /// <summary>最多等 <see cref="StartupWaitMs"/> 让宿主的端口开始监听;进程提前退出也算失败。</summary>
