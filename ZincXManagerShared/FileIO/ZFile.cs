@@ -524,10 +524,10 @@ public class ZFile : IDisposable
         string key, string value, string? cn, string? range, string? note, ZxmMetaPolicy policy, string? group)
         => WriteMapCore(key, value, cn, range, note, policy, true, group);
 
-    /// <summary>旧的整行覆盖语义，只给「必须把一行彻底重写」的场景用。</summary>
+    /// <summary>旧的整行覆盖语义，只给「必须把一行彻底重写」的场景用；行尾「空白 + ;」注释保留，只覆盖值与元数据。</summary>
     public bool WriteFileMapRaw(string key, string value) => WriteMapCore(key, value, "", "", "", ZxmMetaPolicy.Replace, true, null);
 
-    /// <summary>读写盘的核心：按 <paramref name="policy"/> 决定行尾元数据怎么处理。</summary>
+    /// <summary>读写盘的核心：按 <paramref name="policy"/> 决定行尾元数据怎么处理；键名含 <c>=</c> 或 <c>[</c> 拒写，行尾注释重建时保留。</summary>
     private bool WriteMapCore(
         string key, string value, string? cn, string? range, string? note,
         ZxmMetaPolicy policy, bool addIfMissing, string? group)
@@ -550,10 +550,15 @@ public class ZFile : IDisposable
                 level = LogLevel.Warning;
                 message = "[zFile]writeFileMap:key 不能为空";
             }
-            else if (ZxmConfigSyntax.ContainsForbidden(value))
+            else if (!IsUsableKey(key, out var keyWhy))
             {
                 level = LogLevel.Warning;
-                message = $"[zFile]writeFileMap:值里不能有「空格 + &」或「空格 + %」,{key} 没有写入";
+                message = $"[zFile]writeFileMap:{keyWhy},{key} 没有写入";
+            }
+            else if (ContainsForbiddenValue(value))
+            {
+                level = LogLevel.Warning;
+                message = $"[zFile]writeFileMap:值里不能有「空白 + &」或「空白 + %」,{key} 没有写入";
             }
             else if (lockFail != null)
             {
@@ -580,8 +585,11 @@ public class ZFile : IDisposable
                     {
                         // 只换值这一段,行尾的 &中文名 %范围 说明 按 policy 处理
                         var rest = lines[at][(pos + 1)..];
-                        var metaAt = ZxmConfigSyntax.FindMetaStart(rest);
-                        ZxmConfigSyntax.SplitMeta(rest, out var metaWarning, out var metaIssue);
+                        var commentAt = FindCommentStart(rest);
+                        var comment = commentAt >= 0 ? rest[commentAt..].TrimEnd() : "";
+                        var body = (commentAt >= 0 ? rest[..commentAt] : rest).TrimEnd();
+                        var metaAt = ZxmConfigSyntax.FindMetaStart(body);
+                        ZxmConfigSyntax.SplitMeta(body, out var metaWarning, out var metaIssue);
                         if (metaAt >= 0 && metaIssue == ZxmMetaIssue.NoName)
                         {
                             rejected = true;
@@ -599,18 +607,18 @@ public class ZFile : IDisposable
                             var tailAt = metaAt;
                             if (tailAt < 0)
                             {
-                                for (var index = 1; index < rest.Length; index++)
+                                for (var index = 1; index < body.Length; index++)
                                 {
-                                    if (rest[index] != '%' || !char.IsWhiteSpace(rest[index - 1])) continue;
+                                    if (body[index] != '%' || !char.IsWhiteSpace(body[index - 1])) continue;
                                     var rangeEnd = index + 1;
-                                    while (rangeEnd < rest.Length && !char.IsWhiteSpace(rest[rangeEnd])) rangeEnd++;
-                                    if (ZxmConfigSyntax.ParseRange(rest[index..rangeEnd]) is null) continue;
+                                    while (rangeEnd < body.Length && !char.IsWhiteSpace(body[rangeEnd])) rangeEnd++;
+                                    if (ZxmConfigSyntax.ParseRange(body[index..rangeEnd]) is null) continue;
                                     tailAt = index;
                                     break;
                                 }
                             }
 
-                            var oldTail = tailAt >= 0 ? rest[tailAt..] : "";
+                            var oldTail = tailAt >= 0 ? body[tailAt..] : "";
                             var newTail = policy switch
                             {
                                 ZxmMetaPolicy.Keep => oldTail,
@@ -620,6 +628,7 @@ public class ZFile : IDisposable
 
                             var line = lines[at][..pos].Trim() + "=" + value;
                             if (newTail.Length > 0) line += " " + newTail;
+                            if (comment.Length > 0 && FindCommentStart(value) < 0) line += " " + comment;
                             lines[at] = line;
                             WriteAllCore(lines, eol, ensureTrailingNewline: true);
                             ok = true;
@@ -651,6 +660,40 @@ public class ZFile : IDisposable
 
         if (message != null) Logger.Log(level, message);
         return ok;
+    }
+
+    /// <summary>键名守卫：含 <c>=</c> 或 <c>[</c> 会写坏行结构，直接拒写。</summary>
+    private static bool IsUsableKey(string key, out string why)
+    {
+        if (key.Contains('=')) { why = "键名不能含 ="; return false; }
+        if (key.Contains('[')) { why = "键名不能含 ["; return false; }
+        why = "";
+        return true;
+    }
+
+    /// <summary>值守卫：行首 <c>&amp;</c>/<c>%</c>，或任一「空白 + &amp;/%」都拒写，判据与读端一致。</summary>
+    private static bool ContainsForbiddenValue(string value)
+    {
+        if (value.Length == 0) return false;
+        if (value[0] == '%') return true;
+        // & 判据直接复用读端方法，避免与 FindMetaStart 漂移
+        if (ZxmConfigSyntax.FindMetaStart(value) >= 0) return true;
+        // 读端的 % 扫描是私有方法，这里按同一判据补一份
+        for (var i = 1; i < value.Length; i++)
+        {
+            if (value[i] == '%' && char.IsWhiteSpace(value[i - 1])) return true;
+        }
+        return false;
+    }
+
+    /// <summary>找行尾注释起点：空白之后的第一个 <c>;</c>；没有返回 -1。</summary>
+    private static int FindCommentStart(string text)
+    {
+        for (var i = 1; i < text.Length; i++)
+        {
+            if (text[i] == ';' && char.IsWhiteSpace(text[i - 1])) return i;
+        }
+        return -1;
     }
 
     /// <summary>按分组插入新键；已有键由调用方原地替换。已写错组的旧行有意不搬回，搬动要重排用户文件。</summary>

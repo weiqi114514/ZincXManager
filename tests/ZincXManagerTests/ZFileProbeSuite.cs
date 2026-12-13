@@ -16,7 +16,7 @@ namespace ZincXManagerTests;
 /// <item>替换:同键同值 / 行首缩进 / 行尾分号注释 / 其余行逐字节不变(CRLF + 中文)。</item>
 /// <item>边界:段头后空行 / 空段 / 只有段头 / 末尾无换行时新建段。</item>
 /// <item>编码:BOM 去掉 / 只有注释行 / 4 字节 UTF-8。</item>
-/// <item>拒绝与缺陷面:空值 / 值以 &amp; 或 % 开头 / 键名含 = / 键名以 [ 开头 / tab+&amp; 回读截断。</item>
+/// <item>拒绝与缺陷面:空值 / 值以 &amp; 或 % 开头 / 非法键名与空白+&amp;/% 拒写 / 行尾注释按写入策略保留。</item>
 /// </list>
 /// </summary>
 public static class ZFileProbeSuite
@@ -119,9 +119,12 @@ public static class ZFileProbeSuite
                 var before = z.MapGet("name");
                 var ok = z.WriteFileMap("name", "2");
                 var after = Lines(z);
-                r.Add("P09 行尾分号注释:回读算进值、替换后整段丢失(现状/缺陷)",
-                    before == "1 ;注释" && ok && after.SequenceEqual(new[] { "name=2", "other=2" }),
-                    "before=" + before + " write=" + ok + " after=" + Dump(after));
+                var back = z.MapGet("name");
+                var dups = z.FindDuplicateKeys().Count;
+                r.Add("P09 行尾分号注释:回读仍算进值,替换后注释原样保留",
+                    before == "1 ;注释" && ok && after.SequenceEqual(new[] { "name=2 ;注释", "other=2" }) &&
+                    back == "2 ;注释" && dups == 0,
+                    "before=" + before + " write=" + ok + " after=" + Dump(after) + " back=" + back + " dup=" + dups);
             }
 
             {
@@ -259,41 +262,178 @@ public static class ZFileProbeSuite
 
             {
                 var path = Make("P20", "a=1\n");
-                using var z = Open(path);
-                var ok = z.ZXMWriteFileMap("a=b", "2", null, null, null, ZxmMetaPolicy.Fill, null);
-                var after = Lines(z);
-                var dups = z.FindDuplicateKeys();
-                var back = z.MapGet("a");
-                r.Add("P20 键名含 =:落成第二个 = 行、回读成重复键(现状/缺陷)",
-                    ok && after.SequenceEqual(new[] { "a=1", "a=b=2" }) && dups.Count == 1 && back == "b=2",
-                    "write=" + ok + " after=" + Dump(after) + " dup=" + dups.Count + " back=" + back);
+                var beforeBytes = File.ReadAllBytes(path);
+                var ok = true;
+                var threw = false;
+                try
+                {
+                    using var z = Open(path);
+                    ok = z.ZXMWriteFileMap("a=b", "2", null, null, null, ZxmMetaPolicy.Fill, null);
+                }
+                catch
+                {
+                    threw = true;
+                }
+
+                var same = File.ReadAllBytes(path).SequenceEqual(beforeBytes);
+                using var check = Open(path);
+                var after = Lines(check);
+                var dups = check.FindDuplicateKeys().Count;
+                var back = check.MapGet("a");
+                r.Add("P20 键名含 =:拒写、文件字节不变、不产生重复键",
+                    !ok && !threw && same && after.SequenceEqual(new[] { "a=1" }) && back == "1" && dups == 0,
+                    "write=" + ok + " threw=" + threw + " same=" + same + " after=" + Dump(after) + " dup=" + dups + " back=" + back);
             }
 
             {
                 var path = Make("P21", "[a]\nk=1\n");
+                var beforeBytes = File.ReadAllBytes(path);
                 using var z = Open(path);
                 var ok1 = z.ZXMWriteFileMap("[b]", "1", null, null, null, ZxmMetaPolicy.Fill, null);
                 var ok2 = z.ZXMWriteFileMap("[b]", "2", null, null, null, ZxmMetaPolicy.Fill, null);
+                var same = z.ReadFileBytes()!.SequenceEqual(beforeBytes);
                 var after = Lines(z);
                 var back = z.MapGet("[b]");
                 var dups = z.FindDuplicateKeys().Count;
                 var entries = z.MapGetAll().Count;
-                r.Add("P21 键名以 [ 开头:两次写入都成功、读端当段头查不到(现状/缺陷)",
-                    ok1 && ok2 && after.SequenceEqual(new[] { "[a]", "k=1", "[b]=1", "[b]=2" }) &&
+                r.Add("P21 键名以 [ 开头:两次都拒写、文件字节不变、读端不受影响",
+                    !ok1 && !ok2 && same && after.SequenceEqual(new[] { "[a]", "k=1" }) &&
                     back == "" && dups == 0 && entries == 1,
-                    "write=" + ok1 + "/" + ok2 + " after=" + Dump(after) + " back=" + back +
+                    "write=" + ok1 + "/" + ok2 + " same=" + same + " after=" + Dump(after) + " back=" + back +
                     " dup=" + dups + " entries=" + entries);
             }
 
             {
                 var path = Make("P22", "[a]\nk=1\n");
+                var beforeBytes = File.ReadAllBytes(path);
                 using var z = Open(path);
                 var ok = z.ZXMWriteFileMap("t", "a\t&b", null, null, null, ZxmMetaPolicy.Fill, "a");
-                var raw = Lines(z).FirstOrDefault(l => l.StartsWith("t=", StringComparison.Ordinal)) ?? "";
-                var back = z.MapGet("t");
-                r.Add("P22 值里 tab+&:写入不拒,回读被当元数据截断(现状/缺陷)",
-                    ok && raw == "t=a\t&b" && back == "a",
-                    "write=" + ok + " raw=" + raw.Replace("\t", "\\t") + " back=" + back);
+                var same = z.ReadFileBytes()!.SequenceEqual(beforeBytes);
+                var after = Lines(z);
+                r.Add("P22 值里 tab+&:拒写、文件字节不变",
+                    !ok && same && !after.Any(l => l.StartsWith("t=", StringComparison.Ordinal)),
+                    "write=" + ok + " same=" + same + " after=" + Dump(after));
+            }
+
+            {
+                var path = Make("P23", "a=1\n");
+                var beforeBytes = File.ReadAllBytes(path);
+                using var z = Open(path);
+                var ok = z.ZXMWriteFileMap("a[b]", "2", null, null, null, ZxmMetaPolicy.Fill, null);
+                var same = z.ReadFileBytes()!.SequenceEqual(beforeBytes);
+                var after = Lines(z);
+                var back = z.MapGet("a[b]");
+                var dups = z.FindDuplicateKeys().Count;
+                r.Add("P23 键名中间含 [:拒写、文件字节不变",
+                    !ok && same && after.SequenceEqual(new[] { "a=1" }) && back == "" && dups == 0,
+                    "write=" + ok + " same=" + same + " after=" + Dump(after) + " back=" + back + " dup=" + dups);
+            }
+
+            {
+                var path = Make("P24", "[a]\nk=1\n");
+                var beforeBytes = File.ReadAllBytes(path);
+                using var z = Open(path);
+                var ok = z.ZXMWriteFileMap("t", "a\t%1~9", null, null, null, ZxmMetaPolicy.Fill, "a");
+                var same = z.ReadFileBytes()!.SequenceEqual(beforeBytes);
+                var after = Lines(z);
+                r.Add("P24 值里 tab+%:拒写、文件字节不变",
+                    !ok && same && !after.Any(l => l.StartsWith("t=", StringComparison.Ordinal)),
+                    "write=" + ok + " same=" + same + " after=" + Dump(after));
+            }
+
+            {
+                var p1 = Make("P25a", "[a]\nk=1\n");
+                var p2 = Make("P25b", "[a]\nk=1\n");
+                var before1 = File.ReadAllBytes(p1);
+                var before2 = File.ReadAllBytes(p2);
+                bool ok1;
+                bool same1;
+                using (var z1 = Open(p1))
+                {
+                    ok1 = z1.ZXMWriteFileMap("t", "a\u00A0&b", null, null, null, ZxmMetaPolicy.Fill, "a");
+                    same1 = z1.ReadFileBytes()!.SequenceEqual(before1);
+                }
+
+                bool ok2;
+                bool same2;
+                using (var z2 = Open(p2))
+                {
+                    ok2 = z2.ZXMWriteFileMap("t", "a\u3000&b", null, null, null, ZxmMetaPolicy.Fill, "a");
+                    same2 = z2.ReadFileBytes()!.SequenceEqual(before2);
+                }
+
+                r.Add("P25 值里 NBSP/全角空格 + &:都拒写",
+                    !ok1 && !ok2 && same1 && same2,
+                    "write=" + ok1 + "/" + ok2 + " same=" + same1 + "/" + same2);
+            }
+
+            {
+                var path = Make("P26", "name=1 &名称 %1~9 说明 ;备注\nother=2\n");
+                using var z = Open(path);
+                var ok = z.WriteFileMap("name", "2");
+                var after = Lines(z);
+                var back = z.MapGet("name");
+                r.Add("P26 注释与元数据共存(Keep):注释留在行尾",
+                    ok && after.SequenceEqual(new[] { "name=2 &名称 %1~9 说明 ;备注", "other=2" }) && back == "2",
+                    "write=" + ok + " after=" + Dump(after) + " back=" + back);
+            }
+
+            {
+                var path = Make("P27", "k=1 &旧 %1~9 旧说明 ;注\n");
+                using var z = Open(path);
+                var ok = z.ZXMWriteFileMap("k", "3", "新", "%0~9", "新说明", ZxmMetaPolicy.Replace, null);
+                var after = Lines(z);
+                r.Add("P27 Replace 保注释",
+                    ok && after.SequenceEqual(new[] { "k=3 &新 %0~9 新说明 ;注" }),
+                    "write=" + ok + " after=" + Dump(after));
+            }
+
+            {
+                var path = Make("P28", "k=1 &旧 %1~9 说明 ;注\n");
+                using var z = Open(path);
+                var ok = z.WriteFileMapRaw("k", "9");
+                var after = Lines(z);
+                var back = z.MapGet("k");
+                r.Add("P28 WriteFileMapRaw 保注释",
+                    ok && after.SequenceEqual(new[] { "k=9 ;注" }) && back == "9 ;注",
+                    "write=" + ok + " after=" + Dump(after) + " back=" + back);
+            }
+
+            {
+                var path = Make("P29", "name=1 ;注释\n");
+                using var z = Open(path);
+                var cur = z.MapGet("name");
+                var ok = z.WriteFileMap("name", cur);
+                var after = Lines(z);
+                r.Add("P29 用 MapGet 的值回写不叠注释",
+                    cur == "1 ;注释" && ok && after.SequenceEqual(new[] { "name=1 ;注释" }),
+                    "cur=" + cur + " write=" + ok + " after=" + Dump(after));
+            }
+
+            {
+                var path = Make("P30", "k=a;b\n");
+                using var z = Open(path);
+                var ok = z.WriteFileMap("k", "c;d");
+                var after = Lines(z);
+                var back = z.MapGet("k");
+                r.Add("P30 值里 ; 前不是空白不算注释",
+                    ok && after.SequenceEqual(new[] { "k=c;d" }) && back == "c;d",
+                    "write=" + ok + " after=" + Dump(after) + " back=" + back);
+            }
+
+            {
+                var path = Make("P31", "[account]\nold=1\n");
+                using var z = Open(path);
+                var ok1 = z.ZXMWriteFileMap("account.maxper", "1", null, null, null, ZxmMetaPolicy.Fill, "account");
+                var ok2 = z.ZXMWriteFileMap("update.speed.enabled", "true", null, null, null, ZxmMetaPolicy.Fill, "account");
+                var ok3 = z.ZXMWriteFileMap("中文键", "值", null, null, null, ZxmMetaPolicy.Fill, "account");
+                var back1 = z.MapGet("account.maxper");
+                var back2 = z.MapGet("update.speed.enabled");
+                var back3 = z.MapGet("中文键");
+                var dups = z.FindDuplicateKeys().Count;
+                r.Add("P31 合法键不被误拒",
+                    ok1 && ok2 && ok3 && back1 == "1" && back2 == "true" && back3 == "值" && dups == 0,
+                    "write=" + ok1 + "/" + ok2 + "/" + ok3 + " back=" + back1 + "/" + back2 + "/" + back3 + " dup=" + dups);
             }
         }
         catch (Exception ex)
