@@ -390,3 +390,9 @@ ui-shots/
 .tmpbuild/
 # 只忽略仓库根的发布副本目录(整包 exe/pdb)
 /ZXMC/
+
+# ===== 打包脚本产物(_pack)=====
+# 只忽略产物与中间物,脚本本身进仓库
+_pack/out/
+_pack/Fastout/
+_pack/.work/
