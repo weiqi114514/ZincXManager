@@ -435,6 +435,85 @@ public static class ZFileProbeSuite
                     ok1 && ok2 && ok3 && back1 == "1" && back2 == "true" && back3 == "值" && dups == 0,
                     "write=" + ok1 + "/" + ok2 + "/" + ok3 + " back=" + back1 + "/" + back2 + "/" + back3 + " dup=" + dups);
             }
+
+            {
+                var path = Make("P32", "a=1\n");
+                var beforeBytes = File.ReadAllBytes(path);
+                using var z = Open(path);
+                var ok = z.ZXMWriteFileMap("#k", "v", null, null, null, ZxmMetaPolicy.Fill, null);
+                var same = z.ReadFileBytes()!.SequenceEqual(beforeBytes);
+                var after = Lines(z);
+                var dups = z.FindDuplicateKeys().Count;
+                r.Add("P32 键名以 # 开头:拒写、文件字节不变",
+                    !ok && same && after.SequenceEqual(new[] { "a=1" }) && dups == 0,
+                    "write=" + ok + " same=" + same + " after=" + Dump(after) + " dup=" + dups);
+            }
+
+            {
+                var path = Make("P33", "a=1\n");
+                var beforeBytes = File.ReadAllBytes(path);
+                using var z = Open(path);
+                var ok = z.ZXMWriteFileMap(";k", "v", null, null, null, ZxmMetaPolicy.Fill, null);
+                var same = z.ReadFileBytes()!.SequenceEqual(beforeBytes);
+                var after = Lines(z);
+                var dups = z.FindDuplicateKeys().Count;
+                r.Add("P33 键名以 ; 开头:拒写、文件字节不变",
+                    !ok && same && after.SequenceEqual(new[] { "a=1" }) && dups == 0,
+                    "write=" + ok + " same=" + same + " after=" + Dump(after) + " dup=" + dups);
+            }
+
+            {
+                var path = Make("P34", "a=1\n");
+                var beforeBytes = File.ReadAllBytes(path);
+                using var z = Open(path);
+                var ok1 = z.ZXMWriteFileMap(" k", "1", null, null, null, ZxmMetaPolicy.Fill, null);
+                var ok2 = z.ZXMWriteFileMap("k ", "2", null, null, null, ZxmMetaPolicy.Fill, null);
+                var ok3 = z.ZXMWriteFileMap("\tk", "3", null, null, null, ZxmMetaPolicy.Fill, null);
+                var same = z.ReadFileBytes()!.SequenceEqual(beforeBytes);
+                var after = Lines(z);
+                var dups = z.FindDuplicateKeys().Count;
+                r.Add("P34 键名首尾带空白:拒写、文件字节不变",
+                    !ok1 && !ok2 && !ok3 && same && after.SequenceEqual(new[] { "a=1" }) && dups == 0,
+                    "write=" + ok1 + "/" + ok2 + "/" + ok3 + " same=" + same + " after=" + Dump(after) + " dup=" + dups);
+            }
+
+            {
+                var path = Make("P35", "k=1 ;注\n");
+                using var z = Open(path);
+                var ok = z.ZXMWriteFileMap("k", "3", "新", "%1~9", "说明", ZxmMetaPolicy.Fill, null);
+                var after = Lines(z);
+                var back = z.MapGet("k");
+                r.Add("P35 Fill 写入保留行尾注释",
+                    ok && after.SequenceEqual(new[] { "k=3 &新 %1~9 说明 ;注" }) && back == "3",
+                    "write=" + ok + " after=" + Dump(after) + " back=" + back);
+            }
+
+            {
+                var path = Make("P36", "k=1 %1~9 ;注\n");
+                using var z = Open(path);
+                var ok = z.WriteFileMap("k", "2");
+                var after = Lines(z);
+                var back = z.MapGet("k");
+                r.Add("P36 只有范围+行尾注释:替换保留范围与注释",
+                    ok && after.SequenceEqual(new[] { "k=2 %1~9 ;注" }) && back == "2",
+                    "write=" + ok + " after=" + Dump(after) + " back=" + back);
+            }
+
+            {
+                var path = Make("P37", "k=1 ;注\n");
+                using var z = Open(path);
+                var ok = z.WriteFileMap("k", "");
+                var after = Lines(z);
+                var back = z.MapGet("k");
+
+                var path2 = Make("P37b", "k=;注\n");
+                using var z2 = Open(path2);
+                var back2 = z2.MapGet("k");
+
+                r.Add("P37 空值+行尾注释:回读为空串,注释仍保留",
+                    ok && after.SequenceEqual(new[] { "k= ;注" }) && back == "" && back2 == ";注",
+                    "write=" + ok + " after=" + Dump(after) + " back=[" + back + "] back2=[" + back2 + "]");
+            }
         }
         catch (Exception ex)
         {

@@ -527,7 +527,7 @@ public class ZFile : IDisposable
     /// <summary>旧的整行覆盖语义，只给「必须把一行彻底重写」的场景用；行尾「空白 + ;」注释保留，只覆盖值与元数据。</summary>
     public bool WriteFileMapRaw(string key, string value) => WriteMapCore(key, value, "", "", "", ZxmMetaPolicy.Replace, true, null);
 
-    /// <summary>读写盘的核心：按 <paramref name="policy"/> 决定行尾元数据怎么处理；键名含 <c>=</c> 或 <c>[</c> 拒写，行尾注释重建时保留。</summary>
+    /// <summary>读写盘的核心：按 <paramref name="policy"/> 决定行尾元数据怎么处理；键名含 <c>=</c> / <c>[</c>、以 <c>#</c> 或 <c>;</c> 开头、首尾带空白都拒写，行尾注释重建时保留。</summary>
     private bool WriteMapCore(
         string key, string value, string? cn, string? range, string? note,
         ZxmMetaPolicy policy, bool addIfMissing, string? group)
@@ -662,11 +662,17 @@ public class ZFile : IDisposable
         return ok;
     }
 
-    /// <summary>键名守卫：含 <c>=</c> 或 <c>[</c> 会写坏行结构，直接拒写。</summary>
+    /// <summary>键名守卫：含 <c>=</c> / <c>[</c>、以 <c>#</c> 或 <c>;</c> 开头、首尾带空白都会写坏行结构，直接拒写。</summary>
     private static bool IsUsableKey(string key, out string why)
     {
         if (key.Contains('=')) { why = "键名不能含 ="; return false; }
         if (key.Contains('[')) { why = "键名不能含 ["; return false; }
+        if (key[0] == '#' || key[0] == ';') { why = "键名不能以 # 或 ; 开头"; return false; }
+        if (char.IsWhiteSpace(key[0]) || char.IsWhiteSpace(key[key.Length - 1]))
+        {
+            why = "键名首尾不能有空白";
+            return false;
+        }
         why = "";
         return true;
     }
@@ -854,10 +860,28 @@ public class ZFile : IDisposable
     // ---------- 取值 ----------
 
     /// <summary>读取一个键值（行尾元数据已剥掉），键不存在时返回 <paramref name="def"/>。</summary>
+    /// <remarks>值只有行尾注释、没有值本体时返回空串；<c>k=;注释</c> 这种没有空白分隔的仍算值。</remarks>
     public string MapGet(string key, string def = "")
     {
-        var map = ReadFileMap();
-        return map.TryGetValue(key, out var value) ? ZxmConfigSyntax.ValueOf(value) : def;
+        var found = false;
+        var rest = "";
+
+        foreach (var line in ReadFileTxt())
+        {
+            if (!IsKeyLine(line, out var pos)) continue;
+            var lineKey = line[..pos].Trim();
+            if (lineKey.Length == 0) continue;
+            if (!string.Equals(lineKey, key, StringComparison.Ordinal)) continue;
+            found = true;
+            rest = line[(pos + 1)..];
+        }
+
+        if (!found) return def;
+
+        var commentAt = FindCommentStart(rest);
+        return commentAt >= 0 && rest[..commentAt].Trim().Length == 0
+            ? ""
+            : ZxmConfigSyntax.ValueOf(rest.Trim());
     }
 
     /// <summary>读取一个键的行尾元数据；没有元数据或键不存在返回 null。</summary>
