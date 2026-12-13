@@ -46,7 +46,9 @@
           <File Id="SkiaDll" Source="$(var.StageDir)\libSkiaSharp.dll" />
           <File Id="GlesDll" Source="$(var.StageDir)\av_libglesv2.dll" />
           <File Id="HarfBuzzDll" Source="$(var.StageDir)\libHarfBuzzSharp.dll" />
+<?ifdef ReadmeExists ?>
           <File Id="ReadmeTxt" Source="$(var.StageDir)\说明.txt" />
+<?endif ?>
         <File Id="UpdateLogMd" Source="$(var.StageDir)\UpdateLog.MD" />
         </Component>
 

@@ -1,4 +1,4 @@
-<#
+﻿<#
   一键打包: 五个 Windows AOT 产物 + ZXMS/ZXMC 的 Linux AOT + 客户端 MSI/便携 zip
             + macOS 自包含单文件(客户端套 .app) + 刷新桌面目录。
 
@@ -17,7 +17,8 @@
     publish\<名字>-win-x64\            各端 AOT 单文件
     publish\ZXMS-linux-x64\ 等         Linux AOT(在 WSL 里编,AOT 不能交叉编译)
     publish\ZXMC-macOS-arm64\ 等       macOS 自包含单文件(客户端已套 .app)
-    <Desktop>\安装包\*.msi / *.zip / *.tar.gz / SHA256.txt
+    <Desktop>\<版本>\1-官方服务端 ZXMOS\ ... 6-模组 ZXMM\   交付目录,按版本号分
+    <Desktop>\安装包\*.msi / *.zip / *.tar.gz               安装包,结束后自动归档到 安装包\归档\<版本>\
 #>
 param(
     [string]$Version = "",
@@ -232,6 +233,21 @@ if ($needOfficial.Count -gt 0 -and -not (Test-Path $official)) {
 }
 $winNames = @($winProjects | ForEach-Object { $_.Name })
 Info "Windows 产物:$($winNames -join ', ')"
+
+# 交付目录清单:序号就是目录前缀,新增端只加一行(Kind: win=Windows 产物目录, jar=模组包)
+$liveTargets = @(
+    [pscustomobject]@{ Name = 'ZXMOS'; Title = '官方服务端 ZXMOS'; Kind = 'win'; Exe = 'ZincXManagerOServer.exe' }
+    [pscustomobject]@{ Name = 'ZXMS';  Title = '子服务端 ZXMS'; Kind = 'win'; Exe = 'ZincXManagerServer.exe' }
+    [pscustomobject]@{ Name = 'ZXMC';  Title = '客户端 ZXMC'; Kind = 'win'; Exe = 'ZincXManagerClient.exe' }
+    [pscustomobject]@{ Name = 'ZXMTL'; Title = '许可证工具 ZXMTL'; Kind = 'win'; Exe = 'ZincXManagerLicTool.exe' }
+    [pscustomobject]@{ Name = 'Tests'; Title = '全量测试 ZincXManagerTests'; Kind = 'win'; Exe = 'ZincXManagerTests.exe' }
+    [pscustomobject]@{ Name = 'ZXMM';  Title = '模组 ZXMM'; Kind = 'jar' }
+)
+$liveDirs = @{}
+for ($idx = 0; $idx -lt $liveTargets.Count; $idx++) {
+    $liveDirs[$liveTargets[$idx].Name] = '{0}-{1}' -f ($idx + 1), $liveTargets[$idx].Title
+}
+$verDir = Join-Path $Desktop $Version
 
 $forceBuild = [bool]$Force
 foreach ($p in $winProjects) {
@@ -593,16 +609,27 @@ $updateLog = Get-UpdateLog $Version
 $clientWin = Join-Path $out 'ZXMC-win-x64'
 if (($winNames -contains 'ZXMC') -and (Test-Path $clientWin)) {
     $updateLog | Set-Content (Join-Path $clientWin 'UpdateLog.MD') -Encoding UTF8
-    $clientDesktopDir = Join-Path $Desktop '3-客户端 ZXMC'
+    $clientDesktopDir = Join-Path $verDir $liveDirs['ZXMC']
     New-Item -ItemType Directory -Path $clientDesktopDir -Force | Out-Null
     $updateLog | Set-Content (Join-Path $clientDesktopDir 'UpdateLog.MD') -Encoding UTF8
-    Info 'UpdateLog.MD 已写入 publish\ZXMC-win-x64 与桌面 3-客户端 ZXMC'
+    Info 'UpdateLog.MD 已写入 publish\ZXMC-win-x64 与版本目录'
 } else {
     Warn 'ZXMC 未参与或无产物,跳过 Windows 客户端 UpdateLog.MD'
 }
 
 $pkgDir = Join-Path $Desktop '安装包'
 New-Item -ItemType Directory -Path $pkgDir -Force | Out-Null
+
+# 说明.txt 只在首行版本与本次一致时才塞进安装包:桌面那份长期停在 b0.3.2a,混进包里就是错文档
+$readme = Join-Path $Desktop '说明.txt'
+$readmeOk = $false
+if (-not (Test-Path $readme)) {
+    Warn "说明.txt 不存在:$readme"
+} elseif ((Get-Content $readme -TotalCount 1) -notmatch [regex]::Escape($Version)) {
+    Warn "说明.txt 首行不是 $Version,跳过嵌入(先更新说明再打包)"
+} else {
+    $readmeOk = $true
+}
 
 # ---------------- 6/7 安装包(MSI + zip + tar.gz) ----------------
 if (-not $SkipInstaller) {
@@ -618,14 +645,16 @@ if (-not $SkipInstaller) {
         Warn '跳过 MSI(ZXMC 未参与/产物缺失)'
     } else {
         foreach ($f in $stageFiles) { Copy-Item (Join-Path $clientWin $f) $stage -Force }
-        $readme = Join-Path $Desktop '说明.txt'
-        if (Test-Path $readme) { Copy-Item $readme $stage -Force } else { Warn "说明.txt 不存在:$readme" }
+        if ($readmeOk) { Copy-Item $readme $stage -Force }
 
         Step "6.5/7 MSI + 便携 zip + Linux tar.gz + macOS tar.gz"
         $msiVersion = Get-MsiVersion $Version
         $msi = Join-Path $pkgDir "ZincXManagerClient-$Version-x64.msi"
-        wix build (Join-Path $root 'installer\zxmc.wxs') -o $msi -ext WixToolset.UI.wixext `
-            -d "Version=$msiVersion" -d "StageDir=$stage" -d "IconPath=$(Join-Path $root 'assets\zxm.ico')" | Out-Host
+        $msiArgs = @('build', (Join-Path $root 'installer\zxmc.wxs'), '-o', $msi, '-ext', 'WixToolset.UI.wixext',
+            '-d', "Version=$msiVersion", '-d', "StageDir=$stage", '-d', "IconPath=$(Join-Path $root 'assets\zxm.ico')")
+        # 没有当版说明.txt 就不往 MSI 里放,否则 wxs 里那个 File 会编译失败
+        if ($readmeOk) { $msiArgs += @('-d', 'ReadmeExists=1') }
+        wix @msiArgs | Out-Host
         Assert-LastExit 'wix build'
         Get-ChildItem $pkgDir -Filter '*.wixpdb' -File | Remove-Item -Force
         if (-not (Test-Path $msi)) { throw "MSI 未生成:$msi" }
@@ -644,8 +673,7 @@ if (-not $SkipInstaller) {
         if (Test-Path $portableStage) { Remove-Item $portableStage -Recurse -Force }
         New-Item -ItemType Directory -Path $portableStage -Force | Out-Null
         Get-ChildItem $clientWin -File | Where-Object { $_.Extension -notin '.pdb', '.log' } | Copy-Item -Destination $portableStage -Force
-        $readme = Join-Path $Desktop '说明.txt'
-        if (Test-Path $readme) { Copy-Item $readme $portableStage -Force } else { Warn "说明.txt 不存在:$readme" }
+        if ($readmeOk) { Copy-Item $readme $portableStage -Force }
 
         $portable = Join-Path $pkgDir "ZincXManagerClient-$Version-win-x64-portable.zip"
         if (Test-Path $portable) { Remove-Item $portable -Force }
@@ -833,59 +861,64 @@ if (-not $SkipInstaller) {
     }
 }
 
-# ---------------- 7/7 刷新桌面目录 + SHA256 ----------------
-Step "7/7 刷新桌面目录"
+# ---------------- 7/7 刷新版本目录 + SHA256 ----------------
+Step "7/7 刷新版本目录"
 
-$map = @{
-    'ZXMOS' = '1-官方服务端 ZXMOS'
-    'ZXMS'  = '2-子服务端 ZXMS'
-    'ZXMC'  = '3-客户端 ZXMC'
-    'ZXMTL' = '4-许可证工具 ZXMTL'
-    'Tests' = '5-全量测试 ZincXManagerTests'
-}
-foreach ($name in $map.Keys) {
-    if ($winNames -notcontains $name) { Info "跳过 $($map[$name])(本次未参与 Windows 构建)"; continue }
-    $src = Join-Path $out "$name-win-x64"
-    if (-not (Test-Path $src)) { Warn "$($map[$name]) 源目录缺失:$src"; continue }
-    $dst = Join-Path $Desktop $map[$name]
+foreach ($t in $liveTargets) {
+    $dirName = $liveDirs[$t.Name]
+    $dst = Join-Path $verDir $dirName
+
+    if ($t.Kind -eq 'jar') {
+        New-Item -ItemType Directory -Path $dst -Force | Out-Null
+        Get-ChildItem $dst -File -Filter 'ZXMM-*.jar' | Where-Object { $_.Name -ne $jar.Name } | Remove-Item -Force -ErrorAction SilentlyContinue
+        Get-ChildItem $dst -File -Filter '说明.txt.bak-*' | Remove-Item -Force -ErrorAction SilentlyContinue
+        Copy-Item $jar.FullName $dst -Force
+        Info "$dirName ($($jar.Name))"
+        continue
+    }
+
+    if ($winNames -notcontains $t.Name) { Info "跳过 $dirName(本次未参与 Windows 构建)"; continue }
+    $src = Join-Path $out "$($t.Name)-win-x64"
+    if (-not (Test-Path $src)) { Warn "$dirName 源目录缺失:$src"; continue }
+
+    # 发布目录只放编译产物:就地运行留下的日志/数据/插件/缓存/凭证先清掉
+    foreach ($junkDir in @('logs', 'Data', 'plugins', 'cache')) {
+        $junkPath = Join-Path $dst $junkDir
+        if (Test-Path $junkPath) { Remove-Item $junkPath -Recurse -Force -ErrorAction SilentlyContinue }
+    }
     New-Item -ItemType Directory -Path $dst -Force | Out-Null
-    # 只拷顶层 + lib\ 整目录:老写法 -Recurse 会把 lib 里的 dll 摊回根目录,单文件形态就废了
-    if ($name -eq 'ZXMS') {
+    foreach ($pattern in @('*.log', '*.lock', '*.dat', '*.lic', '*.key', '*.pem', '*.bak-*', 'config.ini', 'users.json', 'OfficialKey.cs', '.buildhash')) {
+        Get-ChildItem $dst -File -Filter $pattern -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
+    # 只拷编译产物:.json 是 Tests 这类非单文件形态运行必需的(deps/runtimeconfig)
+    $exts = @('.exe', '.dll', '.pdb', '.MD')
+    if ($t.Name -eq 'Tests') { $exts += '.json' }
+    Get-ChildItem $src -File | Where-Object { $_.Extension -in $exts } | Copy-Item -Destination $dst -Force
+
+    if ($t.Name -eq 'ZXMS') {
         # 换形态后根目录不该再有平铺 dll / pdb;清掉旧形态同步留下的残留(契约程序集必须留)
         Get-ChildItem $dst -File -Filter '*.dll' |
             Where-Object { $_.Name -ne 'ZincXManagerShared.dll' } |
             Remove-Item -Force -ErrorAction SilentlyContinue
         Get-ChildItem $dst -File -Filter '*.pdb' | Remove-Item -Force -ErrorAction SilentlyContinue
         Remove-Item (Join-Path $dst 'ZincXManager.PluginApi.xml') -Force -ErrorAction SilentlyContinue
+        # lib\ 整目录进包(插件编译依赖),漏了插件跑不起来
+        $srcLib = Join-Path $src 'lib'
+        if (Test-Path $srcLib) {
+            $dstLib = Join-Path $dst 'lib'
+            if (Test-Path $dstLib) { Remove-Item $dstLib -Recurse -Force }
+            New-Item -ItemType Directory -Path $dstLib -Force | Out-Null
+            Get-ChildItem $srcLib -File | Copy-Item -Destination $dstLib -Force
+        }
+    } else {
+        # 语言资源等子目录整棵拷;运行期目录上面已排除
+        foreach ($sub in @(Get-ChildItem $src -Directory | Where-Object { $_.Name -notin @('logs', 'Data', 'plugins', 'cache') })) {
+            $dstSub = Join-Path $dst $sub.Name
+            if (Test-Path $dstSub) { Remove-Item $dstSub -Recurse -Force }
+            Copy-Item $sub.FullName -Destination $dst -Recurse -Force
+        }
     }
-    Get-ChildItem $src -File | Where-Object { $_.Extension -in '.exe', '.dll', '.pdb', '.MD' } | Copy-Item -Destination $dst -Force
-    $srcLib = Join-Path $src 'lib'
-    if (Test-Path $srcLib) {
-        $dstLib = Join-Path $dst 'lib'
-        if (Test-Path $dstLib) { Remove-Item $dstLib -Recurse -Force }
-        New-Item -ItemType Directory -Path $dstLib -Force | Out-Null
-        Get-ChildItem $srcLib -File | Copy-Item -Destination $dstLib -Force
-    }
-    Info $map[$name]
-}
-
-# 「测试」是老布局留下的客户端目录
-$legacyTest = Join-Path $Desktop '测试'
-if ((Test-Path $legacyTest) -and ($winNames -contains 'ZXMC')) {
-    $src = Join-Path $out 'ZXMC-win-x64'
-    if (Test-Path $src) {
-        Get-ChildItem $src -File -Include *.exe, *.dll, *.pdb, *.MD -Recurse | Copy-Item -Destination $legacyTest -Force
-        Info '测试(旧布局目录,同步成最新客户端)'
-    }
-}
-
-$modDesktop = Join-Path $Desktop '6-模组 ZXMM'
-if (Test-Path $modDesktop) {
-    Get-ChildItem $modDesktop -Filter 'ZXMM-*.jar' -File | Where-Object { $_.Name -ne $jar.Name } | Remove-Item -Force
-    Copy-Item $jar.FullName $modDesktop -Force
-    Info "6-模组 ZXMM ($($jar.Name))"
-} else {
-    Warn "桌面模组目录不存在:$modDesktop"
+    Info $dirName
 }
 
 # SHA256:只算本次生成的包,不重复列历史包
@@ -896,6 +929,22 @@ if ($script:generatedPackages.Count -gt 0) {
     if ($lines) {
         $lines | Set-Content (Join-Path $pkgDir 'SHA256.txt') -Encoding ASCII
         Info "SHA256.txt"
+    }
+}
+
+# 安装包自动按版本归档:用户要求「打包的时候自动根据版本分类」
+if ($script:generatedPackages.Count -gt 0) {
+    $classifyScript = Join-Path $root '_classify-packages.ps1'
+    if (-not (Test-Path $classifyScript)) {
+        Warn "安装包分类脚本不存在,安装包留在 $pkgDir"
+    } else {
+        try {
+            & $classifyScript -Root $pkgDir -ModDir (Join-Path $verDir $liveDirs['ZXMM'])
+            Ok '安装包已按版本归档'
+        } catch {
+            # 不阻断:安装包已经在 $pkgDir,单独重跑分类脚本即可补齐
+            Warn "安装包分类失败(安装包仍在 $pkgDir):$($_.Exception.Message)"
+        }
     }
 }
 
@@ -911,12 +960,12 @@ elseif (-not (Test-Path $AotPack)) {
 }
 else {
     $packProblems = New-Object System.Collections.Generic.List[string]
-    foreach ($name in $map.Keys) {
+    foreach ($name in @($liveTargets | Where-Object { $_.Kind -eq 'win' } | ForEach-Object { $_.Name })) {
         if ($winNames -notcontains $name) { continue }
         $srcDir = Join-Path $out "$name-win-x64"
         if (-not (Test-Path $srcDir)) { continue }
-        $dstDir = Join-Path $AotPack $map[$name]
-        if (-not (Test-Path $dstDir)) { $packProblems.Add("缺目录 $($map[$name])"); continue }
+        $dstDir = Join-Path (Join-Path $AotPack $Version) $liveDirs[$name]
+        if (-not (Test-Path $dstDir)) { $packProblems.Add("缺目录 $($liveDirs[$name])"); continue }
 
         # 每个端只认自己的主 exe 名:ZXMS 目录里还并排放着 ZincXManagerChat.exe,
 # 按「取第一个 exe」会校验到 Chat(交付包里没有),按名字取才不会误报也不会漏校验。
@@ -930,21 +979,21 @@ else {
         $srcExe = Join-Path $srcDir $mainExe
         if (-not (Test-Path $srcExe)) { continue }
         $dstExe = Join-Path $dstDir $mainExe
-        if (-not (Test-Path $dstExe)) { $packProblems.Add("$($map[$name]) 里没有 $mainExe"); continue }
+        if (-not (Test-Path $dstExe)) { $packProblems.Add("$($liveDirs[$name]) 里没有 $mainExe"); continue }
 
         $srcVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($srcExe).ProductVersion
         $dstVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($dstExe).ProductVersion
         if ($dstVersion -ne $srcVersion) {
-            $packProblems.Add("$($map[$name])\$mainExe 版本不一致:交付包 $dstVersion,本次 $srcVersion")
+            $packProblems.Add("$($liveDirs[$name])\$mainExe 版本不一致:交付包 $dstVersion,本次 $srcVersion")
             continue
         }
         if ($dstVersion -notlike "$Version*") {
-            $packProblems.Add("$($map[$name])\$mainExe 版本 $dstVersion 不是本次 $Version")
+            $packProblems.Add("$($liveDirs[$name])\$mainExe 版本 $dstVersion 不是本次 $Version")
             continue
         }
         $srcHash = (Get-FileHash $srcExe -Algorithm SHA256).Hash
         $dstHash = (Get-FileHash $dstExe -Algorithm SHA256).Hash
-        if ($srcHash -ne $dstHash) { $packProblems.Add("$($map[$name])\$mainExe 同名同版本但内容不同(交付包是旧的)") }
+        if ($srcHash -ne $dstHash) { $packProblems.Add("$($liveDirs[$name])\$mainExe 同名同版本但内容不同(交付包是旧的)") }
     }
 
     if ($packProblems.Count -gt 0) {
@@ -961,6 +1010,7 @@ else {
 $total.Stop()
 Write-Host ""
 Write-Host "产物目录:$out" -ForegroundColor DarkGray
+Write-Host "交付目录:$verDir" -ForegroundColor DarkGray
 Write-Host "安装包目录:$pkgDir" -ForegroundColor DarkGray
 foreach ($f in $script:generatedPackages) {
     if (Test-Path $f) { Write-Host "  $(Split-Path $f -Leaf)" -ForegroundColor DarkGray }
