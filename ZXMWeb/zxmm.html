@@ -46,10 +46,10 @@
 <h3>7.2 安装</h3>
 <ul>
 <li>先<b>关掉 MC 服务端</b>；</li>
-<li>把 <code>ZXMM-b0.4.0.jar</code> 放进<b>服务端根目录</b>的 <code>mods\</code> 里（<span class="mono">mods</span> 里只能有一份 ZXMM 的 jar，旧的先删掉）；</li>
+<li>把 <code>ZXMM-b0.5.0.jar</code> 放进<b>服务端根目录</b>的 <code>mods\</code> 里（<span class="mono">mods</span> 里只能有一份 ZXMM 的 jar，旧的先删掉）；</li>
 <li>开服，控制台里看到这一行就装上了：</li>
 </ul>
-<pre><code>[ZXMM] 已加载 b0.4.0，专用通道 127.0.0.1:21200，校验开，令牌未启用，控制台桥接</code></pre>
+<pre><code>[ZXMM] 已加载 b0.5.0，专用通道 127.0.0.1:21200，校验开，令牌未启用，控制台桥接</code></pre>
 <p>第一次启动会顺手生成 <code>config/zxmm.properties</code>（带注释的默认配置）。日志里这一行的「校验开/关」来自 <span class="mono">check.enabled</span>，「令牌未启用/已启用」来自 <span class="mono">api.token</span>，先核对这两个再往下做。</p>
 <blockquote>⚠️ 不要装到客户端：客户端装了不起作用，也拿不到任何好处。要拦玩家进服，得装在<b>玩家实际连的那台 MC 服务端</b>上。</blockquote>
 
@@ -89,7 +89,7 @@
 
 <h3>7.5 更新</h3>
 <ul>
-<li>停服 → 删掉 <code>mods\</code> 里的旧 <code>ZXMM-*.jar</code> → 放进新的 <code>ZXMM-b0.4.0.jar</code> → 开服；</li>
+<li>停服 → 删掉 <code>mods\</code> 里的旧 <code>ZXMM-*.jar</code> → 放进新的 <code>ZXMM-b0.5.0.jar</code> → 开服；</li>
 <li><code>config/zxmm.properties</code> 不用动：模组读现有值，只清旧键；</li>
 <li>升级后先看一眼日志首行的版本号，确认加载的是新 jar（两份 jar 并存会只认其中一份，别猜）。</li>
 </ul>
