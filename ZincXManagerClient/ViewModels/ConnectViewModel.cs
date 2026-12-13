@@ -317,7 +317,8 @@ public partial class ConnectViewModel : ViewModelBase, IDisposable
 
                     // 服务端名称(2001):名称由服务端给 —— 存进 config,设置页显示的就是它
                     case Protocol.ServerName:
-                        ServerName = text.Trim();
+                        ServerName = text.Trim().Replace('\r', ' ').Replace('\n', ' ');
+                        if (ServerName.Length > 32) ServerName = ServerName[..32];
                         ClientConfig.Set(Mode == "OOS" ? "ozname" : "czname", ServerName);
                         Logger.Log(LogLevel.Info, $"[ZXMC] 服务端名称:{ServerName}");
                         ServerNameReceived?.Invoke(ServerName);

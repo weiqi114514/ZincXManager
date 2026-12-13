@@ -392,10 +392,10 @@ public partial class LoginViewModel : ViewModelBase, IDisposable
 
         if (ok)
         {
-            ClientSession.User = parts.Length > 1 ? parts[1] : UserName.Trim();
-            ClientSession.UserId = parts.Length > 2 ? parts[2] : "0";
-            ClientSession.Level = parts.Length > 3 ? parts[3] : Level;
-            ClientSession.FullId = parts.Length > 4 ? parts[4].Trim() : "";
+            ClientSession.User = OneLine(parts.Length > 1 ? parts[1] : UserName.Trim());
+            ClientSession.UserId = OneLine(parts.Length > 2 ? parts[2] : "0");
+            ClientSession.Level = OneLine(parts.Length > 3 ? parts[3] : Level);
+            ClientSession.FullId = OneLine(parts.Length > 4 ? parts[4].Trim() : "");
             ClientConfig.Set("user", ClientSession.User);
             ClientConfig.Set("userid", ClientSession.UserId);
             ClientConfig.Set("level", ClientSession.Level);
@@ -410,6 +410,9 @@ public partial class LoginViewModel : ViewModelBase, IDisposable
 
         _reply?.TrySetResult((ok, message));
     }
+
+    /// <summary>把协议文本里的换行压成空格,避免写进配置时多出一行。</summary>
+    private static string OneLine(string text) => text.Replace('\r', ' ').Replace('\n', ' ');
 
     /// <summary>收包:605 是头像(图片字节,或设置头像时的 "ok" 文本)。</summary>
     private void OnPacket(Packet packet)

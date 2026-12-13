@@ -514,6 +514,44 @@ public static class ZFileProbeSuite
                     ok && after.SequenceEqual(new[] { "k= ;注" }) && back == "" && back2 == ";注",
                     "write=" + ok + " after=" + Dump(after) + " back=[" + back + "] back2=[" + back2 + "]");
             }
+
+            {
+                var path = Make("P38", "k=old\n");
+                var beforeBytes = File.ReadAllBytes(path);
+                using var z = Open(path);
+                var ok = z.WriteFileMap("k", "a\nb");
+                var same = z.ReadFileBytes()!.SequenceEqual(beforeBytes);
+                var back = z.MapGet("k");
+
+                r.Add("P38 值里带 \\n:拒写、文件字节不变、回读旧值",
+                    !ok && same && back == "old",
+                    "write=" + ok + " same=" + same + " back=[" + back + "]");
+            }
+
+            {
+                var path = Make("P39", "k=old\n");
+                var beforeBytes = File.ReadAllBytes(path);
+                using var z = Open(path);
+                var ok = z.WriteFileMap("k", "a\rb");
+                var same = z.ReadFileBytes()!.SequenceEqual(beforeBytes);
+                var back = z.MapGet("k");
+
+                r.Add("P39 值里带 \\r:拒写、文件字节不变、回读旧值",
+                    !ok && same && back == "old",
+                    "write=" + ok + " same=" + same + " back=[" + back + "]");
+            }
+
+            {
+                var path = Make("P40", "a=1\n");
+                using var z = Open(path);
+                var ok1 = z.WriteFileTxt("帮助第一行\n帮助第二行", false);
+                var ok2 = z.WriteFileTxt("覆盖第一行\n覆盖第二行", newline: true, endline: 1);
+                var after = Lines(z);
+
+                r.Add("P40 WriteFileTxt 多行帮助文本仍可写",
+                    ok1 && ok2 && after.SequenceEqual(new[] { "覆盖第一行", "覆盖第二行" }),
+                    "write=" + ok1 + "/" + ok2 + " after=" + Dump(after));
+            }
         }
         catch (Exception ex)
         {

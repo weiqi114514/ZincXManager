@@ -3820,7 +3820,8 @@ internal static partial class Program
                 // 官方服务端自报名称(2001):记下来给 net status 显示,也写进 config
                 case Protocol.ServerName:
                 {
-                    var osName = Encoding.UTF8.GetString(packet.Data).Trim();   //包内容
+                    var osName = Encoding.UTF8.GetString(packet.Data).Trim().Replace('\r', ' ').Replace('\n', ' ');
+                    if (osName.Length > 32) osName = osName[..32];
                     config.WriteFileMap(KeyOsName, osName);
                     Logger.Log(LogLevel.Info, $"[ZXMOS] 服务端名称:{osName}");
                     break;

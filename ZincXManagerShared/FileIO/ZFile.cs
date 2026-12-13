@@ -555,10 +555,10 @@ public class ZFile : IDisposable
                 level = LogLevel.Warning;
                 message = $"[zFile]writeFileMap:{keyWhy},{key} 没有写入";
             }
-            else if (ContainsForbiddenValue(value))
+            else if (ContainsForbiddenValue(value, out var valueWhy))
             {
                 level = LogLevel.Warning;
-                message = $"[zFile]writeFileMap:值里不能有「空白 + &」或「空白 + %」,{key} 没有写入";
+                message = $"[zFile]writeFileMap:{valueWhy},{key} 没有写入";
             }
             else if (lockFail != null)
             {
@@ -662,11 +662,12 @@ public class ZFile : IDisposable
         return ok;
     }
 
-    /// <summary>键名守卫：含 <c>=</c> / <c>[</c>、以 <c>#</c> 或 <c>;</c> 开头、首尾带空白都会写坏行结构，直接拒写。</summary>
+    /// <summary>键名守卫：含 <c>=</c> / <c>[</c> / 换行、以 <c>#</c> 或 <c>;</c> 开头、首尾带空白都会写坏行结构，直接拒写。</summary>
     private static bool IsUsableKey(string key, out string why)
     {
         if (key.Contains('=')) { why = "键名不能含 ="; return false; }
         if (key.Contains('[')) { why = "键名不能含 ["; return false; }
+        if (key.Contains('\r') || key.Contains('\n')) { why = "键名不能换行"; return false; }
         if (key[0] == '#' || key[0] == ';') { why = "键名不能以 # 或 ; 开头"; return false; }
         if (char.IsWhiteSpace(key[0]) || char.IsWhiteSpace(key[key.Length - 1]))
         {
@@ -677,10 +678,16 @@ public class ZFile : IDisposable
         return true;
     }
 
-    /// <summary>值守卫：行首 <c>&amp;</c>/<c>%</c>，或任一「空白 + &amp;/%」都拒写，判据与读端一致。</summary>
-    private static bool ContainsForbiddenValue(string value)
+    /// <summary>值守卫：含换行，或行首 <c>&amp;</c>/<c>%</c>、任一「空白 + &amp;/%」都拒写，判据与读端一致。</summary>
+    private static bool ContainsForbiddenValue(string value, out string why)
     {
-        if (value.Length == 0) return false;
+        why = "值里不能有「空白 + &」或「空白 + %」";
+        if (value.Contains('\r') || value.Contains('\n'))
+        {
+            why = "值里不能换行";
+            return true;
+        }
+        if (value.Length == 0) { why = ""; return false; }
         if (value[0] == '%') return true;
         // & 判据直接复用读端方法，避免与 FindMetaStart 漂移
         if (ZxmConfigSyntax.FindMetaStart(value) >= 0) return true;
@@ -689,6 +696,7 @@ public class ZFile : IDisposable
         {
             if (value[i] == '%' && char.IsWhiteSpace(value[i - 1])) return true;
         }
+        why = "";
         return false;
     }
 
