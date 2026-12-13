@@ -5,7 +5,7 @@
 ## 怎么跑
 
 1. 进目录：`cd E:\report\ZincXManager\tests\ZincXManagerTests`
-2. 设口令：`$env:ZXM_LIC_PASS='ZincXManager-Official-Key'`。套件 5 用这个变量签证，未设置时该项记失败（`Program.cs:489-492`）。
+2. 设口令：`$env:ZXM_LIC_PASS='ZincXManager-Official-Key'`。套件 5 用这个变量签证；未设置时 4 条红（签证入口令可用 / ZXMTL 签出一张证 / 带证启动并监听 21406 / 日志记了序列号），都是假失败（`Program.cs:489-492`）。
 3. 全量：`dotnet run -c Debug`。改过源码先构建；只跑不建加 `--no-build`。
 4. 单套件：`dotnet run -c Debug --no-build -- --only 46`；子集：`dotnet run -c Debug --no-build -- --only 45,46,47`。
 5. 看总表末行「合计:通过 N / 失败 M　套件 K」。
@@ -109,6 +109,8 @@
 
 ## 回归基线
 
+2026-12-13 00:16 全量：通过 2193 / 失败 0 / 套件 47 / EXIT 0 / 约 9 分钟。
+2026-12-13 00:07 同一套源码漏设 `ZXM_LIC_PASS`：2184 / 4 / 47，4 条全是套件 5 签证假失败。
 2026-12-12 全量：通过 2191 / 失败 0 / 套件 47 / EXIT 0 / 约 9 分钟。
 
 需可交互桌面：套件 11 GUI 基线的窗口注入在无桌面或窗口被遮挡时失败（实测 2189 / 2），属环境依赖，非回归失败。

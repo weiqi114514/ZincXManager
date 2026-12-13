@@ -25,7 +25,7 @@
 | 你要装的东西 | 从哪拿 |
 | --- | --- |
 | 客户端 ZXMC | 官网[下载页](http://zxm.zincms.top/download.html):安装包(MSI,全机器安装)或免安装 ZIP |
-| 子服务端 ZXMS(自建才需要) | 官网下载页 → 子服务端压缩包;部署步骤见官网[子服教程](http://zxm.zincms.top/zxms.html) |
+| 子服务端 ZXMS(自建才需要) | 官网下载页 → 子服务端压缩包;部署步骤见官网[子服教程](http://zxm.zincms.top/arch/guide/server.html) |
 | 官方服务端 ZXMOS | 由官方运行,**不需要你自建**;客户端默认连 `zincms.top:25000` |
 
 ## 从源码构建
@@ -98,7 +98,7 @@ ZXMOS 暂不透露
 
 - 官网:<http://zxm.zincms.top/>
 - 更新日志: [官网日志页](http://zxm.zincms.top/changelog.html)
-- 子服务端部署教程: <http://zxm.zincms.top/guide-03.html>
+- 子服务端部署教程: <http://zxm.zincms.top/arch/guide/server.html>
 - 交流群:QQ `1129776132`
 - 有意加入开发:QQ `835964502`
 

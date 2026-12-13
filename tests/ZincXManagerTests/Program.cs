@@ -1125,7 +1125,11 @@ if (SuiteFilter.Want()) {
         r.Add("ZXMWeb 目录存在", Directory.Exists(site), site);
         if (Directory.Exists(site))
         {
-            var pages = new[] { "index.html", "download.html", "changelog.html", "help.html", "zxmm.html", "changelog-detail.html", "guide-01.html", "guide-02.html", "guide-03.html", "404.html" };
+            // 清单 10 个: 教程三篇随 VitePress 迁进 arch/guide/(原 guide-01 认识与安装→install、
+            // guide-02 客户端使用手册→client、guide-03 子服务端部署手册→server,文件名与标题都换了);
+            // 更新日志两页仍由站点自建(changelog.html 列表 / changelog-detail.html?tag= 详情),
+            // 数据由 assets/js/changelog.js 运行时从 GitHub Releases 拉。
+            var pages = new[] { "index.html", "download.html", "changelog.html", "help.html", "zxmm.html", "changelog-detail.html", "404.html", "arch/guide/install.html", "arch/guide/client.html", "arch/guide/server.html" };
             var missing = pages.Where(p => !File.Exists(Path.Combine(site, p))).ToList();
             r.Add("主要页面都在 (" + pages.Length + " 个)", missing.Count == 0, missing.Count == 0 ? "" : "缺:" + string.Join(",", missing));
 
@@ -1144,6 +1148,8 @@ if (SuiteFilter.Want()) {
                     // 站点挂在域名根,以 / 开头的引用按站点根解析;否则按本页所在目录
                     var relPath = rel.TrimStart('/').Replace("/", Path.DirectorySeparatorChar.ToString());
                     var target = Path.Combine(site, relPath);
+                    // /arch/ 这类目录地址指向目录下的 index.html,不能按缺文件算
+                    if (Directory.Exists(target)) { target = Path.Combine(target, "index.html"); }
                     if (!File.Exists(target))
                     {
                         if (rel.EndsWith(".html")) { deadLinks.Add(page + " → " + rel); }
