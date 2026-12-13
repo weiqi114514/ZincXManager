@@ -16,6 +16,8 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 PROJ = os.path.join(HERE, 'arch-src')
 SITE = os.path.join(ROOT, 'ZXMWeb', 'arch')
 EXPECTED_KEYS = {'/zxms/', '/zxmc/', '/zxmm/', '/plugins/'}
+# 手写页：不经 prep_arch_md.py 生成，也就没有来源标记。生成器同样跳过这些目录（见其 managed_files）。
+HANDWRITTEN_DIRS = {'guide'}
 MARKER_RE = re.compile(r'<!-- generated from ([^\r\n]+?)；手改无效，重跑 prep_arch_md\.py 覆盖 -->\s*\Z')
 LINK_RE = re.compile(r'\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(?:\s+[^)]*)?\)')
 REFRESH_RE = re.compile(r'<meta\b(?=[^>]*http-equiv\s*=\s*[\'\"]refresh[\'\"])[^>]*\bcontent\s*=\s*[\'\"]\s*\d+\s*;\s*url=([^\'\"]+)[\'\"]', re.I)
@@ -28,6 +30,11 @@ def markdown_files():
         for name in sorted(names):
             if name.endswith('.md'):
                 yield os.path.join(directory, name)
+
+
+def handwritten(relative):
+    parts = relative.split('/')
+    return len(parts) > 1 and parts[0] in HANDWRITTEN_DIRS
 
 
 def source_exists(source):
@@ -85,7 +92,8 @@ def main():
             errors.append('链接嵌套损坏：%s（%d 处）' % (relative, malformed))
         marker = MARKER_RE.search(text)
         if not marker:
-            errors.append('缺生成来源：' + relative)
+            if not handwritten(relative):
+                errors.append('缺生成来源：' + relative)
         elif not source_exists(marker.group(1)):
             errors.append('生成来源不存在：%s → %s' % (relative, marker.group(1)))
         prose = re.sub(r'(`{3,}|~{3,})[^\n]*\n.*?\n\1[^\n]*', '', text, flags=re.S)
@@ -97,9 +105,17 @@ def main():
             sidebar = json.load(fp)
     except (OSError, UnicodeError, ValueError) as error:
         errors.append('侧栏读取失败：%s' % error)
-        sidebar = {}
-    if not isinstance(sidebar, dict) or set(sidebar) != EXPECTED_KEYS:
-        errors.append('侧栏必须为 4 键对象：' + ' '.join(sorted(EXPECTED_KEYS)))
+        sidebar = None
+    if isinstance(sidebar, dict):
+        # 必备分组一个不能少；额外分组允许存在（如手写教程 /guide/），但不能是空组。
+        missing = sorted(EXPECTED_KEYS - set(sidebar))
+        if missing:
+            errors.append('侧栏缺分组：' + ' '.join(missing))
+        for key, nodes in sidebar.items():
+            if isinstance(nodes, list) and not nodes:
+                errors.append('侧栏分组为空：%s' % key)
+    elif sidebar is not None:
+        errors.append('侧栏必须为对象。')
 
     def visit(nodes, depth=0):
         if not isinstance(nodes, list):

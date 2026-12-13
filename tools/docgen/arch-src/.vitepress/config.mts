@@ -32,6 +32,7 @@ export default withMermaid(defineConfig({
   themeConfig: {
     // 主站链接必须用绝对 URL，避免 VitePress 补上 /arch/。
     nav: [
+      { text: '使用教程', link: '/guide/install' },
       { text: 'ZXMS 框架', link: '/zxms/01-overview' },
       { text: 'ZXMC 框架', link: '/zxmc/01-overview' },
       { text: 'ZXMM 框架', link: '/zxmm/01-overview' },

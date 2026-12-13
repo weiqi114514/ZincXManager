@@ -1,0 +1,173 @@
+# 子服务端部署
+
+这一篇从拿到 ZIP 开始，把 ZXMS 配好、跑起来，并接上客户端与 MC 服。
+
+## 目录里有什么
+
+解压后新建的目录就是服务端根目录，运行期会多出这些：
+
+| 路径 | 内容 |
+| --- | --- |
+| `ZincXManagerServer.exe` | 主程序 |
+| `config.ini` | 配置，首次启动生成 |
+| `Data\` | 账号、登录记录、消息、聊天库、插件数据 |
+| `logs\` | 日志，未指定时落在程序目录的 `logs` 子目录（`Logger.cs:75-89`） |
+| `plugins\` | 插件包与插件缓存 |
+
+多服共用一个 ZXMS 时，`data.separation=1` 按 MC 服分目录存（`Program.cs:307`）。
+
+## 首次启动
+
+1. 双击 `ZincXManagerServer.exe`。
+2. 控制台打 banner 与版本行（`Program.cs:1569-1577`）。
+3. 按提示输入账号名：2–32 个字符、不能带空格；回车用机器名（`Program.cs:2791-2801`）。
+4. 生成 `config.ini`，开始监听客户端端口。
+5. 用 `net status` 看官方端连接与本服信息。
+
+账号名就是本服在官方端的身份，之后用 `name` 改（`ZxmsCommands.cs`）。
+
+## config.ini 逐项
+
+分组与取值范围由程序定义（`Program.cs:284-316`），中文名与提示会随首次生成写入文件。改完需要重启的项在备注里写明。
+
+### [zxms] 本端
+
+| 键 | 含义 | 范围 / 说明 |
+| --- | --- | --- |
+| `czport` | 客户端端口 | 1–65535，改完重启 |
+| `ozip` | 官方端地址 | ZXMOS 的 IP 或域名 |
+| `ozport` | 官方端端口 | 1–65535 |
+| `osuser` | 官方账号名 | 最多 32 字符 |
+| `squarename` | 广场名称 | 最多 24 字符，客户端广场卡片名 |
+| `osname` | 官方端名称 | 最多 32 字符，只读 |
+| `servercode` | 服务端码 | 最多 64 字符，只读 |
+| `configver` | 配置版本 | 最多 8 字符，只读 |
+| `chatport` | 聊天端口 | 1–65535，自动生成 |
+
+### [msg] 消息
+
+| 键 | 含义 | 范围 |
+| --- | --- | --- |
+| `msgdays` | 消息保留天数 | 1–365，下发给客户端 |
+| `srvmsgdays` | 存档保留天数 | 1–365 |
+| `backget` | 返回查询条数 | 1–1000，`msg backget` 上限 |
+
+### [guard] 校验
+
+| 键 | 含义 | 取值 |
+| --- | --- | --- |
+| `packetrate` | 包速率上限 | 0–10000，0 = 不限 |
+| `loginrate` | 登录失败上限 | 0–10000，0 = 不限 |
+| `officialcheck` | 对端校验 | 1 = 非官方断开 |
+| `forceupdate` | 强制更新 | 1 = 旧版拒绝登录 |
+| `minversion` | 最低版本 | 留空 = 跟本端一致 |
+
+### [machine] / [bind] / [account]
+
+| 键 | 含义 | 取值 |
+| --- | --- | --- |
+| `machine.machinerequire` | 机器码必填 | 1 = 取不到就拒绝 |
+| `bind.bindmax` | 绑定上限 | 0–1000，0 = 不限 |
+| `bind.persistdays` | 免确认天数 | 0–3650，0 = 不限期 |
+| `bind.confirmalways` | 每次都要确认 | 1 = 不看持久登录表 |
+| `account.accountmaxper` | 每机账号上限 | 0–65535，0 = 不限；改完重启 |
+| `account.oshash` | 官方账号密文 | 下次连接生效 |
+| `account.chatsecret` | 聊天密钥 | 自动生成，不要乱改 |
+
+### [data] / [zxmm] / [fn.plugin]
+
+| 键 | 含义 | 取值 |
+| --- | --- | --- |
+| `data.separation` | 多服数据分离 | 1 = 按 MC 服分目录 |
+| `data.separationlist` | 分离数据键 | 如 `4,1`，改完重启 |
+| `zxmm.zxmmapi` | ZXMM 接口地址 | 默认只连回环 |
+| `zxmm.zxmmtoken` | ZXMM 令牌 | 两边都填才校验 |
+| `zxmm.zxmmreconnect` | 重连间隔 | 0–25565 分钟，0 = 不自动重连 |
+| `fn.plugin.plugindeadloop` | 死循环检测范围 | `whole` 全文扫，`enter` 只扫 Enter |
+
+## 端口
+
+| 端口 | 用途 |
+| --- | --- |
+| `21000` | 客户端接入（`czport`） |
+| `25565` | MC 服务端本体 |
+| `21200` | ZXMS 与 ZXMM 专用通道，只绑 127.0.0.1 |
+| `chatport` | 聊天服务，自动生成 |
+
+对外只需放行 `21000` 与 MC 端口；`21200` 留在本机。
+
+## 接上客户端
+
+1. 客户端填本机 IP 与 `czport`。
+2. 服务端 `net clients` 看到连接。
+3. 客户端注册后，服务端 `user list` 能看到账号。
+4. 客户端「管理 → 服务器管理」选 MC 服。
+
+## 控制台命令
+
+命令都是裸名，不带前缀（`ZxmsCommands.cs`）：
+
+| 组 | 命令 |
+| --- | --- |
+| 网络 | `net status`、`net clients`、`net reconnect`、`net close` |
+| 账号 | `user list`、`user reg`、`user del`、`user rep`、`user rel` |
+| 白名单 | `wl`、`wl add`、`wl rm`、`wl on`、`wl off` |
+| 绑定 | `bind`、`bind list`、`unbind` |
+| 本端 | `info`、`name`、`osuser`、`srv show` |
+| 消息 | `msg notice`、`msg push`、`msg backget`、`msgdays`、`srvmsgdays` |
+| 配置 | `config`、`#list` |
+| 模块 | `module`、`module list`、`module on`、`module full`、`module half`、`module off` |
+| 封禁 | `ban add`、`ban user`、`ban del`、`ban purge`、`ban list` |
+| ZXMM | `zxmm connect`、`zxmm status`、`zxmm config` |
+
+`config` 进全局配置模式，`config <插件ID>` 进该插件配置；`#list` 打印配置项，`#list <分组>` 只看一组。
+
+## 接 ZXMM
+
+1. MC 服装好 ZXMM，模组监听 `21200`，只绑回环。
+2. 服务端 `zxmm.zxmmapi` 填 `127.0.0.1:21200`。
+3. 两边都填 `zxmm.zxmmtoken` 才做令牌校验；只填一边连不上。
+4. `zxmm connect` 手动连，`zxmm status` 看状态。
+5. 断线按 `zxmm.zxmmreconnect` 自动重连；设 0 就不自动重连。
+
+ZXMM 只上报进服事件、执行踢人与控制台命令；判断都在 ZXMS。踢不到人时模组必须回错误，不会假成功。
+
+## 强制更新
+
+1. `guard.forceupdate=1` 打开。
+2. `guard.minversion` 填最低可登录版本；留空则跟本端版本一致。
+3. 客户端低于门槛时登录被拒，提示升级。
+
+发版前先把 `minversion` 改成新版本，再让客户端更新。
+
+## 备份与升级
+
+**备份**：停服后整份复制 `Data\`、`config.ini`、`plugins\`。`Data\` 里有账号、绑定、消息、聊天库，缺了要重新注册。
+
+**升级**：停服 → 解压新包 → 把旧 `Data\`、`config.ini`、`plugins\` 覆盖回新目录 → 启动。`configver` 不同会自动补缺键，已有值不改。
+
+## 常见问题
+
+**启动就退出**
+看控制台最后一行。端口被占用时换 `czport`；配置写坏时删掉对应键重启，会按缺省值补齐。
+
+**官方端一直连不上**
+查 `ozip` / `ozport` 与 `osuser`；`net status` 会打出目标与错误。
+
+**客户端能连但登录失败**
+`guard.forceupdate` 与本端版本、或 `guard.loginrate` 被触发；日志里有拒绝原因。
+
+**玩家每次进服都要确认**
+`bind.confirmalways=1`，或 `bind.persistdays=0`；按需要改。
+
+**多服数据混在一起**
+打开 `data.separation=1`，用 `data.separationlist` 指定要分离的键，改完重启。
+
+## 依据
+
+- 配置键与范围：`ZincXManagerServer/Program.cs:284-316`
+- 启动 banner 与版本：`ZincXManagerServer/Program.cs:1569-1577`
+- 首启账号名规则：`ZincXManagerServer/Program.cs:2791-2801`
+- 日志目录：`ZincXManagerShared/Logging/Logger.cs:75-89`
+- 命令注册：`ZincXManagerServer/Command/ZxmsCommands.cs:96-1057`
+- 公告来源：`ZincXManagerServer/Program.cs:3714`

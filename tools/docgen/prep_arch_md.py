@@ -424,6 +424,8 @@ def generate(output):
     else:
         report_problem('缺入口页：%s' % landing)
     sidebar = {}
+    # 使用教程是手写页（guide/ 下），不由 SRC 生成，sidebar 在这里固定声明。
+    sidebar['/guide/'] = [{'text': '使用教程', 'collapsed': False, 'items': [{'text': '安装与连接', 'link': '/guide/install'}, {'text': '客户端使用', 'link': '/guide/client'}, {'text': '子服务端部署', 'link': '/guide/server'}]}]
     references = []
     for doc, files in documents:
         pages = []
@@ -466,6 +468,8 @@ def managed_files(folder):
         for name in names:
             relative = os.path.relpath(os.path.join(directory, name), folder)
             parts = relative.split(os.sep)
+            if parts[0] == 'guide':
+                continue   # 手写教程，不归生成器管
             if (name.endswith('.md') or relative == os.path.join('.vitepress', 'sidebar.json')
                     or parts[0] in ('img', 'public')):
                 files.add(relative)
