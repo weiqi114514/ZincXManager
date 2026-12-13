@@ -27,6 +27,19 @@ public static class DataSeparationLiveSuite
     private const string Ws = @"G:\文档\deepseek-harness\default-workspace";   //测试产物落这里,不污染仓库
     private const int Port = 21510;   //避开其它套件占的 214xx
 
+    /// <summary>本端版本:注册 / 登录按新客户端形态带版本段,不写死版本号。</summary>
+    private static readonly string SelfVersion = ReadSelfVersion();
+
+    /// <summary>从程序集读 InformationalVersion(形如 b0.5.0,SourceLink 的 +提交哈希要切掉)。</summary>
+    private static string ReadSelfVersion()
+    {
+        var attr = (System.Reflection.AssemblyInformationalVersionAttribute?)Attribute.GetCustomAttribute(
+            typeof(DataSeparationLiveSuite).Assembly, typeof(System.Reflection.AssemblyInformationalVersionAttribute));
+        var raw = attr?.InformationalVersion ?? "";   //形如 b0.5.0 或 b0.5.0+提交哈希
+        var plus = raw.IndexOf('+');
+        return plus > 0 ? raw[..plus] : raw;
+    }
+
     /// <summary>跑一遍,结果追加到 results。</summary>
     /// <param name="results">总表。</param>
     public static async Task RunAsync(List<SuiteResult> results)
@@ -202,7 +215,7 @@ public static class DataSeparationLiveSuite
 
         using (var probe = await Probe.ConnectAsync("127.0.0.1", Port, "OS"))
         {
-            var registered = await probe.RegisterAsync(user, pass, "m-log", 8000, "b0.4.0");
+            var registered = await probe.RegisterAsync(user, pass, "m-log", 8000, SelfVersion);
             ack = probe.LastAck ?? "";
             r.Add("注册测试账号(给日志用)", registered, ack);
             if (!registered)
@@ -210,7 +223,7 @@ public static class DataSeparationLiveSuite
                 return;
             }
 
-            var logged = await probe.LoginAsync(user, pass, "m-log", Protocol.RegisterLevel, "zxms", 8000, "b0.4.0");
+            var logged = await probe.LoginAsync(user, pass, "m-log", Protocol.RegisterLevel, "zxms", 8000, SelfVersion);
             r.Add("登录测试账号", logged, probe.LastAck ?? "");
         }   //probe 释放 → 连接断开,再打一条带账号的「断开」日志
 
