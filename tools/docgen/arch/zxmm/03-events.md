@@ -32,7 +32,7 @@ ZXMS 收到后 2 秒内同名同 IP 只处理一次（`ZxmmApi.cs:364-374`）。
 
 `check.offline` 为 `0` 放行，为 `1` 断链踢出并说「账号验证服务不可用」（`ZxmmConfig.java:48-49`）。
 
-默认是 `1`，也就是宁可拒绝，不放错人（`ZxmmConfig.java:74`）。
+默认是 `1`，也就是宁可拒绝，不放错人（`ZxmmConfig.java:49`）。
 
 注释记了这次取舍的来历：2026-11-01 定的是断链放行。2026-12-08 改成默认拒绝（`LoginCheckFeature.java:72-73`）。
 
@@ -44,9 +44,7 @@ ZXMS 收到后 2 秒内同名同 IP 只处理一次（`ZxmmApi.cs:364-374`）。
 
 订阅入口是 `console.tap`，按连接订阅。别的连接拿不到输出（`ZxmmApi.java:287-291`）。
 
-单条上限 2000 字，超了截断并标出总长度（`ConsoleBridge.java:32`、`:197`）。
-
-多行用 `⏎` 拼成一行（`ConsoleBridge.java:35`）。
+每条日志行单独发一条，不截断、不拼行（`ConsoleBridge.java:208-222`）。
 
 含 `[ZXMM]` 的行跳过，避免自己的回执再被转发（`ConsoleBridge.java:213`）。
 

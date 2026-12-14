@@ -14,7 +14,7 @@
 | `server.name` | 空 | 本服名称，空则由 ZXMS 用编号显示 |
 | `api.host` | `127.0.0.1` | 监听地址，别改 `0.0.0.0` |
 | `api.port` | `21200` | 监听端口 |
-| `api.token` | 空 | 共享令牌，两边都填才校验 |
+| `api.token` | 空 | 共享令牌。填了就必须收到 `hello|令牌`，5 秒没有即断连；空则不校验 |
 | `check.enabled` | `true` | 总开关，`false` 则不上报进服 |
 | `check.offline` | `1` | 连不上 ZXMS：`0` 放行，`1` 拒绝 |
 | `console.mode` | `0` | 控制台走哪条路，模组只读不用 |
@@ -45,13 +45,17 @@ ZXMS 通过 `config` 方法让模组改文件（`ZxmmApi.java:274-286`）。
 
 表 4-2 会被拒的路径
 
-| 写法 | 结果 |
-| --- | --- |
-| 绝对路径 | err `只接受服务器目录下的相对路径` |
-| 带盘符 | err `只接受服务器目录下的相对路径` |
-| 含 `..` | err `路径里不允许出现 ..` |
-| 符号链接逃逸 | err `路径经链接跑出服务器目录了` |
-| 键名为空 | err `键名不能为空` |
+| 写法 | 结果 | 位置 |
+| --- | --- | --- |
+| 绝对路径 | err `只接受服务器目录下的相对路径` | `:133-134` |
+| 带盘符 | err `只接受服务器目录下的相对路径` | `:133-134` |
+| 含 `..` | err `路径里不允许出现 ..` | `:137-139` |
+| 跑出服务器目录 | err `路径跑出服务器目录了` | `:151-152` |
+| 符号链接逃逸 | err `路径经链接跑出服务器目录了` | `:156-160` |
+| 键名为空 | err `键名不能为空` | `:40-41` |
+| 文件路径为空 | err `文件路径是空的` | `:126-127` |
+
+路径类的拒收文案末尾都带 `: 原始值`，原值照抄回去便于排查（`:134`、`:139`、`:148`、`:152`、`:159`）。
 
 键已存在就改那一行，不存在就追加到文件末尾（`ConfigFileWriter.java:36-118`）。
 
@@ -73,7 +77,7 @@ ZXMS 通过 `config` 方法让模组改文件（`ZxmmApi.java:274-286`）。
 | 用户可见版本 | `b0.5.0` | `build.gradle:34` |
 | 机器版 | `0.5.0` | `neoforge.mods.toml:9` |
 
-Maven 只用三个源。两个国内 bmclapi 镜像，加 Mojang 库站（`build.gradle:27-32`）。
+Maven 有四个源：两个国内 bmclapi 镜像、Mojang 库站、Maven Central（`build.gradle:28-31`）。插件仓单独配在 `settings.gradle:1-6`，含 `gradlePluginPortal()`。
 
 `maven.neoforged.net` 上没有镜像的两个包要代理才拉得到（`build.gradle:25-26`）。
 
@@ -86,7 +90,7 @@ Maven 只用三个源。两个国内 bmclapi 镜像，加 Mojang 库站（`build
 1. 执行 `gradlew build`。
 2. 把 `build\libs\ZXMM-b0.5.0.jar` 放进服务端的 `mods\`。
 
-`gradlew runServer` 用 `classes` 目录当模组，入口类不会被实例化（`build.gradle:13-15`）。
+`gradlew runServer` 用 `classes` 目录当模组（`build.gradle:12-15`）。
 
 要验证真实行为必须走 jar：build 出来放 `run\mods\`，再跑 `runServer`。
 

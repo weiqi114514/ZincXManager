@@ -117,17 +117,24 @@ ZXMS 听的 `czport` 在 `Program.cs:2237`，日志写 `[ZXMS] 已开始监听 0
 
 ### 方法封装与调用点
 
-`ZxmmApi` 提供 12 个方法封装，起作用的只有 4 个：
+`ZxmmApi` 对 12 个方法都有封装，ZXMS 侧用上了 5 个：
 
-| 方法 | 行 | ZXMS 里的调用点 |
+| 方法 | 封装 | ZXMS 是否调用 |
 |---|---|---|
-| `kick` | `:389` | `Program.cs:690` |
-| `console` | `:470` | `Zxms\ConsoleRouter.cs:149` |
-| `config` | `:478` | `Zxms\ConsoleRouter.cs:156` |
-| `console.tap` | `:474` | `Program.cs:876` |
-| `ping` | `:463` | 探活内部使用（`:255-262`） |
+| `kick` | `:389` | 是，`Program.cs:690` |
+| `list` | `:436` | 未接线 |
+| `info` | `:445` | 未接线 |
+| `say` | `:459` | 未接线 |
+| `online` | `:452` | 未接线 |
+| `console` | `:470` | 是，`Zxms\ConsoleRouter.cs:149` |
+| `config` | `:478` | 是，`Zxms\ConsoleRouter.cs:156` |
+| `console.tap` | `:474` | 是，`Program.cs:876` |
+| `inv` | `:397` | 未接线（C# 名 `InventoryAsync`） |
+| `give` | `:409` | 未接线 |
+| `take` | `:426` | 未接线 |
+| `ping` | `:463` | 是，探活直呼 `CallAsync("ping")`（`:274`），不经 `PingAsync` |
 
-另有 7 个封装目前没有调用点：`inventory`（`:397`）、`give`（`:409`）、`take`（`:426`）、`list`（`:436`）、`info`（`:445`）、`online`（`:452`）、`say`（`:459`）。它们是接口预留，模组侧已实现，ZXMS 侧还没接。
+**方法都可用**：「未接线」指 ZXMS 侧当前没有调用方，不等于不能用，也不代表可以删；要用得先在 ZXMS 里补调用方。`PingAsync`（`:463`）本身也零调用，探活直呼的是 `CallAsync`。完整方法表见 [2.4 方法表](../zxmm/02-channel.md#s-2-4)。
 
 踢人不成功必须回 `err`，不能当成功：`KickAsync` 返回 `Ok=false` 表示人不在线或没连上（`:388` 注释）。
 

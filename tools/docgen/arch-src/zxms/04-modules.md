@@ -15,7 +15,7 @@
 | Locked | 锁死，写进禁用名单也会被剔除 |
 | LegacyKey | 旧开关的配置键名，首次启动用来迁移 |
 
-声明共 65 条，顺序就是控制台清单的显示顺序（`ModuleCatalog.cs:24-32`）。
+声明共 65 条，顺序就是控制台清单的显示顺序（`ModuleCatalog.cs:35-119`，`All` 从 `:32` 起）。
 
 | 分区 | 条数 | 代码坐标 |
 | --- | --- | --- |
@@ -35,7 +35,7 @@
 
 七个后台功能没有前缀：`chat`、`forceupdate`、`datasep`、`loginconfirm`、`msg`、`console`、`serverlist`（`ModuleIds.cs:207-225`）。
 
-服务端只给其中 14 个写了模块类。其余是纯客户端入口，服务端不装（`ModuleCatalog.cs:24-28`、`ModuleRegistry.cs:33-49`）。
+服务端只为 14 个业务模块写了模块类（另有 1 个基类 `ServerModule`，`ServerModule.cs:37`）。其余是纯客户端入口，服务端不装（`ModuleCatalog.cs:32-119`、`ModuleRegistry.cs:33-49`）。
 
 两端读同一份声明，开关名单只有一份。客户端按清单隐藏入口，不自己判断功能。
 

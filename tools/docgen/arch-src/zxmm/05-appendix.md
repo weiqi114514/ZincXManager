@@ -21,12 +21,7 @@
 
 - `build.gradle`：版本、依赖源、两个 run 配置。
 - `neoforge.mods.toml`：模组元数据，`version` 必须纯数字。
-- ZXMS 侧的对接在 `ZincXManagerServer\Zxms\ZxmmApi.cs`。
-
-两份旧资料已滞后，别照抄：
-
-- `docs-internal\ZXMM-技术文档.md` 仍写「进服事件先攒着」与 `check.failopen`、`check.grace`。
-- `ZincXManagerMod\README-zxmm.md` 仍写 620/623 二进制协议与 `ZxmsLink.java`。
+- ZXMS 侧的对接在 `ZincXManagerServer\Zxmm\ZxmmApi.cs`，命名空间 `ZincXManager.Server.Zxmm`。
 
 ## 5.2 出错先查 {#s-5-2}
 
@@ -45,6 +40,6 @@
 | 日志里 `[ZXMM]` 行反复刷 | 自己的回执行被转发，见 `ConsoleBridge.java:213` |
 | 事件没到 ZXMS | 断链时不上报、不攒队列（`ZxmmApi.java:101-104`） |
 | `runServer` 里模组不工作 | 用 jar 验证：`gradlew build` 后放 `run\mods` |
-| 启动日志说主线程 3 秒没做完 | 服务器卡顿，看 tick 耗时（`ZxmmApi.java:917-933`） |
+| 日志出现「主线程任务没做完」 | 主线程卡顿，看 tick 耗时；这是运行期告警，不是启动失败（`ZxmmApi.java:930`） |
 
 <!-- generated from tools/docgen/arch/zxmm/05-appendix.md；手改无效，重跑 prep_arch_md.py 覆盖 -->

@@ -17,9 +17,9 @@
 | 5 | — | `2000` ServerIdent | `ZXMS` 或 `ZXMOS` |
 | 6 | 业务包 | — | 全部带加密标志 |
 
-依据：`ZincXManagerClient\ViewModels\ConnectViewModel.cs:403`（发 `3080`）、`:405`（5000 毫秒上限）、`:408`（装上密钥）、`:422`（发 `3000`）。协议号见 `Protocol.cs:32`、`:33`、`:28`、`:24`。
+依据：`ZincXManagerClient\ViewModels\ConnectViewModel.cs:404`（发 `3080`）、`:406`（5000 毫秒上限）、`:409`（装上密钥）、`:423`（发 `3000`）。协议号见 `Protocol.cs:32`、`:33`、`:28`、`:24`。
 
-第 3 步拿不到 `3081` 时不中断连接。客户端记一条警告，按旧版服务端处理，凭据以明文哈希发出。这段在 `ConnectViewModel.cs:411`。
+第 3 步拿不到 `3081` 时不中断连接。客户端记一条警告，按旧版服务端处理，凭据以明文哈希发出。这段在 `ConnectViewModel.cs:414`。
 
 第 5 步是身份校验。模式要求的端类型写死在 `ConnectViewModel.cs:173`。
 
@@ -29,7 +29,7 @@
 | `OS` | `ZXMS` | 断开并标红 |
 | `OOS` | `ZXMOS` | 断开并标红 |
 
-不符的报错文案是「模式与目标不匹配,已断开」，见 `ConnectViewModel.cs:461`。
+不符的报错文案是「模式与目标不匹配,已断开」，见 `ConnectViewModel.cs:476`。
 
 握手包与加密包存在竞态。服务端可能先把加密包发出来，客户端还没算完密钥。
 
@@ -51,7 +51,7 @@
 | 4 | 等级 | 写进 `ClientSession.Level` |
 | 5 | 本服完整 ID | 写进 `ClientSession.FullId` |
 
-解析在 `ZincXManagerClient\ViewModels\LoginViewModel.cs:386` 与 `:396`。协议注释见 `Protocol.cs:94`。
+解析在 `ZincXManagerClient\ViewModels\LoginViewModel.cs:387` 与 `:396`。协议注释见 `Protocol.cs:94`。
 
 第 3 段是官方编号，不是本服编号。两种登录路径都一样：
 
@@ -96,7 +96,7 @@
 
 五分钟没人点，服务端回 `6024` LoginTimeout。客户端弹一次「登录超时」。
 
-超时文案是「超过 5 分钟未确认,已作废」，见 `MainWindow.axaml.cs:953`。
+超时文案是「超过 5 分钟未确认,已作废」，见 `MainWindow.axaml.cs:958`。
 
 弹窗期间登录请求只记在内存。客户端不按请求 ID 判重，同一条请求弹两次就弹两个窗。
 
@@ -112,7 +112,7 @@
 
 发送入口在 `ZincXManagerClient\Views\ChatWindow.axaml.cs:949`。跨服时消息编号取 `Guid` 前 12 位，见 `:1021`。
 
-回执是 `4001` FriendMsgAck，带序号。重复发送时界面标「已发送(重发)」，见 `ChatWindow.axaml.cs:472`。
+回执是 `4001` FriendMsgAck，带序号。重复发送时界面标「已发送(重发)」，见 `ChatWindow.axaml.cs:479`。
 
 断线补发按序号走。客户端记住 `_lastSeq`，连上后拉 `4002` FriendMsgHistory。
 
@@ -123,13 +123,13 @@
 | `4004` | 双方 | 送达回执 |
 | `4005` | 客户端 → 服务端 | 已读到哪一条 |
 
-`afterSeq` 不大于 `_lastSeq` 的历史直接跳过，见 `ChatWindow.axaml.cs:421`。这样补发不会重复上屏。
+`afterSeq` 不大于 `_lastSeq` 的历史直接跳过，见 `ChatWindow.axaml.cs:431`。这样补发不会重复上屏。
 
 消息面板另有一套补发，走 `5005` 请求、`5004` 逐条、`5006` 收尾。路径在 `ZincXManagerClient\ViewModels\MainViewModel.cs:808`。
 
-面板的去重键是「来源 + 消息号」，见 `MainViewModel.cs:663`。同一份消息补两遍也只上屏一次。
+面板的去重键是「来源 + 消息号」，见 `MainViewModel.cs:683`。同一份消息补两遍也只上屏一次。
 
-面板要确认的包回 `5007` 回执，见 `MainViewModel.cs:741`。服务端没收就不算送达，下次补发还会带出来。
+面板要确认的包回 `5007` 回执，见 `MainViewModel.cs:757`。服务端没收就不算送达，下次补发还会带出来。
 
 好友消息面板的补发规则与服务端侧一致，见 [ZXMS 协议章](../zxms/03-protocol.md#s-3-2)。
 
@@ -147,7 +147,7 @@
 
 头像三包：`6004` 请求、`6005` 回执（图片字节或 `ok`）、`6006` 设置。见 `Protocol.cs:97`。
 
-官方身份校验最多 5 秒，超时记为 `timeout`。见 `ConnectViewModel.cs:702`。
+官方身份校验最多 5 秒，超时记为 `timeout`。见 `ConnectViewModel.cs:703`。
 
 只有连到官方端才发 `5020`。其它情况直接返回未验证，见 `ConnectViewModel.cs:681`。
 官方端默认地址在 `ZincXManagerClient\OfficialServer.cs:16`。这一处改了，全客户端生效。
@@ -158,12 +158,12 @@
 
 | 动作 | 上限 | 代码位置 |
 | --- | --- | --- |
-| 会话密钥协商 | 5 秒 | `ConnectViewModel.cs:405` |
+| 会话密钥协商 | 5 秒 | `ConnectViewModel.cs:406` |
 | 登录回执 | 4 秒 | `LoginViewModel.cs:341` |
-| 重连后自动重登 | 5 秒 | `ConnectViewModel.cs:579` |
-| 官方身份校验 | 5 秒 | `ConnectViewModel.cs:702` |
+| 重连后自动重登 | 5 秒 | `ConnectViewModel.cs:580` |
+| 官方身份校验 | 5 秒 | `ConnectViewModel.cs:703` |
 | 单次写入 | 10 秒 | `TcpClient.cs:43` |
-| 聊天宿主请求 | 10 秒 | `Chat\ChatApi.cs:25` |
+| 聊天宿主请求 | 10 秒 | `Chat\ChatApi.cs:26` |
 | 消息回执 | 5 秒 | `MainWindow.axaml.cs:537` |
 
 单次写入超时按断线处理。对端不读数据时缓冲会满，不设上限会永久挂住。见 `TcpClient.cs:40`。

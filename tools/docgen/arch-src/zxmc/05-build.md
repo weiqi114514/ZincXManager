@@ -8,22 +8,22 @@
 
 | 产物 | 位置 | 形态 |
 | --- | --- | --- |
-| 可执行文件 | `publish\ZXMC-win-x64\` | NativeAOT 单文件 |
-| 安装包 | 同上目录 | `ZincXManagerClient-<版本>-x64.msi` |
-| 便携包 | 同上目录 | `ZincXManagerClient-<版本>-win-x64-portable.zip` |
-| 桌面交付目录 | `publish\aot\3-客户端 ZXMC\` | 五个文件 |
+| 可执行文件 | `_pack\.work\publish\ZXMC-win-x64\` | NativeAOT 单文件 |
+| 安装包 | `_pack\out\<版本>\` | `ZincXManagerClient-<版本>-x64.msi` |
+| 便携包 | `_pack\out\<版本>\` | `ZincXManagerClient-<版本>-win-x64-portable.zip` |
+| 桌面交付目录 | `_pack\Fastout\3-客户端 ZXMC\` | 五个文件，只存最新 |
 
-平台目标写在 `_publish-aot.ps1:357`。单文件由 `PublishAot=true` 决定，见 `ZincXManagerClient\ZincXManagerClient.csproj:15`。
+平台目标（RID 表）在 `_pack-zip.ps1:14`，产品与 AOT 开关在 `:32-48`。单文件由 `PublishAot=true` 决定，见 `ZincXManagerClient\ZincXManagerClient.csproj:15`。
 
 三个原生库折不进单文件，必须与主程序同目录：`libSkiaSharp.dll`、`av_libglesv2.dll`、`libHarfBuzzSharp.dll`。见 `ZincXManagerClient.csproj:15` 的注释。
 
-交付目录里放的五个文件在 `_publish-aot.ps1:607`：主程序、三个原生库、`UpdateLog.MD`。
+交付目录里放的五个文件在 `_pack-msi.ps1:82`（`installer\zxmc.wxs:45-52` 同五件）：主程序、三个原生库、`UpdateLog.MD`。
 
-MSI 用 WiX 打，版本号要先换算成数字，见 `_publish-aot.ps1:618`。输出名在 `:626`。
+MSI 用 WiX 打，版本号要先换算成数字，见 `_pack-msi.ps1:23-32`。输出名在 `:56`。
 
-便携包是 zip，目录名与 MSI 前缀一致，见 `:634`。
+便携包是 zip，文件名规则在 `_pack-common.ps1:141-155`。
 
-客户端不进 `AOT` 校验清单之外的额外目录。桌面交付目录由 `:586` 组装。
+桌面交付目录由 `_pack-zip.ps1:137-167` 的 `Copy-Fastout` 组装；AOT 是否生效看 `_pack-msi.ps1:142-145` 的体积判据，解出的 exe 小于 20 MB 判失败。
 
 `IncludeSourceRevisionInInformationalVersion=false` 写在 `ZincXManagerClient.csproj:6`。版本串里不带提交哈希。
 
@@ -34,12 +34,12 @@ Windows 是主力平台。另外两套只保证能编出来。
 | 平台 | 目标目录 | 差别 |
 | --- | --- | --- |
 | Windows | `publish\ZXMC-win-x64` | 有 MSI、便携 zip、亚克力 |
-| Linux | `publish\ZXMC-linux-x64` | 只有 tar.gz，模糊看桌面环境 |
+| Linux | `publish\ZXMC-linux-x64` | 只有 zip，权限位由 WSL 的 python3 写入；模糊看桌面环境 |
 | macOS | `publish\ZXMC-macOS-arm64` | 打 `.app` 目录，关掉 AOT |
 
-Linux 照样走 AOT，见 `_publish-aot.ps1:277`。macOS 例外，跨操作系统编不了 AOT，改成单文件，见 `:552`。
+linux-x64 进 WSL 走 AOT，见 `_pack-zip.ps1:235-237`。arm64 与 macOS 跨体系编不了 AOT，退回单文件自包含，见 `:230-234`；AOT 失败可显式降级，见 `:249-255`。
 
-macOS 产物是 `.app` 目录，可执行文件名写死 `ZincXManagerClient`，见 `:714`。
+macOS 产物是 `.app` 目录，可执行文件名由 `_pack-zip.ps1:92` 的 `CFBundleExecutable` 写死成 `ZincXManagerClient`。
 
 模糊背景只有一部分平台给。判据在 `ZincXManagerClient\ThemeManager.cs:57`：
 
@@ -60,9 +60,9 @@ macOS 产物是 `.app` 目录，可执行文件名写死 `ZincXManagerClient`，
 | `<FileVersion>` | `0.5.0.0` | 文件属性里的版本 |
 | `<InformationalVersion>` | `b0.5.0` | 界面显示、打包名、强制更新 |
 
-三行在 `ZincXManagerClient.csproj:3` 到 `:5`。发布脚本只认第三行，见 `_publish-aot.ps1:209`。
+三行在 `ZincXManagerClient.csproj:3` 到 `:5`。打包脚本以 ZXMS 的 `InformationalVersion` 为唯一来源，见 `_pack-common.ps1:93-124`。
 
-MSI 的版本必须是纯数字，脚本把字母去掉再补位，见 `_publish-aot.ps1:711`。
+MSI 的版本必须是纯数字：小版本 ×100 加字母序位（a=1），上限 255.255.65535，见 `_pack-msi.ps1:23-32`。
 
 四端版本号必须一致：ZXMC、ZXMS、ZXMOS、ZXMM。这一条不是风格问题。
 
@@ -76,7 +76,7 @@ MSI 的版本必须是纯数字，脚本把字母去掉再补位，见 `_publish
 
 `0.5.0` 与 `b0.5.0` 是两个东西。前者给程序集，后者给人看与给强制更新比。
 
-正式发布前用 `FileVersionInfo` 核对产物版本，见 `_publish-aot.ps1:928`。这一步能抓出「源码改了但没重编」。
+正式发布前有两道核对：MSI 解包件数等于 5，见 `_pack-msi.ps1:126`；解出的 exe 不小于 20 MB，见 `:142-145`。体积掉下阈值说明 AOT 没生效。
 
 本机配置见 [第 4 章](./04-local.md#s-4-1)。产物路径对不上先查 [第 6 章 6.2](./06-appendix.md#s-6-2)。
 

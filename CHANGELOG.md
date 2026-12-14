@@ -1,7 +1,7 @@
 # 更新日志
 
 ZincXManager(锌X管理面板)的变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
-版本号与 GitHub Release 标签对应(如 `v0.1.1`);未发布的改动记在「未发布」下,发布时归档为版本号。
+版本号与 GitHub Release 标签同名(如 `b0.5.0`)。
 
 ## [b0.5.0] - 2026-12-13
 
@@ -62,6 +62,7 @@ ZincXManager(锌X管理面板)的变更记录。格式参考 [Keep a Changelog](
 - **ZXMM按分钟自动重连ZXMS，可配置**
 - **官网文档改 VitePress框架**
 - **ZXMS移除AOT打包转向R2R，并增加lib目录**
+- **打包脚本换代，改用 `_pack` 的四个脚本与 `打包全部.bat`**
 
 ## [b0.4.0] - 2026-11-16
 

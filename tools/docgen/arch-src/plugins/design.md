@@ -35,7 +35,7 @@ plugins/
 管线（全部在加载前完成）：
 
 ```
-发现 → 五道门 → 依赖图 → 编译（注入契约）→ 入口发现 → 装载 ALC → Enter
+发现 → 五道门（读包 E101 / 清单 E102·E104 / 身份 E103 / 契约 E122·E160 / 死循环 E146，见 `CONTRACT.md` 第十节）→ 依赖图 → 编译（注入契约）→ 入口发现 → 装载 ALC → Enter
 ```
 
 关键点：**先编后卸**。热重载时新版本编译通过才卸载旧实例，编译失败保留旧实例继续跑。
@@ -55,7 +55,7 @@ plugins/
 | 卸载残留 | 如实显示 Residue | 假装卸载成功 | 承诺做不到必须说出来 |
 | 版本 | 插件自身 `version` 一个概念 | api 世代号 | 多一个版本概念就多一处能对不上的地方 |
 | 编译 | Roslyn 进程内 + 磁盘缓存 | 外部 csc / 预编译 dll | 部署简单；缓存解决首启慢 |
-| 发布 | R2R 单文件 | AOT | 插件要动态编译与加载，AOT 下 Roslyn 与 ALC 都受限 |
+| 发布 | R2R 单文件（只 ZXMS） | 全端统一 AOT | 插件要动态编译与加载，AOT 下 Roslyn 与 ALC 都受限；ZXMS 退到 R2R，ZXMC / ZXMOS / ZXMTL 仍 AOT |
 
 ### 历史决策：契约程序集为什么不单独开工程
 
@@ -67,12 +67,12 @@ plugins/
 
 ## 四、被否方案（记录原因，避免重来） {#p-design-4}
 
-1. **AOT 保留**：Roslyn 与 `AssemblyLoadContext` 在 NativeAOT 下不可用，插件系统从根上站不住。ZXMS 因此改走 R2R 单文件，其余端仍 AOT。
+1. **AOT 保留**：Roslyn 与 `AssemblyLoadContext` 在 NativeAOT 下不可用，插件系统从根上站不住。ZXMS 因此改走 R2R 单文件（`ZincXManagerServer.csproj:15` 写死 `PublishAot=false`），其余端仍 AOT。
 2. **预编译 dll 分发**：看似省事，但作者要装 SDK、版本漂移无人管。
 3. **每插件一个 AssemblyLoadContext 且各自加载契约程序集副本**：类型强转必然失败（P1）。
 4. **跨插件直传实例**：前置卸载后调用方手里是死引用，访问即崩（P2）。
 5. **插件自己起线程/定时器**：卸载时无法收住，等于泄漏线程与内存（P3 的延伸）。
-6. **MSBuild target 生成代理**：构建脚本改动面大，且仓库现有发布脚本一个都不能动（L4）。
+6. **MSBuild target 生成代理**：构建脚本改动面大，且仓库现有的打包脚本（`_pack\`）一个都不能动。
 7. **插件进 ModuleCatalog**：模块表是编译期静态表，动态项会破坏 `modules=` 语义与本仓模块门禁。
 8. **一个「加载失败」笼统文案**：违反「消失与不兼容是两件事」的信息原则。
 9. **配置开关逐插件**：与「服主不改配置」冲突，且配置写坏比装错包更难排查。
@@ -92,6 +92,6 @@ plugins/
 - 不做插件市场、不做签名校验、不做远程安装。
 - 不做权限模型：v1 能力面只有 `Self` / `Log` / `Config` / `Data`，加 `Require` / `Service<T>` 依赖通道与 `Track`；业务面（玩家、卡片、命令、网络、事件）后续单独设计。
 - 不做跨进程隔离：插件与宿主同进程，崩溃意味着进程崩。
-- 不做向后兼容承诺：v1 期间契约可变，但每次变更必须过 [CONTRACT.md](contract) 第十三节的流程。
+- 不做向后兼容承诺：v1 期间契约可变，但每次变更必须过 [CONTRACT.md](contract) 第十七节的流程。
 
 <!-- generated from docs-internal/plugins/DESIGN.md；手改无效，重跑 prep_arch_md.py 覆盖 -->

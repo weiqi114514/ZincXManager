@@ -45,7 +45,7 @@ ZXMM 模组不属于这一层。它只上报事件、只执行被调用的方法
 
 21200 由模组监听，ZXMS 是发起方。默认目标 `127.0.0.1:21200`（`Program.cs:143`、`ZxmmApi.cs:86`），键名 `zxmmapi`。
 
-21300 是固定偏移：`czport` 加 300（`ChatStartup.cs:33`）。聊天宿主先看 `chatport`，缺失时按偏移算并写回配置（`ChatStartup.cs:97-114`）。
+21300 是固定偏移：`czport` 加 300（`ChatStartup.cs:34` 的 `ChatPortOffset`）。聊天宿主先看 `chatport`，缺失时按偏移算并写回配置（`ChatStartup.cs:97-114`，写回在 `:111`）。
 
 25575 是 MC 默认 RCON 端口，写在每台服的一行里（`ZxmmRegistry.cs:64`）。控制台模式 1 才用 RCON，模式 0 走 ZXMM 桥接（`ConsoleRouter.cs:12`、`ConsoleRouter.cs:137`）。
 

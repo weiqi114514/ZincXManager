@@ -17,6 +17,20 @@ TOOLS = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(TOOLS))
 MAIN = REPO
 OFFICIAL = os.path.join(os.path.dirname(REPO), 'ZincXManager-Official')
+
+
+class OfficialRepoMissing(ValueError):
+    """官方仓缺失：官方端那部分表格会整段消失，不能静默继续。"""
+
+
+def require_official():
+    """确认官方仓存在，缺了报出路径与少掉的内容。"""
+    if os.path.isdir(OFFICIAL):
+        return
+    raise OfficialRepoMissing(
+        '缺官方仓：%s 不存在，因此少了官方端命令表（ZXMOS 的 Register 命令行）；'
+        '补上该仓后重跑。' % OFFICIAL)
+
 DOCS = os.path.join(MAIN, 'docs')
 ARCH_OUT = os.path.join(DOCS, 'arch')
 SRC = os.path.join(TOOLS, 'arch')
@@ -144,6 +158,7 @@ REGISTER_RE = re.compile(r'Register\(\s*"([^"]+)"')
 
 
 def scan_commands():
+    require_official()
     roots = [
         ('ZXMS 子服务端', os.path.join(MAIN, 'ZincXManagerServer', 'Command'), 'ZincXManagerServer'),
         ('ZXMOS 官方服务端', os.path.join(OFFICIAL, 'ZincXManagerOServer', 'Command'), 'ZincXManagerOServer'),

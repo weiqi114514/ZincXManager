@@ -21,13 +21,15 @@
 | 更新 | `update.mode`、`update.mirror`、`updatecheck.version` | 更新方式与镜像 |
 | 版本 | `configver` | 配置结构版本 |
 
+其余键见 `ZincXManagerClient\ClientConfig.cs:25` 的 `Specs`：`mcserver`、`msgdays`、`msgcats`、`update.mirrors`、`update.relaunch`、`update.speed.*`。
+
 取值约束写在中文名后面：整数写 `%1~65535`，0 与 1 写 `%0~1`，浮点加 `/f`。
 
 缺键时 `Get` 自动写入缺省值，见 `ClientConfig.cs:105`。所以「没配过」与「配过」要看 `GetOrEmpty`。
 
 `configver` 由迁移写，不要手改。写小了会重跑迁移，写大了会跳过后续迁移。
 
-数据源那一组只在连接成功时回写。回写规则在 `ZincXManagerClient\ViewModels\ConnectViewModel.cs:443`。
+数据源那一组只在连接成功时回写。回写规则在 `ZincXManagerClient\ViewModels\ConnectViewModel.cs:444`。
 
 ## 4.2 配置迁移 {#s-4-2}
 
@@ -55,7 +57,7 @@
 
 日志是客户端唯一的线索，因为客户端没有控制台。
 
-路径规则：程序目录下 `logs\ZXMCyyyy-MM-dd_HH-mm-ss.log`。见 `ZincXManagerShared\Logging\Logger.cs:109`。
+路径规则：程序目录下 `logs\ZXMCyyyy-MM-dd_HH-mm-ss.log`。见 `ZincXManagerShared\Logging\Logger.cs:110`。
 
 | 优先级 | 来源 |
 | --- | --- |
@@ -64,7 +66,7 @@
 | 3 | 环境变量 `ZXM_LOG_DIR` |
 | 4 | 程序目录下 `logs` |
 
-解析顺序在 `Logger.cs:84`。相对路径一律按程序目录算，见 `:98`。
+解析顺序在 `Logger.cs:84`。相对路径一律按程序目录算，见 `:102`。
 
 等级六个：Debug、Trace、Info、Warning、Error、Fatal。文件里 `Warning` 写作 `Warn`。
 
@@ -96,8 +98,6 @@
 | 正常使用 | 不绕过 |
 | 同机对比两个账号 | 绕过 |
 | 自动化测试 | 绕过 |
-
-打包脚本探测单实例也用这个开关，见 `_publish-aot.ps1:307`。
 
 构建产物与版本号见 [第 5 章](./05-build.md#s-5-1)。连不上服务端先查 [第 6 章 6.2](./06-appendix.md#s-6-2)。
 

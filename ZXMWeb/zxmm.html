@@ -31,7 +31,7 @@
 <blockquote>官网 &lt;http://zxm.zincms.top/&gt; · 帮助页 &lt;http://zxm.zincms.top/help.html&gt; · 交流群 QQ <code>1129776132</code></blockquote>
 
 <h2>七、模组 ZXMM：让 ZXMS 管得到 MC 服务端</h2>
-<p>ZXMM 是跑在 Minecraft 服务端里的 NeoForge 模组，只做两件事：把「玩家进服」推给 ZXMS；执行 ZXMS 下发的踢人指令。登录数组、持久登录表、绑定关系、封禁、版本校验全部在 ZXMS 判断 —— 模组里没有这些逻辑，所以它装错、装重、连不上 ZXMS 时，表现都是「校验没生效」，而不是「模组自己放行」。</p>
+<p>ZXMM 是跑在 Minecraft 服务端里的 NeoForge 模组，只做两件事：上报事件、执行 ZXMS 下发的指令。事件只有「玩家进服」一条；指令面一共 12 个方法，ZXMS 现在用到 5 个（踢人、控制台命令、改配置、控制台输出订阅、探活），其余 7 个（背包读改、在线查询、全服广播）模组侧已经实现、ZXMS 侧还没接，见 7.4 的方法表。登录数组、持久登录表、绑定关系、封禁、版本校验全部在 ZXMS 判断 —— 模组里没有这些逻辑，所以它装错、装重、连不上 ZXMS 时，表现都是「校验没生效」，而不是「模组自己放行」。</p>
 
 <h3>7.1 前置条件</h3>
 <table><thead><tr><th>项</th><th>要求</th></tr></thead><tbody>
@@ -54,14 +54,18 @@
 <blockquote>⚠️ 不要装到客户端：客户端装了不起作用，也拿不到任何好处。要拦玩家进服，得装在<b>玩家实际连的那台 MC 服务端</b>上。</blockquote>
 
 <h3>7.3 配置 config/zxmm.properties</h3>
-<p>文件位置是 MC 服务端根目录下的 <span class="mono">config/zxmm.properties</span>，一共四个键：</p>
+<p>文件位置是 MC 服务端根目录下的 <span class="mono">config/zxmm.properties</span>，一共八个键：</p>
 <table><thead><tr><th>键</th><th>默认</th><th>说明</th></tr></thead><tbody>
 <tr><td class="mono">api.host</td><td class="mono">127.0.0.1</td><td>ZXMS 连进来的地址。<b>默认只听本机</b>；改成 <span class="mono">0.0.0.0</span> 等于把「踢人」接口开到公网</td></tr>
 <tr><td class="mono">api.port</td><td class="mono">21200</td><td>专用通道端口，要和 ZXMS 的 <span class="mono">zxmmapi</span> 对齐；填 1-65535 之外的值会退回 21200</td></tr>
 <tr><td class="mono">api.token</td><td>空</td><td>和 ZXMS 的 <span class="mono">zxmmtoken</span> 一致才校验；<b>两边都空 = 不校验</b>（只适合纯本机部署）</td></tr>
 <tr><td class="mono">check.enabled</td><td class="mono">true</td><td>总开关。<span class="mono">false</span> = 完全不校验（调试用）：不上报进服、也不踢人</td></tr>
+<tr><td class="mono">check.offline</td><td class="mono">1</td><td>连不上 ZXMS 时怎么办：<span class="mono">0</span> = 照常放行，<span class="mono">1</span> = 拒绝登录；只有明确写 0 才放行，缺项或写错都按 1</td></tr>
+<tr><td class="mono">console.mode</td><td class="mono">0</td><td>控制台命令走哪条路：<span class="mono">0</span> = 走 21200 桥接（ZXMM 直接执行），<span class="mono">1</span> = 走 RCON</td></tr>
+<tr><td class="mono">server.id</td><td>首次启动生成</td><td>本服编号，9 位正整数，连上 ZXMS 后上报；删掉这一行会重新生成</td></tr>
+<tr><td class="mono">server.name</td><td>空</td><td>本服在 ZXMS 里显示的名字，留空时界面显示空</td></tr>
 </tbody></table>
-<blockquote>改完<b>重启 MC 服务端</b>才生效 —— 这四个键只在启动时读一次。</blockquote>
+<blockquote>改完<b>重启 MC 服务端</b>才生效 —— 这八个键只在启动时读一次。</blockquote>
 <p>旧版本的五个键 <span class="mono">zxms.host</span> / <span class="mono">zxms.port</span> / <span class="mono">check.remember</span> / <span class="mono">check.failopen</span> / <span class="mono">check.grace</span> 已经不用了：启动时读到就删掉，并把文件重写成带注释的新格式。你填过的有效值会保留，但旧键别再往回加，加了也不认。</p>
 
 <h3>7.4 和 ZXMS 对接（最容易配错的一步）</h3>
@@ -87,6 +91,23 @@
 <pre><code>[ZXMM] 专用通道地址:127.0.0.1:21200
 [ZXMM] 令牌校验:开(config 里 zxmmtoken 非空)</code></pre>
 
+<p>21200 上能调的方法一共 12 个，ZXMS 现在用到 5 个：</p>
+<table><thead><tr><th>方法</th><th>做什么</th><th>ZXMS 是否调用</th></tr></thead><tbody>
+<tr><td class="mono">kick</td><td>踢出指定玩家，带理由</td><td>是</td></tr>
+<tr><td class="mono">console</td><td>执行一条服务端控制台命令，回执行结果</td><td>是</td></tr>
+<tr><td class="mono">config</td><td>改服务端目录下某个配置文件的一项</td><td>是</td></tr>
+<tr><td class="mono">console.tap</td><td>订阅 / 取消订阅服务端控制台输出</td><td>是</td></tr>
+<tr><td class="mono">ping</td><td>探活，回 <span class="mono">pong</span></td><td>是（30 秒一次）</td></tr>
+<tr><td class="mono">inv</td><td>读玩家背包</td><td>否</td></tr>
+<tr><td class="mono">give</td><td>给玩家发物品，可指定 0-35 号格子</td><td>否</td></tr>
+<tr><td class="mono">take</td><td>从玩家背包取走物品，可指定格子</td><td>否</td></tr>
+<tr><td class="mono">list</td><td>列在线玩家</td><td>否</td></tr>
+<tr><td class="mono">info</td><td>查单个玩家信息</td><td>否</td></tr>
+<tr><td class="mono">online</td><td>查玩家是否在线</td><td>否</td></tr>
+<tr><td class="mono">say</td><td>全服广播</td><td>否</td></tr>
+</tbody></table>
+<p>表里没有的方法一律回 <span class="mono">err|没有这个方法: 方法名</span>。</p>
+
 <h3>7.5 更新</h3>
 <ul>
 <li>停服 → 删掉 <code>mods\</code> 里的旧 <code>ZXMM-*.jar</code> → 放进新的 <code>ZXMM-b0.5.0.jar</code> → 开服；</li>
@@ -99,14 +120,14 @@
 <table><thead><tr><th>现象</th><th>日志</th><th>怎么办</th></tr></thead><tbody>
 <tr><td>完全没生效，日志里连 <span class="mono">[ZXMM]</span> 都没有</td><td>—</td><td>jar 没进服务端 <span class="mono">mods\</span>，或 MC/NeoForge/Java 版本不对（1.21.1 / 21.1.x / Java 21）</td></tr>
 <tr><td>端口起不来</td><td class="mono">[ZXMM] 专用通道监听 127.0.0.1:21200 失败(…)，3 秒后重试</td><td>端口被占：<span class="mono">netstat -ano | findstr 21200</span> 查占用；它每 3 秒自己重试一次</td></tr>
-<tr><td>ZXMS 一直连不上</td><td>模组侧没有 <span class="mono">ZXMS 已连上专用通道</span>；ZXMS 侧 <span class="mono">zxmm status</span> 回「未连接,自动重连中」或「已放弃自动重连」</td><td>先看 ZXMS 的 <span class="mono">zxmmapi</span> 地址/端口对不对，再看 <span class="mono">api.host</span> 是不是留在了 127.0.0.1（分两台机器时必须改）；放弃重连后用 <span class="mono">zxmm connect</span> 手动触发</td></tr>
+<tr><td>ZXMS 一直连不上</td><td>模组侧没有 <span class="mono">ZXMS 已连上专用通道</span>；ZXMS 侧 <span class="mono">zxmm status</span> 回「未连接,每 1 分钟重连一次」或「未连接,不自动重连(用 zxmm connect)」</td><td>先看 ZXMS 的 <span class="mono">zxmmapi</span> 地址/端口对不对，再看 <span class="mono">api.host</span> 是不是留在了 127.0.0.1（分两台机器时必须改）；间隔由 ZXMS 的 <span class="mono">zxmm.reconnect</span> 决定（默认 1 分钟，0 = 不自动重连），后者用 <span class="mono">zxmm connect</span> 手动触发</td></tr>
 <tr><td>握手/令牌不对</td><td class="mono">[ZXMM] 拒绝未通过令牌校验的连接: …</td><td>两边令牌不一致；按 7.4 的规则对齐</td></tr>
 <tr><td>有人连上但不自报身份</td><td class="mono">[ZXMM] 连接 … 5 秒内没上报令牌，已断开</td><td>多数是 ZXMS 侧 <span class="mono">zxmmtoken</span> 空着而模组填了；也可能是扫描器误连</td></tr>
 <tr><td>玩家进了服但没被校验</td><td class="mono">[ZXMM] 与 ZXMS 断链,本次进服未验证就放行: 玩家名</td><td>通道断了 —— 断链时模组是<b>放行</b>的（它没有判断权）；先把 21200 链路修好，再看 <span class="mono">check.enabled</span> 是不是被关成 false 了</td></tr>
 <tr><td>该踢没踢</td><td><span class="mono">[ZXMM] 在连接阶段拒绝 玩家：理由</span> / <span class="mono">[ZXMM] 按 ZXMS 指令踢出 玩家：理由</span> / <span class="mono">[ZXMM] 服务器主线程忙，踢人没执行</span></td><td>前两条是正常踢出（带理由）；第三条是主线程卡住，稍后重试；玩家刚进服时模组会先等 40 tick 再踢</td></tr>
 </tbody></table>
 <p>ZXMS 侧对应看 <code>logs\</code> 里的这几行：<span class="mono">[ZXMM] 专用通道地址:…</span>、<span class="mono">[ZXMM] 令牌校验:开/关</span>，以及每条 <span class="mono">[ZXMM]</span> 开头的踢人结果。踢人失败在 ZXMS 侧会明确回 <span class="mono">err</span>，不会装成成功。</p>
-<p class="tips" style="border-left:3px solid var(--green);padding-left:14px">安全红线：<span class="mono">api.host</span> 就留在 <span class="mono">127.0.0.1</span>。跨机部署必须配令牌，并用防火墙只放行 ZXMS 那台机器的 IP —— 这个接口能踢人、能全服广播，开到公网上等于后门。</p>
+<p class="tips" style="border-left:3px solid var(--green);padding-left:14px">安全红线：<span class="mono">api.host</span> 就留在 <span class="mono">127.0.0.1</span>。跨机部署必须配令牌，并用防火墙只放行 ZXMS 那台机器的 IP —— 这个接口能踢人、能执行控制台命令、能改服务端配置文件，开到公网上等于后门。</p>
 
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:36px;padding-top:22px;border-top:1px solid var(--line)">
         <a class="btn" href="download.html">下载模组</a>

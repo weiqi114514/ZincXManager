@@ -2,68 +2,67 @@
 
 这一章说清一件事：一次发布要改哪几个版本号、跑哪个脚本、产出哪些包。
 
-## 8.1 版本号四处一致 {#s-8-1}
+## 8.1 版本号来源与同步 {#s-8-1}
 
 版本号只有一个源头：`ZincXManagerServer.csproj` 的 `<InformationalVersion>`。
 
-`_publish-aot.ps1:146-172` 的 `Sync-Versions` 把版本写进 7 个工程。脚本先读该字段当默认版本（`:205-211`），再按 `$Version` 回填全部工程。
+打包脚本只读不回填。`Resolve-ZxmVersion`（`_pack-common.ps1:93-124`）读 7 个工程的该字段，以 ZXMS 的值为准，其余不一致的列进 `Drift`；没带 `-AllowVersionDrift` 就抛「版本号不一致」。
 
 | 位置 | 字段 | 当前值 | 来源 |
 | --- | --- | --- | --- |
 | `ZincXManagerServer.csproj:7-9` | `Version` / `FileVersion` / `InformationalVersion` | `0.5.0` / `0.5.0.0` / `b0.5.0` | 主仓，版本源头 |
-| 其余 6 个 csproj | 同上三字段 | 同上 | 脚本回填 |
+| 其余 6 个 csproj | 同上三字段 | 同上 | 手改 |
 | `neoforge.mods.toml:9` | `version` | `0.5.0` | 手改，必须纯数字 |
 | `neoforge.mods.toml:10` | `displayName` | `ZincXManager 登录验证 (ZXMM) b0.5.0` | 手改，带 `b` 前缀 |
 
-回填规则在 `_publish-aot.ps1:148-163`：
+字段格式在 `_pack-common.ps1:84-90`：`Version` 与 `FileVersion` 是去掉前导字母的数字版（`b0.5.0` → `0.5.0`），`InformationalVersion` 原样保留 `b` 前缀。
 
-- `Version` 与 `FileVersion` 用去掉前导字母的数字版（`b0.5.0` → `0.5.0`）。
-- `InformationalVersion` 原样写，保留 `b` 前缀。
-- 改文件时沿用原 BOM 状态（`:164-168`）。
+模组另有两道检查：`_pack-zxmm.ps1:32-46` 比对 `build.gradle` 的 `version`；`neoforge.mods.toml` 的 `version` 不是纯数字就告警「NeoForge 会拒绝加载」（`:48-54`）。`neoforge.mods.toml:8` 的注释写明：写 `b0.1.0` 会崩服。
 
-模组不在这套回填里。`neoforge.mods.toml:8` 的注释写明：`version` 写 `b0.1.0` 会崩服。玩家看到的版本来自 `displayName` 与启动日志。
+脚本覆盖的 7 个工程（`_pack-common.ps1:96-104`）：Client、Server、Shared、Chat、`tests\ZincXManagerTests`，以及官方仓的 `ZincXManagerOServer` 与 `ZincXManagerLicTool`。
 
-`Sync-Versions` 覆盖的 7 个工程（`:149-157`）：Client、Server、Shared、Chat、`tests\ZincXManagerTests`，以及官方仓的 `ZincXManagerOServer` 与 `ZincXManagerLicTool`。
-
-契约程序集现在就是 `ZincXManagerShared`，版本不再单独维护：`ZincXManagerShared.csproj:12-14` 三个字段齐全（`Version` / `FileVersion` / `InformationalVersion`），`Sync-Versions` 的 7 个工程里已含 Shared（`_publish-aot.ps1:149-157`），契约跟着 Shared 的版本走。
+契约程序集现在就是 `ZincXManagerShared`，版本不再单独维护：`ZincXManagerShared.csproj:12-14` 三个字段齐全，上面 7 个工程里已含 Shared（`_pack-common.ps1:99`），契约跟着 Shared 的版本走。
 
 ## 8.2 打包脚本真实链路 {#s-8-2}
 
-打包只有一个入口：仓库根目录的 `_publish-aot.ps1`。
+打包入口是 `_pack\打包全部.bat`，它依次调三个脚本；仓根目录已经不存在 `_publish-aot.ps1`。
 
-任务书里提到的 `_refresh-desktop.ps1` 与 `_build-installer.ps1` 在仓里不存在。刷新桌面目录与生成安装包都是这个脚本内部的步骤，见 `:835` 与 `:606`。
+| 脚本 | 干什么 |
+| --- | --- |
+| `_pack\打包全部.bat` | 串起下面三个，额外参数原样透传给 zip |
+| `_pack\_pack-zip.ps1` | 六平台 zip 矩阵，主流程 |
+| `_pack\_pack-msi.ps1` | ZXMC 的 win-x64 安装包（WiX） |
+| `_pack\_pack-zxmm.ps1` | Gradle 构建 ZXMM 并出 jar |
+| `_pack\_pack-common.ps1` | 公共函数，被前三个点源载入，不单独运行 |
 
-脚本分 9 段，段名就是日志里的 `N/7` 前缀：
+`_pack-zip.ps1` 的主流程（`:169-344`）：
 
-| 段 | 行号 | 干什么 |
+| 步 | 位置 | 干什么 |
 | --- | --- | --- |
-| 0/7 | `:186-200` | 前置自检 |
-| 1/7 | `:202-239` | 解析版本、同步版本、列出参与构建的端 |
-| 2/7 | `:241-513` | Windows 各端编译，Linux job 并行开跑 |
-| 2.5/7 | `:395-418` | 聊天宿主（非 AOT，自包含单文件） |
-| 2.6/7 | `:419-513` | ZXMS 的 `lib\` 装配 |
-| 3/7 | `:514-528` | 等 Linux job 收尾 |
-| 4/7 | `:529-575` | macOS 两端 |
-| 5/7 | `:576-605` | 模组 jar 与客户端更新日志 |
-| 6/7 | `:606-834` | MSI、便携 zip、Linux tar.gz、macOS tar.gz |
-| 7/7 | `:835-900` | 刷新桌面交付目录、写 SHA256 |
-| 7.5/8 | `:900-956` | 硬校验交付包 |
+| 1 | `:170-172` | 前置检查：`Assert-Toolchain` 查 dotnet 与主仓，`Assert-DotnetIdle` 等已有 dotnet 进程退出 |
+| 2 | `:173-180` | 定版本 `Resolve-ZxmVersion`；无 `-AllowVersionDrift` 时有差异直接抛错 |
+| 3 | `:182-184` | 建 `_pack\out\<版本>\` |
+| 4 | `:186-200` | 选要打的产品；全量跑时先整个删掉对应 Fastout 目录 |
+| 5 | `:202-332` | 逐 RID × 产品：publish → 后处理 → 打 zip → 镜像 Fastout |
+| 6 | `:334-344` | 写 `SHA256.txt`、打结果表、按失败数 `exit` |
+
+平台矩阵是 `$ALL_RIDS`（`:30`）：win-x64、win-arm64、linux-x64、linux-arm64、osx-x64、osx-arm64。Tests 只出 win-x64；CHAT 也只出 win-x64，并进 ZXMS 目录（`:45-55`）。
 
 三条容易踩的实现约束：
 
-1. **ZXMS 不走 AOT**。理由写在 `:375`：插件靠 ALC 加载，只能在 JIT/R2R 下工作。脚本把该端按 R2R 编译，并加 `-p:PublishSingleFile=true`（`:382`）。
-2. **ZXMS 单文件会丢框架引用**。`:420-423` 记录：单文件下 TPA 指向 exe 内部，Roslyn 拿不到框架程序集，插件全报 CS0518。做法是另发一份带 `IncludeAllContentForSelfExtract` 的副本跑一次，从解包目录取框架 dll 放进 `lib\`（`:435-436`）。
-3. **正式 exe 不能带解包开关**。`:423` 写明：带了运行期把 `AppContext.BaseDirectory` 搬到 `%TEMP%`，`plugins\` 与 `logs\` 全跑偏。
+1. **ZXMS 不走 AOT**（`:38`）：插件靠 ALC 加载，只认 JIT/R2R，所以 ZXMS 按 R2R 编并开单文件。AOT 只有 ZXMOS、ZXMC、ZXMTL（`:35`、`:41`、`:44`）。
+2. **AOT 只在同构平台上做**（`:227-237`）：arm64 没有 MSVC 交叉链接器、macOS 也不能在 Windows 上编原生码，这两档把 AOT 产品降成单文件自包含；linux-x64 的 AOT 进 WSL 编。
+3. **AOT 失败可降级**（`:248-255`）：带 `-AllowNoAotFallback` 时 AOT 编失败会退回自包含再编一次，结果状态记「降级」。
 
-模组 jar 不在脚本里编译。脚本只去 `build\libs` 取现成产物，找不到就抛错（`:579-587`）。
+模组 jar 由 `_pack-zxmm.ps1` 自己编：先找 JDK 21（`:67-75`，`-JavaHome` 或 `JDK21_HOME`/`JAVA_HOME`/`JAVA_HOME_21_X64`），再找 gradle（`:77-90`，PATH → `GRADLE_HOME` → 工程 `gradlew.bat`），跑 `cmd /c gradle clean build --console=plain -x test`（`:99`）。不能直接 `& gradle.bat`：守护进程会继承 stdout 管道，等不到 EOF 就卡住，所以输出落临时文件（`:93-105`）。
 
-MSI 版本要换算。`Get-MsiVersion`（`:174-184`）把 `x.y.z` 映射成 `x.y.(z*100+修正字母序号)`，三段上限 255.255.65535。
+MSI 版本要换算：`ConvertTo-MsiVersion`（`_pack-msi.ps1:23-32`）把 `x.y.z` 映射成 `x.y.(z*100+修正字母序号)`，三段上限 255.255.65535。
 
-硬校验段是这套脚本的准出闸。每个端只认自己的主 exe 名（`:921-927`），比对 `ProductVersion`。对不上就让打包失败，不靠人记。要跳过校验显式传 `-SkipPackCheck`（`:904`）。
+准出靠结果表加退出码：`Write-ResultsTable`（`_pack-common.ps1:456-472`）逐行列出状态，有失败项就让 `_pack-zip.ps1` 非 0 退出。旧脚本那套硬校验段与 `-SkipPackCheck` 随 `_publish-aot.ps1` 一起没了。
 
 ## 8.3 文档站发布 {#s-8-3}
 
-文档站的打包脚本是 `_qa\_pack_site.py`。
+文档站的打包脚本是 `_qa\_pack_site.py`。 `_qa\` 不入库（`.gitignore:386`），路径仅供本仓读者核对。
 
 `pack-docs.ps1` 与 `_pack-site.ps1` 全仓不存在，旧文写这两个名字是错的。`docs` 目录已改名 `docs-internal`，站点源码在 `ZXMWeb`。
 
@@ -80,32 +79,32 @@ MSI 版本要换算。`Get-MsiVersion`（`:174-184`）把 `x.y.z` 映射成 `x.y
 
 ## 8.4 产物 {#s-8-4}
 
+zip 名由 `Get-BundleName`（`_pack-common.ps1:141-155`）统一拼：`<产品>-<版本>-<平台>-<架构>.zip`，平台标签只有 `win` / `linux` / `macOS`（`:127-139`）。ZXMC 的 win-x64 包名特意保留 `portable` 字样，客户端更新器只认它（`:144-147`）。
+
 | 端 | 产物 | 形态 | 关键依赖 |
 | --- | --- | --- | --- |
-| ZXMS | `ZincXManagerServer.exe` | 单文件 + R2R | 同目录 `lib\` 提供 Roslyn 引用（`:419-513`） |
-| ZXMS | `ZincXManagerChat.exe` | 非 AOT，自包含单文件 | `IncludeNativeLibrariesForSelfExtract`（`:403`） |
-| ZXMS | `ZincXManagerShared.dll` | 契约程序集，不并进 exe | 刷新桌面时特意保留（`:852-858`） |
-| ZXMC | `ZincXManagerClient.exe` + MSI + 便携 zip | AOT 单文件 | MSI 由 `installer\zxmc.wxs` 生成（`:626`） |
-| ZXMM | `ZXMM-<版本>.jar` | NeoForge 模组 | 取自 `build\libs`（`:582`） |
+| ZXMS | `ZincXManagerServer.exe` | 单文件 + R2R | 同目录 `lib\` 提供 Roslyn 引用（`_pack-zip.ps1:63-72` 的 `Add-ZxmsRuntimeLib`） |
+| ZXMS | `ZincXManagerChat.exe` | 非 AOT，自包含单文件 | 与 ZXMS 同目录，随 ZXMS 包一起发（`:50-55`） |
+| ZXMS | `ZincXManagerShared.dll` | 契约程序集，不并进 exe | 打包时单独留在根目录 |
+| ZXMC | `ZincXManagerClient.exe` + MSI + 便携 zip | AOT 单文件（arm64 与 macOS 降级为非 AOT） | MSI 由 `installer\zxmc.wxs` 生成（`_pack-msi.ps1:49`） |
+| ZXMM | `ZXMM-<版本>.jar` | NeoForge 模组 | 取自模组工程的 `build\libs`（`_pack-zxmm.ps1:60`） |
 | ZXMOS | `ZincXManagerOServer.exe` | AOT 单文件 | 需 `official.lic` 才能起 |
 | ZXMTL | `ZincXManagerLicTool.exe` | AOT 单文件 | 许可证签发与校验 |
 
-桌面交付目录由 `$map`（`:838-844`）决定：
+桌面「产物」样式由 Fastout 镜像提供，编号目录在 `_pack-zip.ps1:33-45` 的 `Fast` 字段与 `_pack-zxmm.ps1:125`：
 
 | 目录 | 内容 |
 | --- | --- |
 | `1-官方服务端 ZXMOS` | ZXMOS 产物 |
 | `2-子服务端 ZXMS` | ZXMS 产物 |
-| `3-客户端 ZXMC` | 客户端与 `UpdateLog.MD` |
+| `3-客户端 ZXMC` | 客户端与 `UpdateLog.MD`（`_pack-zip.ps1:154-159`） |
 | `4-许可证工具 ZXMTL` | 许可证工具 |
 | `5-全量测试 ZincXManagerTests` | 测试程序 |
-| `6-模组 ZXMM` | 模组 jar（`:880-887`） |
+| `6-模组 ZXMM` | `mods\` 里的 jar 与 `config\zxmm.properties` 模板（`:124-136`） |
 
-拷贝只做顶层加 `lib\` 整目录（`:851`）。老写法递归拷贝会把 `lib\` 里的 dll 摊回根目录，单文件形态就废了。
+每个编号目录下再按平台分一层：`Copy-Fastout` 用 `Get-PlatformDir` 得到 `win` / `linux` / `macOS`（`_pack-zip.ps1:137-167`）。Fastout 只存最新——全量跑时先把要重建的目录整个删掉（`:192-200`）。
 
-ZXMS 刷新前会清掉根目录残留的 dll 与 pdb，只留契约程序集（`:852-858`）。
-
-安装包目录写 `SHA256.txt`，只算本次生成的包（`:889-898`）。
+`SHA256.txt` 落在产物目录，只算本次的 `.zip`、`.msi`、`.jar`：`Write-Sha256File`（`_pack-common.ps1:474-484`）。
 
 ## 8.5 端口与网络约束 {#s-8-5}
 
@@ -115,7 +114,7 @@ ZXMS 刷新前会清掉根目录残留的 dll 与 pdb，只留契约程序集（
 | 21000 | ZXMS | `0.0.0.0`（`Program.cs:2318`） | ZXMC、ZXMM |
 | 21300 | 聊天宿主 | `0.0.0.0`（`ZincXManagerChat\Program.cs:82`） | ZXMC |
 | 21200 | ZXMM | 只绑回环 | 由 ZXMS 主动连 |
-| 25000 | ZXMOS | `0.0.0.0`（官方端 `Program.cs:47`） | ZXMS |
+| 25000 | ZXMOS | `0.0.0.0`（官方端 `Program.cs:26` 默认端口、`:1312` 的 `IPAddress.Any`） | ZXMS |
 | 25575 | MC RCON | 由 MC 决定 | ZXMS（控制台模式 1） |
 
 端口不是写死的常数：
@@ -132,12 +131,14 @@ ZXMS 刷新前会清掉根目录残留的 dll 与 pdb，只留契约程序集（
 
 ### 打包前自检
 
-`0/7` 段（`:186-200`）依次查四件事：
+`Assert-Toolchain`（`_pack-common.ps1:78-81`）查两件事：
 
-1. PowerShell 7 以上。低版本直接抛错，`ForEach-Object -Parallel` 依赖它。
-2. `dotnet` 在 PATH 里。
-3. 脚本目录存在。
-4. 需要 Linux 或 macOS 产物时 `wsl.exe` 可用。跳过用 `-SkipLinux -SkipMac`。
+1. `dotnet` 在 PATH 里，没有就抛「找不到 dotnet，PATH 里没有 .NET SDK」。
+2. 主仓目录存在。
+
+`Assert-DotnetIdle`（`:65-77`）再等已有的 dotnet 进程结束：还有 dotnet 在跑就先等 20 秒再看，最多 `-WaitMinutes` 分钟（默认 10，`_pack-zip.ps1:21`），超时抛错而不是硬上——两个构建并行会互相覆盖 `obj\`。
+
+模组脚本另有两道：找不到 `build.gradle` 直接抛错（`_pack-zxmm.ps1:29`），找不到 JDK 21 抛「找不到 JDK 21：设 -JavaHome 或环境变量 JAVA_HOME」（`:73`）。
 
 ### 服务端启动自检
 
@@ -162,6 +163,12 @@ ZXMS 刷新前会清掉根目录残留的 dll 与 pdb，只留契约程序集（
 
 ### 打包产物自检
 
-`7.5/8` 段（`:900-956`）在交付包目录里逐端比对主 exe 的 `ProductVersion`。交付包目录按仓库相对位置找（`:52-64`），也可用环境变量 `ZXM_AOT_PACK` 指定。
+旧 `_publish-aot.ps1` 的 `7.5/8` 硬校验段已随之作废，现在靠三样东西兜：
+
+1. 结果表：`Write-ResultsTable`（`_pack-common.ps1:456-472`）逐行列产品、RID、包名、体积、条目数、状态（成功 / 降级 / 失败 / 未做）。
+2. 退出码：`_pack-zip.ps1:341-344` 按失败条数 `exit`，非 0 就是有包没打成。
+3. `SHA256.txt`：只覆盖本次产物，拿来核对发出去的文件。
+
+「降级」不等于失败：它明确表示这一档是单文件自包含而不是 AOT。
 
 <!-- generated from tools/docgen/arch/zxms/08-release.md；手改无效，重跑 prep_arch_md.py 覆盖 -->

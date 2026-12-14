@@ -60,10 +60,7 @@ PLUGIN_REWRITES = {
         ('`_qa/decisions-2026-11-22.md`（裁决 1–70）', '内部裁决记录（不随文档发布）'),
     ],
     'OPS.md': [
-        ('`ZincXManagerServer.csproj:15` 是 `PublishAot=false`，`_publish-aot.ps1:278`（Linux）与 `:378`（Windows）按项目名算 `$aotFlag`，`:383` 的 Windows 发布命令显式传 `-p:PublishAot=$aotFlag`。',
-         '服务端 csproj 里是 `PublishAot=false`，发布脚本对 ZXMS 按项目名显式传 `-p:PublishAot=false`（Windows 与 Linux 两个分支都已改）。'),
-        ('以 `_qa\\m2-cfg\\logs\\stdout.txt`（2026-11-28 21:36）的 `⚠ 已关闭但未回收` 行为准；排版对着 `PluginRegistry.PrintMemory`（`PluginRegistry.cs:943`）核对过。',
-         '以本轮真机日志（2026-11-28 21:36）的 `⚠ 已关闭但未回收` 行为准；排版对着 `PluginRegistry` 的残留提示核对过。'),
+        # 前两条（PublishAot 行、_qa 日志路径行）随 OPS.md 重写已失效，2026-12-14 删除。
         ('原文（`_qa/m2-cfg/logs/stdout.txt`，2026-11-28 21:36 那轮）：',
          '原文（2026-11-28 21:36 那轮真机日志）：'),
         ('zip 形态同一套（`_qa/m2-docs2` 与 `_qa/m2-cfg` 各跑过，',
@@ -79,6 +76,8 @@ def load_gen():
     spec = importlib.util.spec_from_file_location('gen_arch', os.path.join(HERE, 'gen-arch.py'))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    # 写产物之前先确认官方仓，缺了就整轮失败，不留半成品。
+    mod.require_official()
     return mod
 
 

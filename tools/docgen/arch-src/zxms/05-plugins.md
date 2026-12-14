@@ -12,7 +12,7 @@
 [plugin] 插件系统未启用（模块 fn.plugin 关闭）
 ```
 
-这条文案在 `ZincXManagerServer\Plugins\PluginRegistry.cs:2528`（常量在 `:44`）。
+这条文案在 `ZincXManagerServer\Plugins\PluginRegistry.cs:171`（常量为 `:44` 的 `DisabledNotice`）。
 
 列表入口只在服务端控制台。客户端协议里没有插件号段，`ZincXManagerShared\Network\Protocol.cs` 无插件相关常量。插件能力面只有四面，见 `ZincXManagerShared\Plugins\IZxmPlugin.cs:54-56` 的注释原话：「v1 能力面就这四面 —— Self（含 Track）、Log、Config、Data；Require / Service 是依赖取用通道，不另开面」。
 
@@ -48,11 +48,11 @@
 
 ## 5.2 五道门 {#s-5-2}
 
-门在 `PluginGate.cs`，五道并列：前四道判包结构与声明，第五道判代码里有没有出口。顺序固定，任一不过即停，不补后门。
+门在 `PluginGate.cs`，五道依次校验（`:89` 注释）：前四道判包结构与声明，第五道判代码里有没有出口。任一不过即停，不补后门（`:122-131` 串行调用）。
 
 | # | 门 | 位置 | 拒什么 | 码 |
 |---|---|---|---|---|
-| 1 | 读包 | `PluginGate.cs:134-155`、`PluginSource.cs:71`、`:195`、`:312-330` | zip 解不开、目录不在、清单不在包根、非 UTF-8 或带 BOM、包内重复条目 | E101 / E102 |
+| 1 | 读包 | `PluginGate.cs:134-155`、`PluginSource.cs:71`、`:195`、`:312-330` | zip 解不开、目录不在、清单不在包根、非 UTF-8 或带 BOM、包内重复条目 | E101 |
 | 2 | 清单 | `PluginGate.cs:178-217` | 未知字段、必填缺失、类型错、超长、`requires` 缺 `version`、`zxm` 写法不认识、`loader` 不含 1 | E102 / E104 |
 | 3 | 身份 | `PluginGate.cs:220-238` | `id` 不合正则、撞保留 id、同 id 多份、开+关并存 | E103 |
 | 4 | 契约 | `PluginGate.cs:254-275` | 缺 `[assembly: Export]`、命名空间不存在、导出命名空间第一段不是插件 id、导出件形态不合规 | E122 / E160 |
@@ -109,7 +109,7 @@
 | 位置 | 内容 | 写不进会怎样 |
 |---|---|---|
 | `plugins\.cache` | 编译产物，用于加速下次启动（`PluginCompiler.cs:171`） | 不影响本次结果（`:526`） |
-| `plugins\.tools` | 契约程序集副本，供编译期引用（`:852`） | 回落宿主目录（`:859`）；两处都失败才报「契约程序集不可用」（`:866`） |
+| `plugins\.tools` | 契约程序集副本，供编译期引用（`:885`） | 回落宿主目录（`:892` 记告警）；两处都失败才报「契约程序集不可用」（`:899`） |
 
 启动时预编译并发 4 个：`PluginRegistry.cs:47`（`WarmupWorkers=4`）、`:270-311`。
 
@@ -141,9 +141,9 @@
 
 卸载后做 10 轮阻塞式 GC 检查：`PluginLoadContext.cs:112-123`。仍然活着就判残留：状态 `卸载残留（内存未释放，重启后彻底卸载）`，码 E164，见 `PluginHost.cs:235-237`。
 
-强制关闭 `plugins disable <id> -f` 跳过前 3 步，只做卸载与存活检查：`PluginHost.cs:258-263`。
+强制关闭 `plugins disable <id> -f` 跳过前 3 步，只做卸载与存活检查：`PluginHost.cs:263`（`ForceExit`）。
 
-重载后的旧实例仍会出现在列表末尾，标 `⚠ 已关闭但未回收（旧实例）`：`PluginRegistry.cs:2541`。残留账目跨过热重载保留，`:414-418`；`plugins mem` 照列并计入合计。
+重载后的旧实例不在状态表里，由残留表补行，标 `⚠ 已关闭但未回收（旧实例）`：`PluginRegistry.cs:996-1001`，`plugins info` 的详情行在 `:2626-2630`。残留账目跨过热重载保留（`:416-421`），新增记在 `:897`，回收出账在 `:901-902`；`plugins mem` 照列并计入合计（`:988`、`:1001`）。
 
 ## 5.5 插件接口面 {#s-5-5}
 
@@ -203,13 +203,13 @@
 |---|---|---|
 | `plugins\` | 包（zip 或目录），`.dis` 为关闭态 | `PluginRegistry.cs:26`、`:154` |
 | `plugins\.cache` | 编译产物 | `PluginCompiler.cs:171` |
-| `plugins\.tools` | 契约程序集副本 | `PluginCompiler.cs:852` |
+| `plugins\.tools` | 契约程序集副本 | `PluginCompiler.cs:885` |
 | `Config\<id>.ini` | 插件配置，一行 `键=值` | `PluginDataStore.cs:24-25` |
 | `Data\plugins\<id>\` | 插件私有数据 | `PluginDataStore.cs:20`、`:29` |
 
 `Config\<id>.ini` 的读写规则：
 
-- 一行 `键=值`，值后可跟 ` #中文名`，只用于控制台表格显示。
+- 一行 `键=值`，值后可跟 ` &中文名`，只用于控制台表格显示；旧写法 ` #中文名` 仍兼容读取。
 - 文本原样存取，宿主不解析值：`IZxmPlugin.cs:25-28`。
 - 插件 id 先校验再拼路径，防止越界：`PluginDataStore.cs:37-66`。
 

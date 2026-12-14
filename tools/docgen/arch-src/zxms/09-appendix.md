@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | 根 | `Program.cs`、`Program.ModuleHandlers.cs`、`MessageArchive.cs` | 启动、配置表、报文分派 |
 | `Plugins\` | `PluginGate`、`PluginRegistry`、`PluginHost`、`PluginCompiler`、`PluginLoadContext` | 插件全链路，见[第 5 章](./05-plugins.md) |
-| `Modules\` | `ModuleRegistry` 与 15 个 `*Module` | 模块开关与分组归属 |
+| `Modules\` | 16 个 .cs（14 个业务模块 + 基类 `ServerModule` + 注册表 `ModuleRegistry`） | 模块开关与分组归属 |
 | `Command\` | `ZxmsCommands`、`ConfigMode`、`ZxmmConfigMode` | 控制台命令与配置模式 |
 | `Zxms\` | `ConsoleRouter`、`RconHub`、`ZxmmRegistry`、`DataSeparation`、`SeparationMigration`、`Servers` | 控制台转发、ZXMM 连接表、数据分离 |
 | `Zxmm\` | `ZxmmApi` | 21200 通道客户端 |
@@ -75,7 +75,7 @@ ZXMS 的协议号全在 `ZincXManagerShared\Network\Protocol.cs`。业务代码�
 
 | 路径 | 内容 | 注意 |
 | --- | --- | --- |
-| `tests\ZincXManagerTests\` | 全量回归，按套件分组 | 当前基线 2009 通过 / 43 套件 |
+| `tests\ZincXManagerTests\` | 全量回归，按套件分组 | 当前基线 2233 通过 / 48 套件 |
 | `tools\docgen\arch\`、`arch-src\` | 架构文档源码 | 本文件所在处 |
 | `ZXMWeb\` | 文档站源码 | 打包脚本 `_qa\_pack_site.py` |
 | `docs-internal\plugins\` | 插件四份权威文档 | 第 5 章的细节都指向这里 |
@@ -93,7 +93,7 @@ ZXMS 的协议号全在 `ZincXManagerShared\Network\Protocol.cs`。业务代码�
 | 客户端连不上，提示目标计算机积极拒绝 | `logs\MLog` 搜「监听失败」 | 端口被占，退出码 1（`Program.cs:2325-2326`） |
 | 监听成功但客户端仍连不上 | `czport` 配置与防火墙 | 端口改过没同步客户端 |
 | 首启很慢 | 搜「首启耗时」（`Program.cs:2320`） | 预算 300–900 ms，超了查插件数量 |
-| 插件列表为空 | 控制台敲 `plugins` | 打包形态不对，见 `_publish-aot.ps1:375` |
+| 插件列表为空 | 控制台敲 `plugins` | ZXMS 恒非 AOT（`_pack-zip.ps1:38`），这条风险不成立 |
 | 插件没加载 | `plugins errors` | 环形缓冲最近 20 条门禁记录 |
 | 插件状态是「未通过检查」 | `plugins info <id>` 加 `plugins errors` | 看错误码，表在[第 5 章](./05-plugins.md#s-5-6) |
 | 插件提示缺前置 | `plugins` 末尾的状态行 | 启动期拦截落 `WaitingDeps` |

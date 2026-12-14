@@ -16,13 +16,13 @@ description: 面向服主：插件放哪、怎么开关、命令与状态文案�
    - zip：扩展名 `.zip`（大小写不敏感），`plugin.json` 必须在 zip 根，多套一层目录直接 E101。
    - 目录：`plugins` 下任意子目录都算一个包，`plugin.json` 放该目录根。
 4. 只扫一层：`CollectPackages` 用 `EnumerateFileSystemInfos` 枚举，不递归；名字以 `.` 开头的条目直接跳过。
-5. 包内容分两条通道：`files[]` 声明的源码（`.cs`，宿主编译）与 `lib/` 下的 `.dll`（自带库，编译引用集与运行期加载都取包内那份字节，zip 与目录两种形态都支持）。两条通道不能混用：把 `lib/` 里的 dll 写进 `files[]` 报 E144。与宿主或契约同名的 dll 不生效（宿主优先）：`ZincXManagerServer`、`ZincXManagerOServer`、`ZincXManagerClient`、`ZincXManagerShared`、旧契约名 `ZincXManager.PluginApi`（仅用于挡旧插件包 `lib/` 里的副本，新插件不要再用）一律用宿主那份，发布时也被 `_publish-aot.ps1` 从 `lib/` 滤掉。
+5. 包内容分两条通道：`files[]` 声明的源码（`.cs`，宿主编译）与 `lib/` 下的 `.dll`（自带库，编译引用集与运行期加载都取包内那份字节，zip 与目录两种形态都支持）。两条通道不能混用：把 `lib/` 里的 dll 写进 `files[]` 报 E144。与宿主或契约同名的 dll 不生效（宿主优先）：`ZincXManagerServer`、`ZincXManagerOServer`、`ZincXManagerClient`、`ZincXManagerShared`、旧契约名 `ZincXManager.PluginApi`（仅用于挡旧插件包 `lib/` 里的副本，新插件不要再用）一律用宿主那份，打包时也被 `_pack\_pack-common.ps1` 的 `New-ZxmsLibSet` 从 `lib/` 滤掉（`:206-212`），滤完不足 150 个 dll 直接抛错（`:213`）。
 6. `files[]` 里的相对路径以 `plugin.json` 所在目录为基准；清单只认包根，所以基准恒等于包根：写 `src/Hello.cs` 就对应包内 `src/Hello.cs`，写错路径报 E101 `清单里声明的 {路径} 不在包内`。
 7. 两个以点开头的目录由宿主自用，别往里放插件：
    - `.cache/`：编译缓存，文件名 `<id>-<源码哈希前8位>.dll`，随时可整个删掉。
    - `.tools/`：宿主把 `ZincXManagerShared.dll` 落在这里供编译引用；不可写时记 `[plugin] plugins/.tools 不可写，改用宿主目录：{原因}` 并回落宿主目录。
 8. 插件自己的两个落点都在宿主目录下，路径由宿主保证：
-   - `Config/<id>.ini`：插件配置，与全局 `config.ini` 同形（一行 `键=值`，值后可选 ` &中文名`）。`ctx.Config.Get/Set` 与 `config <id>` 读写同一份文件、同一份内存视图（见 §四）。`Set` 不收会被当成元数据的值：以 `&` 或 `%` 开头、含「空白 + `&`」、含「空白 + `%`」、含「空白 + `#` + 汉字」（旧写法 `#中文名` 的形态）→ 记 Warn 后丢弃，不抛、不截断、不落盘；键名另有一道守卫：含 `=`、以 `#` 或 `;` 开头、首字符或末字符是空白，一律拒写（`PluginConfigStore.TrySet`，`PluginConfigStore.cs:171-181`；日志原文见 [CONTRACT.md](contract) 第七节 Config 条）；旧文件里的 `键=值 #中文名` 仍读回中文名，`color=base #fff` 这类纯 ASCII 尾巴按值处理。
+   - `Config/<id>.ini`：插件配置，与全局 `config.ini` 同形（一行 `键=值`，值后可选 ` &中文名`）。`ctx.Config.Get/Set` 与 `config <id>` 读写同一份文件、同一份内存视图（见 §四）。`Set` 不收会被当成元数据的值：以 `&` 或 `%` 开头、含「空白 + `&`」、含「空白 + `%`」、含「空白 + `#` + 汉字」（旧写法 `#中文名` 的形态）→ 记 Warn 后丢弃，不抛、不截断、不落盘；键名另有一道守卫：含 `=`、以 `#` 或 `;` 开头、首字符或末字符是空白，一律拒写（值侧守卫 `PluginConfigStore.ContainsMetadataShape`，`PluginConfigStore.cs:201-245`；键侧 `PluginConfigStore.TrySet` 的键检查，`:171-181`；日志原文见 [CONTRACT.md](contract) 第七节 Config 条）；旧文件里的 `键=值 #中文名` 仍读回中文名，`color=base #fff` 这类纯 ASCII 尾巴按值处理。
    - `Data/plugins/<id>/`：插件数据目录。`ctx.Data.Directory` 给绝对路径，第一次取时创建。
    `IPluginContext` 共七个成员：`Self`、`Config`、`Data`、`Log` 四面，加 `Require`、`Service<T>` 依赖通道与 `Track`。
 
@@ -69,19 +69,21 @@ description: 面向服主：插件放哪、怎么开关、命令与状态文案�
 |---|---|
 | `plugins` | 每个插件一行 `[plugin] {id} {版本} {状态文案}`，版本取自清单，未过门禁显示 `-`；清单里 `hotReload` 是 false 的行尾再多一个 ` (不热更)`（读不到清单的插件不加）；没有包时 `[plugin] 没有发现插件`；模块关着时 `[plugin] 插件系统未启用（模块 fn.plugin 关闭）` |
 | `plugins info <id>` | 八项正文，见下 |
-| `plugins mem` | 只列「有宿主」或「装配上下文还活着」的插件：首行 `插件内存`、空行，每行 `  {id}` + 体积（`{id}` 左对齐 12 格；不满足上面两条的插件不列、也不计合计），末行 `合计 {体积}`。行尾有三种附注：有上下文但没宿主 → `⚠ 已关闭但未回收`；运行中但磁盘上已没有包 → `⚠ 磁盘已无此包，实例仍在运行`；热重载换下的旧实例不在状态表里，按残留账目补一行，行尾带 `⚠ 已关闭但未回收`，该 id 现在还有运行实例时再带 `（旧实例）`，体积一样计入合计。合计里含磁盘已无包的实例时，合计后补一句 `其中 {体积} 属于磁盘已无包的实例`。全都没有时 `[plugin] 没有占着内存的插件`；没有包时 `[plugin] 没有发现插件`。体积不足 0.05 MB 打 KB（一位小数），否则打 MB（一位小数） |
+| `plugins mem` | 只列「有宿主」或「装配上下文还活着」的插件：首行 `插件内存`、空行，每行 `  {id}` + 体积（`{id}` 左对齐 12 格；不满足上面两条的插件不列、也不计合计），末行 `合计 {体积}`。行尾有三种附注：有上下文但没宿主 → `⚠ 已关闭但未回收`；运行中但磁盘上已没有包 → `⚠ 磁盘已无此包，实例仍在运行`；热重载换下的旧实例不在状态表里，按残留账目补一行，行尾带 `⚠ 已关闭但未回收`，该 id 现在还有运行实例时再带 `（旧实例）`，体积一样计入合计。合计里含磁盘已无包的实例时，合计后补一句 `其中 {体积} 属于磁盘已无包的实例`。全都没有时 `[plugin] 没有占着内存的插件`；没有包时 `[plugin] 没有发现插件`。体积不足 0.05 MB 打 KB（至多一位小数，`.0` 省略），否则打 MB（固定一位小数）（`PluginRegistry.cs:1039-1047`） |
 | `plugins errors` | 读环形缓冲（最近 20 条），每条四件套：`[{id}] {码} {中文名}`、位置缩两格、源码行缩四格加脱字符、`Message` 的非空行每行缩两格；超出时末尾补 `（累计 {n} 次失败，这里只列最近 {m} 次）`；没有失败记录时 `[plugin] 没有失败记录` |
 | `reload` | 全量重扫：卸掉全部再重新发现，收尾 `[plugin] 重扫完成：发现 {n} 个包，运行 {m} 个`，再打一遍 `plugins` 列表 |
 | `reload <id>` | 只重编重载一个，先编后卸；任一步失败都记「旧实例继续服役」，成功记 `[plugin] {id} 已重新加载（编译 {n} ms，旧实例{已卸载\|卸载残留}）` |
-| `plugins disable <id>` / `plugins disable <id> -f` | 当场关闭：zip 改名为 `{原名}.dis`，目录形态只记内存态；随后卸宿主、沿 `requires` 级联下游。`-f` 走 `ForceExit()`，跳过作者 `Exit`/`Dispose`/`Track` |
-| `plugins enable <id>` / `plugins enable <id> -f` | 装回原名（目录形态清内存标记）→ 重新过门禁 → 编译载入 → 一次拓扑传播拉起等待中的下游；`-f` 跳过死循环扫描 |
+| `plugins disable <id>` / `plugins disable <id> -f` | 当场关闭：zip 改名为 `{原名}.dis`，目录形态只记内存态；随后卸宿主、沿 `requires` 级联下游。`-f` 走 `ForceExit()`，跳过作者 `Exit`/`Dispose`/`Track`。装配上下文没回收时收尾日志追加「但装配上下文未回收」，状态落 `卸载残留`（`PluginRegistry.cs:1264-1265`） |
+| `plugins enable <id>` / `plugins enable <id> -f` | 装回原名（目录形态清内存标记）→ 重新过门禁 → 编译载入 → 一次拓扑传播拉起等待中的下游；`-f` 跳过死循环扫描，加载成功后第二行记 `[plugin] {id} 已按强制请求加载（跳过死循环检测）`（`PluginRegistry.cs:1348-1351`）。`hotReload` 为 false 的包在改名之前就被拒，`-f` 到不了（`:1308-1314`） |
 | `config` | 进全局配置模式，打出配置项表格（中文名 / 键名 / 当前值 / 类型 / 作用），末尾 `已进入配置模式:输入 <键名\|中文名> <键值> 修改,输入 exitc 退出` |
-| `config <插件ID>` | 进该插件的配置模式，就是原版 `config` 换了操作的文件：同一套表格（中文名 / 键名 / 当前值 / 类型 / 作用）、同一套输入方式，文件换成 `Config/<id>.ini`，并多认行尾 ` &中文名`；id 大小写不敏感，找不到打 `没有这个插件:{id}(输入 plugins 看插件清单)` |
+| `config <插件ID>` | 进该插件的配置模式，操作对象换成 `Config/<id>.ini`。表格五列同名，但作用列恒打 `-`、类型按值推断（数字 / 开关 / 字符串）；输入只认 `exitc` 与 `<键名\|中文名> <键值>`，敲命令名回「配置模式下不能用命令 …，先输入 exitc」，未知键回「没有这个配置项」，空值回用法一行；没有只读项、没有空值白名单、没有分组开关门、没有 `%范围` 校验、不脱敏（`ZxmsCommands.cs:409-529`）；id 大小写不敏感，找不到打 `没有这个插件:{id}(输入 plugins 看插件清单)` |
 | `module list` | **已实现**，打印全部模块的编号 / 名称 / 状态 / 说明 |
 | `help plugins` | **已实现**，打印 `命令: plugins` / `用途: 列出插件与状态（info / errors / mem / disable / enable）` / `用法: plugins [info <id> \| errors \| mem \| disable <id> [-f] \| enable <id> [-f]]` |
 | `help reload` | **已实现**，打印 `命令: reload` / `用途: 重扫插件目录并全量重算；带 id 只重编重载一个` / `用法: reload [<id>]` |
 
 子命令缺 id 时打用法一行 `[plugin] 用法：plugins [info <id> | errors | mem | disable <id> [-f] | enable <id> [-f]]`；id 打错打 `[plugin] 没有这个插件：{id}`，后面紧跟整份列表。
+
+`#list` 与 `#list <分组名>` 也在这张命令表里：正常命令模式打印配置项表（可只打一个分组），进插件配置模式后不可用，敲它按未知键回「没有这个配置项」（`ZxmsCommands.cs:283-290`、`:409-458`）。
 
 ### `config <插件ID>` 的插件配置模式
 
@@ -94,10 +96,10 @@ description: 面向服主：插件放哪、怎么开关、命令与状态文案�
 已进入插件配置模式(pinme):输入 <键名|中文名> <键值> 修改,输入 exitc 退出
 ```
 
-插件配置模式就是原版 `config`：同一套表格（中文名 / 键名 / 当前值 / 类型 / 作用）、同一套输入方式（`<键名|中文名> <键值>`，`exitc` 退出）、同样不能增删键。唯一差别是操作的文件换成该插件的 `Config/<id>.ini`，并且多认一个行尾中文名。
+插件配置模式复用了原版 `config` 的表格列名与两条输入（`<键名|中文名> <键值>`、`exitc` 退出），同样不能增删键。差别不止文件：作用列恒 `-`、类型按值推断，没有只读项、空值白名单、分组开关门、`%范围` 校验与脱敏，操作的文件换成该插件的 `Config/<id>.ini`，并多认一个行尾中文名。
 
-1. 表格与原版 `config` 一致：中文名 / 键名 / 当前值 / 类型 / 作用五列；中文名取该行行尾的 ` &中文名`，没写就空着。
-2. 改键与退出与原版 `config` 一致：`<键名|中文名> <键值>`，`exitc` 退出；文件里没有的键不能新增，删键要在插件里调 `ctx.Config.Set(key, null)`。
+1. 表格列名与原版 `config` 相同：中文名 / 键名 / 当前值 / 类型 / 作用五列，但作用列恒打 `-`（插件配置没有这项来源，留占位符），类型按值推断成数字 / 开关 / 字符串；中文名取该行行尾的 ` &中文名`，没写就空着。
+2. 改键与退出只认两条：`<键名|中文名> <键值>` 与 `exitc`；敲命令名回「配置模式下不能用命令 …，先输入 exitc」，未知键回「没有这个配置项」，空值回用法一行；文件里没有的键不能新增，删键要在插件里调 `ctx.Config.Set(key, null)`。
 3. 配置文件格式与 `config.ini` 相同：一行 `键=值`，值后面可以跟 ` &中文名`；`#` 或 `;` 开头的整行是注释，空行跳过。
 4. 值与 `config.ini` 一样是原样文本，宿主不解析成数字或布尔、不加引号、不转义。写盘整份重写，先落 `.tmp` 再改名覆盖。
 
@@ -147,7 +149,7 @@ QQ 机器人（示例）（qqbot）
 
 `Message` 整段按 `\n` 拆开，非空行一行一条全部打出（可多行，不截断，不像位置那样只取第一行）。记录点五处：编译失败、门禁与依赖拒收、进入失败、卸载残留、服务调用失败（E162，`PluginHost.ObservedService.Invoke` 捕获后记一条再重抛）。插件后来修好或被移走，那条记录仍在。累计条数超过缓冲时末尾补 `（累计 {n} 次失败，这里只列最近 {m} 次）`。
 
-一行完整日志的形如 `[Info] [2026-11-26 13:00:00] [PluginRegistry/Main] [plugin] qqbot 0.3.1 运行中`，格式由 `Logger.Log` 统一拼：`[等级] [时间] [类名/线程] 正文`。
+一行完整日志的形如 `[Info] [13:00:00] [PluginRegistry/Main] [plugin] qqbot 0.3.1 运行中`，格式由 `Logger.Log` 统一拼：`[等级] [时分秒] [类名/线程] 正文`——时间只有时分秒、不带日期（`Logger.cs:143-144`）。
 
 ## 五、状态文案对照 {#p-ops-5}
 
@@ -211,7 +213,7 @@ QQ 机器人（示例）（qqbot）
 1. `hotReload` 是清单第 7 个字段，缺省 `false`，非布尔值直接拒（`hotReload 必须是 true 或 false`）。
 2. 它只管**加法**：`reload <id>` 与 `plugins enable <id>` 在 `false` 时直接拒，包不动、状态不变，提示 `请重启 ZXMS`。
 3. **减法不受限**：`plugins disable <id>` 不读 `hotReload`，`hotReload` 为 `false` 的包照样关得掉，这正是它的用途。
-4. 消费者共三处：`ReloadOne`（拒 reload）、`EnablePlugin`（拒 enable）、`PrintInfo`（`热重载` 打 `允许`/`不允许`）。
+4. 消费者共四处：`ReloadOne`（拒 reload）、`EnablePlugin`（拒 enable）、`PrintInfo`（`热重载` 打 `允许`/`不允许`）、`PrintStatus`（行尾打 ` (不热更)`）。
 5. 级联有两向：
    - 向下：关掉前置 → 沿 `requires` 把下游逐个停下，落成 `临时禁用：上游已关闭 {上游id}`，记 `[plugin] {id}：临时禁用：上游已关闭 {上游id}`。
    - 向上：启用前置 → 一次拓扑传播，把因此可用的下游重新拉起。
@@ -228,7 +230,7 @@ QQ 机器人（示例）（qqbot）
    进程级停止（`Stop(preserveClosed: false)`）才清空残留账目；重启 ZXMS 后账目与实例一起消失。
 2. **插件卡在「临时禁用」**：先看上游在 `plugins` 列表里是不是 `运行中`。上游是 `未通过检查：E1xx` 或 `编译失败：E1xx` 就先修上游；上游根本没装就补包（E111）。
 3. **缓存什么时候失效、能不能删**：缓存键是 `SHA256` 八段拼接（`PluginCompiler.ComputeSourceHash`）：`files[]` 里的源码内容、注入的契约文本、包内 `lib/` 每个 dll 的字节哈希、清单原文、契约程序集指纹（`contractResult.Fingerprint`）、`PluginGate.LoaderVersion`、宿主版本、Roslyn 编译器版本；段间有显式分隔符（`--files--`、`--decl--`、`--libs--`、`--manifest--`、`--contract--`、`--loader--`、`--host--`、`--compiler--`），任一段变了哈希就变、自动未命中。
-   没有过期与清理逻辑，`.cache/` 整个删掉是安全的，代价是下次启动重新编译。命中记 `[plugin:qqbot] 编译缓存命中，耗时 {ms} ms`，未命中记 `[plugin:qqbot] 编译完成，{n} 字节，耗时 {ms} ms`。
+   没有过期判断，但有收敛：每次写完缓存就删掉同 id 的其它产物，只留刚写好的这一份（`PluginCompiler.cs:517-562`）；`.cache/` 整个删掉也是安全的，代价是下次启动重新编译。命中记 `[plugin:qqbot] 编译缓存命中，耗时 {ms} ms`，未命中记 `[plugin:qqbot] 编译完成，{n} 字节，耗时 {ms} ms`。
    启动时先并发预热：`[plugin] 开始预热：{n} 个包，并发 4`，逐个 `[plugin] {id} 预热完成：cache hit|cache miss，{n} 字节，{ms} ms`，收尾 `[plugin] 预热结束：cache hit {n}，cache miss {n}，编译失败 {n}`；预热只编译不进入，进入顺序仍按依赖拓扑，进入完记 `[plugin] {id} 已进入（{ms} ms）`。
 4. **包坏了怎么查**，按信息量从大到小：
    1) 敲 `plugins`，找那行的 `未通过检查：E1xx` / `编译失败：E1xx`；显示 `-` 表示连清单都没过门。
@@ -242,13 +244,13 @@ QQ 机器人（示例）（qqbot）
 
 下面逐条列出发布与库加载的边界，写在这里是为了让人知道边界在哪，不是已知缺陷；第 4 条是原文写错的更正项。
 
-1. 发布环节：服务端 csproj 里是 `PublishAot=false`，发布脚本对 ZXMS 按项目名显式传 `-p:PublishAot=false`（Windows 与 Linux 两个分支都已改）。
-   AOT 发布后能否正常加载插件，本轮没有实际打包验证，所以「打包后插件列表变空」这一条无法确认或排除。
-2. `lib/*.dll` 按程序集名取包内字节并 `LoadFromStream`；契约程序集名回 `null`，其余回 `null`（三段路由在 `PluginLoadContext.Load`，`PluginLoadContext.cs:201-219`）。同名以包内为准（宿主与契约同名的五个除外，见 §一第 5 条）；包内同名多份（`lib/A.dll` 与 `lib/sub/A.dll`）按文件名先登记者胜（库表在 `PluginLoadContext.BuildLibMap`，`PluginLoadContext.cs:157`、`:165`）。
+1. 发布环节：`ZincXManagerServer.csproj:15` 是 `PublishAot=false`，打包脚本对 ZXMS 固定传 `PublishAot=false`（`_pack-zip.ps1:38`）。ZXMS 的发布形态是三件套：R2R composite 单文件 exe（`csproj:21-27`）、留在 exe 旁的 `ZincXManagerShared.dll`（`csproj:34` 的 `ExcludeFromSingleFile`）、exe 旁 `lib\` 里不少于 150 个 dll（`_pack-common.ps1:194-215`）。
+   发布形态已定：ZXMS 不走 AOT，`PublishAot=true` 的只剩 ZXMOS / ZXMC / ZXMTL 与不带插件系统的 Tests（`_pack-zip.ps1:32-48`），「打包后插件列表变空」这条风险不成立。
+2. `lib/*.dll` 三段路由（`PluginLoadContext.Load`，`PluginLoadContext.cs:201-219`）：宿主与契约程序集名回 `null`，用默认上下文那份；包内 `lib/` 有同名 dll 的按字节 `LoadFromStream`；其余回 `null`。同名以包内为准（宿主与契约同名的五个除外，见 §一第 5 条）；包内同名多份（`lib/A.dll` 与 `lib/sub/A.dll`）按文件名先登记者胜（库表在 `PluginLoadContext.BuildLibMap`，`PluginLoadContext.cs:157`、`:165`）。
 3. E162 有产码点：`PluginHost` 的 `ObservedService.Invoke` 捕获异常后记诊断再重抛（2026-11-29 `a882a77` 补上，此前只有常量定义）。
 4. `plugins mem` 的残留行尾 `⚠ 已关闭但未回收`：`disable` 之后装配上下文未必回收——插件自己起线程、留着委托或静态字段时，
    `PluginLoadContext.VerifyCollected` 判存活，残留行照实显示。真机跑出过这一支，
-   以本轮真机日志（2026-11-28 21:36）的 `⚠ 已关闭但未回收` 行为准；排版对着 `PluginRegistry` 的残留提示核对过。
+   以 `_qa\m2-cfg\logs\stdout.txt`（2026-11-28 21:36）的 `⚠ 已关闭但未回收` 行为准；排版对着 `PluginRegistry.PrintMemory`（`PluginRegistry.cs:950`）核对过。 `_qa\` 不入库（`.gitignore:386`），路径仅供本仓读者核对。
 
 ### 上一轮标为未验证、本轮已补齐的：插件配置模式
 

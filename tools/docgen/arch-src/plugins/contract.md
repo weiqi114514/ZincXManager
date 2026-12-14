@@ -8,7 +8,7 @@ description: 宿主承诺的完整口径：清单字段、五道门、契约形�
 > 本文是唯一权威。其余文档与此冲突时，以本文为准。
 > 本文每一条都是承诺：改动即破坏兼容，必须有人拍板。
 > 事实来源是代码本身：`ZincXManagerShared/Plugins/`（契约源码；命名空间仍是 `ZincXManager.PluginApi`）与 `ZincXManagerServer/Plugins/`（宿主实现）。
-> 裁决记录：内部裁决记录（不随文档发布）。裁决与本文冲突时，以裁决为准。
+> 裁决记录：内部裁决记录（不随文档发布）。裁决与本文冲突时，以裁决为准。 `_qa\` 不入库（`.gitignore:386`），路径仅供本仓读者核对。
 
 ## 一、版本与适用范围 {#p-contract-1}
 
@@ -23,7 +23,7 @@ description: 宿主承诺的完整口径：清单字段、五道门、契约形�
 适用范围：
 
 - 本契约只描述源码插件：包内 `.cs` 由宿主现场编译成内存程序集。
-- 包内 `lib/` 下的 `.dll` 是自带库通道：字节进编译引用集（源码可 `using`），运行期由装配上下文按包内字节 `LoadFromStream` 载入，zip 与目录两种形态都支持（`PluginSource.IsLibrary` / `PluginLoadContext.BuildLibMap`）。包内 `lib/` 里与宿主或契约同名的 dll 不生效（宿主优先）：`ZincXManagerServer`、`ZincXManagerOServer`、`ZincXManagerClient`、`ZincXManagerShared`、旧契约名 `ZincXManager.PluginApi`（仅用于挡旧插件包 `lib/` 里的副本，新插件不要再用）五名由 `PluginLoadContext.IsHostAssembly` 判定，编译引用集（`PluginCompiler.cs:244`）与运行期 lib 映射（`PluginLoadContext.cs:165`）都跳过，发布时 `_publish-aot.ps1` 也把 `ZincXManager*` 从 `lib/` 过滤掉（Linux `:322`、Windows `:477`）。
+- 包内 `lib/` 下的 `.dll` 是自带库通道：字节进编译引用集（源码可 `using`），运行期由装配上下文按包内字节 `LoadFromStream` 载入，zip 与目录两种形态都支持（`PluginSource.IsLibrary` / `PluginLoadContext.BuildLibMap`）。包内 `lib/` 里与宿主或契约同名的 dll 不生效（宿主优先）：`ZincXManagerServer`、`ZincXManagerOServer`、`ZincXManagerClient`、`ZincXManagerShared`、旧契约名 `ZincXManager.PluginApi`（仅用于挡旧插件包 `lib/` 里的副本，新插件不要再用）五名由 `PluginLoadContext.IsHostAssembly` 判定，编译引用集（`PluginCompiler.cs:244`）与运行期 lib 映射（`PluginLoadContext.cs:165`）都跳过，打包时 `_pack\_pack-common.ps1` 的 `New-ZxmsLibSet` 也把 `ZincXManager*` 与 `*.r2r.dll` 从 `lib/` 过滤掉（`_pack-common.ps1:206-212`），滤完不足 150 个 dll 直接抛错（`:213`）。
 - 不在本版范围：权限、沙箱、签名、限速、禁用 API 扫描、包体积上限、编译超时、decl 数量与体积限额；能力面（玩家 / 卡片 / 命令 / 网络 / 事件）。
   这些不是「以后补」，是裁决明确不做（`PluginGate` 类注释、`PluginCompiler` 类注释、裁决 64）。
 
@@ -234,7 +234,7 @@ public sealed class PluginDependencyException : Exception
 - 一个插件一份文件 `Config/<插件 id>.ini`，落在宿主目录下（`PluginPaths.ConfigFile`），宿主整份读进内存；同一进程里插件与控制台 `config <id>` 看到同一份（`PluginConfigStore.Stores`）。
 - `Get(key)`：键不存在或配置面不可用时回 `null`，没有默认值。
 - `Set(key, value)`：`value` 是原样文本，宿主不解析格式、不转义、不套引号，写进文件就是它本身；传 `null` 删除该键；键为空只记日志不写入。
-- 文件格式与全局 `config.ini` 同形：一行一项 `键=值`，值末尾可跟 ` &中文名`（空格 + `&`），中文名只给控制台表格用，不参与取值；`#` 或 `;` 开头的整行是注释，空行跳过；读不懂的行记一条 Warn 后跳过。插件侧 `Set` 可以新增键，控制台的 `config <id>` 只能改已有键。`Set` 拒收会被当成元数据的值：以 `&` 或 `%` 开头、含「空格 + `&`」、含「空格 + `%`」、含「空白 + `#` + 汉字」（旧写法 `#中文名` 的形态）时记一条 Warn 后返回，不抛、不截断、不落盘（`PluginConfigStore.ContainsMetadataShape`，`PluginConfigStore.cs:225-245`）；值拒写日志是 `[plugin:<id>] 配置值含 & 或 % 元数据写法，换一个值`。键名另有一道守卫：含 `=`、或首尾空白、或以 `#` / `;` 开头时记 `[plugin:<id>] 配置键不能以 # 或 ; 开头，换一个键名` 或 `配置键不能含 = 或首尾空白，换一个键名`（`PluginConfigStore.TrySet`，`PluginConfigStore.cs:171-181`）；旧写法 `键=值 #中文名` 仍能读回中文名——先认 `&`，没有 `&` 时只看最后一个 `#`，前一位是空白且 `#` 后到行尾至少含一个汉字才切（`ip=1.2.3.4 #IP地址`、`n=1 #QQ号`），`color=base #fff` 的值就是 `base #fff`，纯 ASCII 旧名（`#name`）不认，属有意取舍（`PluginConfigStore.FindChineseName`，`PluginConfigStore.cs:371-388`；旧写法判定在 `FindLegacyHashNameStart`，`:251-266`）。拒写与旧写法都为了同一个结果：这些形态读回时会被当成中文名或范围切开，所以在写入口先拦；读取侧只认「空白 + `#` + 含汉字」，是为了不把 `#fff`、`#1` 这类字面值切坏，写入侧连这种形态也拦。以下字面值照常放行：`50%`、`http://x/?a=1&b=2`、`base #fff`、`main #1`、`#fff #00ff00`。
+- 文件格式和全局 `config.ini` 共用 `&中文名` 与旧 `#中文名` 的兼容读法，但只认一行一项 `键=值`，没有 `[分组]` 与 `%范围`：值末尾可跟 ` &中文名`（空格 + `&`），中文名只给控制台表格用，不参与取值；`[分组]` 行按「不是键=值」跳过并记 Warn（`PluginConfigStore.cs:328-334`），值的 `%` 范围写法在写侧被拒（`:236-242`）；`#` 或 `;` 开头的整行是注释，空行跳过；读不懂的行记一条 Warn 后跳过。插件侧 `Set` 可以新增键，控制台的 `config <id>` 只能改已有键。`Set` 拒收会被当成元数据的值：以 `&` 或 `%` 开头、含「空格 + `&`」、含「空格 + `%`」、含「空白 + `#` + 汉字」（旧写法 `#中文名` 的形态）时记一条 Warn 后返回，不抛、不截断、不落盘（`PluginConfigStore.ContainsMetadataShape`，`PluginConfigStore.cs:225-245`）；值拒写日志是 `[plugin:<id>] 配置值含 & 或 % 元数据写法，换一个值`。键名另有一道守卫：含 `=`、或首尾空白、或以 `#` / `;` 开头时记 `[plugin:<id>] 配置键不能以 # 或 ; 开头，换一个键名` 或 `配置键不能含 = 或首尾空白，换一个键名`（`PluginConfigStore.TrySet`，`PluginConfigStore.cs:171-181`）；旧写法 `键=值 #中文名` 仍能读回中文名——先认 `&`，没有 `&` 时只看最后一个 `#`，前一位是空白且 `#` 后到行尾至少含一个汉字才切（`ip=1.2.3.4 #IP地址`、`n=1 #QQ号`），`color=base #fff` 的值就是 `base #fff`，纯 ASCII 旧名（`#name`）不认，属有意取舍（`PluginConfigStore.FindChineseName`，`PluginConfigStore.cs:371-388`；旧写法判定在 `FindLegacyHashNameStart`，`:251-266`）。拒写与旧写法都为了同一个结果：这些形态读回时会被当成中文名或范围切开，所以在写入口先拦；读取侧只认「空白 + `#` + 含汉字」，是为了不把 `#fff`、`#1` 这类字面值切坏，写入侧连这种形态也拦。以下字面值照常放行：`50%`、`http://x/?a=1&b=2`、`base #fff`、`main #1`、`#fff #00ff00`。
 - 写盘整份重写：先写 `<id>.ini.tmp`，再改名覆盖（`File.Move(overwrite: true)`）；写不进去只记日志并置写封锁，不抛给插件。
 - 文件读不出、写不进都只记日志，不抛给插件、不挡启动。
 
@@ -310,7 +310,7 @@ JSON 样例：
 - `files[]` 的顺序就是编译顺序；路径以「清单在包内的目录」为基准，统一用 `/`。
 - `files[]` 里写 `.dll` 属通道混用，见第十节 E144。
 - `requires[]` 的 `version` 是**对前置自身 `version` 字段**的要求，不是 api 版本。
-- `hotReload` 只限制加法（`reload <id>`、`plugins enable`），不限制减法（`plugins disable`）；三处消费者见第十五节。
+- `hotReload` 只限制加法（`reload <id>`、`plugins enable`），不限制减法（`plugins disable`）；四处消费者见第十五节：`ReloadOne`（`PluginRegistry.cs:618-623`）、`EnablePlugin`（`:1308-1314`）、`PrintInfo`（`:1088`）、`PrintStatus` 的行尾 ` (不热更)`（`:2623`）。
 
 清单拒收的全部文案（逐字，`PluginManifest.TryParse`）：
 
@@ -366,7 +366,7 @@ JSON 样例：
 | 2 清单 | `TryParse` 全过、`zxm` 范围可用且含宿主版本、`loader` 至少一项为 1 | E102 / E104 |
 | 3 身份 | `id` 匹配 `^[a-z][a-z0-9_]{1,31}$`，不与已占用的 id 重复 | E103 |
 | 4 契约 | 导出标记与契约形态检查，见第十一节 | E122 / E160 |
-| 5 死循环 | 源码里有不会退出的循环：默认全文扫（`config.ini` 的 `plugin.deadloop`，缺省 `whole`），`enter` 档只看 `Enter` 方法体；线程体里的循环不算命中，看不清的只记警告。命中的包不编译也不加载（`PluginDeadLoopScan.Scan`）；`plugins enable <id> -f` 跳过这一门 | E146 |
+| 5 死循环 | 源码里有不会退出的循环：`config.ini` 的 `plugin.deadloop` 选档，缺省 `whole`（全文扫），`enter` 档只看 `Enter` 方法体。线程体里的循环两档都不算命中；看不清的线程体在 `whole` 档直接拒（`PluginDeadLoopScan.cs:52-56`），在 `enter` 档只记警告（`:45-51`）。命中的包不编译也不加载（`PluginDeadLoopScan.Scan`）；`plugins enable <id> -f` 跳过这一门（`hotReload` 为 false 时先被拒，见第十五节） | E146 |
 
 门 1 的细节文案（`PluginSource`）：
 
@@ -522,6 +522,7 @@ E160 的文案：
 | 3 | 算 sourceHash：八段拼 SHA256 —— 源码内容、注入的 decl 文本、包内 `lib/` 每个 dll 的字节哈希、清单原文、契约程序集指纹、`PluginGate.LoaderVersion`、宿主版本、Roslyn 编译器版本（`PluginCompiler.ComputeSourceHash`，段间有显式分隔符） | — |
 | 4 | 查缓存 `plugins/.cache/<id>-<hash8>.dll`，命中直接回字节 | — |
 | 5 | 每文件一棵语法树，路径用合成名；注入的 decl 每份过 `FilterForExport` | — |
+| 5.1 | 消费者 `using` 校验：每个文件过 `DeclContract.CheckConsumerUsings` | E161（`using` 了 `requires` 没声明的命名空间）／E160（形态不符）（`DeclContract.cs:499-547`） |
 | 5.5 | 程序形态检查：顶层语句或 `Main` | E143 |
 | 6 | 建 `CSharpCompilation`：`plugin.{id}`、Release、确定性、`allowUnsafe: false`；引用 = 全量 TPA（减宿主与契约程序集）+ 契约程序集 + 包内 `lib/*.dll` 的字节 | E130（契约程序集不可用） |
 | 6.1 | 驱动三个源生成器 | E130（生成器 Error 折成编译失败） |
@@ -537,7 +538,7 @@ E160 的文案：
 - 语法树路径（`SyntheticPath`）：zip 形态 `{id}.zip!{包内路径}`，目录形态 `{id}/!{包内路径}`；注入的契约树固定为 `.../decl.cs`。
 - 诊断文案最多列 5 条，超出折叠成一行 `…另有 {n} 条错误未列出`。
 - 诊断里的插件根目录替换成 `<plugins>`。
-- 框架引用集取运行时全量 TPA（`TRUSTED_PLATFORM_ASSEMBLIES`）减去宿主与契约程序集（`ZincXManagerServer` / `ZincXManagerOServer` / `ZincXManagerClient` / `ZincXManagerShared` / 旧契约名 `ZincXManager.PluginApi`（仅用于挡旧插件包 `lib/` 里的副本，新插件不要再用），名单在 `PluginLoadContext.IsHostAssembly`，`PluginLoadContext.cs:141-147`）；没有白名单，缺项点名后跳过，不阻断编译。发布态优先用 `lib\` 下的框架程序集，但 `lib\System.Runtime.dll` 版本与宿主运行时不符时记 Warn 并回落 TPA（`PluginCompiler.BuildFrameworkReferences`，`PluginCompiler.cs:991-1001`）。排除宿主名是为了不让插件绑到宿主副本导致类型不一致（`PluginLoadContext.IsHostAssembly`，编译侧在 `PluginCompiler.AddLibReferences` 的 `:1010`）。
+- 框架引用集取运行时全量 TPA（`TRUSTED_PLATFORM_ASSEMBLIES`）减去宿主与契约程序集（`ZincXManagerServer` / `ZincXManagerOServer` / `ZincXManagerClient` / `ZincXManagerShared` / 旧契约名 `ZincXManager.PluginApi`（仅用于挡旧插件包 `lib/` 里的副本，新插件不要再用），名单在 `PluginLoadContext.IsHostAssembly`，`PluginLoadContext.cs:141-147`）；没有白名单，缺项点名后跳过，不阻断编译。发布态优先用 `lib\` 下的框架程序集，但 `lib\System.Runtime.dll` 版本与宿主运行时不符时记 Warn 并回落全量 TPA（`PluginCompiler.BuildFrameworkReferences`，`PluginCompiler.cs:1011`；回落日志在 `:1032`）。排除宿主名是为了不让插件绑到宿主副本导致类型不一致（`PluginLoadContext.IsHostAssembly`，编译侧在 `PluginCompiler.AddLibReferences` 的 `:1039`，跳过的 `continue` 在 `:1043`）。
 - 包内 `lib/` 下的 `.dll` 按字节加进同一份引用集（`MetadataReference.CreateFromImage`），所以插件源码能直接 `using` 自带库；路径与源码通道分开登记，`files[]` 里写 `.dll` 会在第 1 步报 E144。与宿主或契约同名的 dll 不加进引用集（`PluginCompiler.cs:244` 用 `PluginLoadContext.IsHostAssembly` 跳过），引用集里只留宿主那份。
 - 契约程序集先落到 `plugins/.tools/ZincXManagerShared.dll`，写不进去回落宿主目录；两处都失败才报 E130。
 - 没有限额、没有编译超时、没有禁用 API 扫描。
@@ -589,7 +590,7 @@ E160 的文案：
 
 - 状态 `Residue`，错误码 E164，说明 `内存未释放，重启后彻底卸载`。
 - 日志 `[plugin:{id}] 卸载残留：内存未释放，重启后彻底卸载`。
-- 清空引用并走 `[MethodImpl(NoInlining)]` 的三个独立栈帧，避免调用方根引用误判残留。
+- 清空引用并走 `[MethodImpl(NoInlining)]` 的四个独立栈帧，避免调用方根引用误判残留。
 
 ## 十五、命令与状态文案 {#p-contract-15}
 
@@ -607,9 +608,9 @@ E160 的文案：
 | `plugins disable <id> -f` | 同上，宿主走 `ForceExit()`：跳过 `Exit` / `Dispose` / `Track` |
 | `plugins enable <id> [-f]` | 开：装回原名、清内存标记、重新过门禁载入，再一次拓扑传播拉起等待中的下游；`-f` 跳过死循环扫描 |
 | `reload` | 全量重扫：`Stop(preserveClosed: true)` 后重新发现并加载，收尾 `[plugin] 重扫完成：发现 {n} 个包，运行 {m} 个` |
-| `reload <id>` | 只重编重载一个，先编后卸；失败一律「旧实例继续服役」 |
+| `reload <id>` | 只重编重载一个：先重扫磁盘，按拓扑序把该 id 的前置里 `hotReload` 允许、状态是 `待编译` 或在等依赖的那些拉起（`PluginRegistry.cs:592`、`:640-650`），再编后卸；编不过、契约没就绪、新实例造不出来都不动旧实例，失败一律「旧实例继续服役」 |
 | `config` | 全局配置模式 |
-| `config <插件ID>` | 插件配置模式：就是原版 `config` 换了操作的文件 —— 同一套表格（中文名 / 键名 / 当前值 / 类型 / 作用）、同一套输入方式（`<键名\|中文名> <键值>`，`exitc` 退出），文件换成 `Config/<id>.ini`，并多认行尾 ` &中文名`；id 大小写不敏感，找不到打 `没有这个插件:{id}(输入 plugins 看插件清单)` |
+| `config <插件ID>` | 插件配置模式，操作对象是 `Config/<id>.ini`。表格五列同名，但作用列恒打 `-`、类型按值推断（数字 / 开关 / 字符串）；输入只认 `exitc` 与 `<键名\|中文名> <键值>`，敲命令名回「配置模式下不能用命令 …，先输入 exitc」，未知键回「没有这个配置项」，空值回用法一行；没有只读项、没有空值白名单、没有分组开关门、没有 `%范围` 校验、不脱敏（`ZxmsCommands.cs:409-529`）。id 大小写不敏感，找不到打 `没有这个插件:{id}(输入 plugins 看插件清单)` |
 
 加载器版本取清单 `loader` 数组，整数 N 映射成 `N.0`，多个用 ` / ` 连接。后置段条目尾巴可能带 ` (已禁用)`：该下游状态是 `Stopped`、`StoppedForced`、`WaitingDeps`、`Rejected`、`CompileFailed` 之一就加。
 
@@ -665,12 +666,12 @@ E160 的文案：
 
 | 值 | 常量名 | 含义 | 产出点 |
 |---|---|---|---|
-| E101 | `PackageBroken` | 包结构、编码、包装目录、zip 损坏 | `PluginSource`、`PluginGate.OpenSource`、`PluginCompiler` 第 0/1 步 |
+| E101 | `PackageBroken` | 包结构、编码、包装目录、zip 损坏、清单声明的文件不在包内 | `PluginSource`、`PluginGate.OpenSource`、`PluginCompiler` 第 0、2 步（第 1 步报 E144） |
 | E102 | `ManifestInvalid` | JSON 语法、字段集不符、requires 缺必填、files 为空、包内重复条目 | `PluginManifest.TryParse`、`PluginSource.Accept` |
-| E103 | `IdInvalid` | id 非法、撞内置、同 id 多份全拒（`PluginRegistry` 发现阶段按 manifest id 分组） | `PluginGate.GateIdentity`、`DependencyGraph.Build` |
+| E103 | `IdInvalid` | id 非法、撞内置、同 id 多份全拒（`PluginRegistry` 发现阶段按 manifest id 分组，开与关并存也算多份） | `PluginGate.GateIdentity`、`DependencyGraph.Build`、`PluginRegistry.cs:1872`（开+关并存）、`:1903`（同 id 多份） |
 | E104 | `VersionMismatch` | zxm 范围不含当前版本，或 loader 不支持 | `PluginGate.GateManifest` |
 | E110 | `DependencyCycle` | 依赖成环，涉及的插件一个都不加载 | `DependencyGraph.RejectRemaining` |
-| E111 | `DependencyMissing` | 前置不在本次发现结果里 | `DependencyGraph.RejectBrokenRequirement`、`PluginHost.TryEnter` |
+| E111 | `DependencyMissing` | 前置不在本次发现结果里；`Enter` 抛 `PluginDependencyException` 也落这一码 | `DependencyGraph.RejectBrokenRequirement`、`PluginHost.TryEnter`（`PluginHost.cs:146-156`） |
 | E112 | `DependencyRange` | 前置自身版本不满足 requires 的范围 | `DependencyGraph.RejectBrokenRequirement` |
 | E113 | `DependencySelf` | requires 指向自己 | `DependencyGraph.RejectSelfOrDuplicate` |
 | E114 | `DependencyDuplicate` | requires 里重复声明同一前置 | `DependencyGraph.RejectSelfOrDuplicate` |

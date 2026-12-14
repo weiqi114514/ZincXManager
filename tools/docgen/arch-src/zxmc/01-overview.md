@@ -15,7 +15,7 @@
 
 界面用的文字、图标、配色全在客户端。账号等级、模块开关、消息真假全在服务端。
 
-打开 `ZincXManagerClient\Modules\ModuleRegistry.cs:31` 能看到分区与卡片各只有一张表。改入口只改这一处。
+打开 `ZincXManagerClient\Modules\ModuleRegistry.cs:20` 与 `:36` 能看到分区与卡片各只有一张表。改入口只改这一处。
 
 ## 1.2 启动三步 {#s-1-2}
 
