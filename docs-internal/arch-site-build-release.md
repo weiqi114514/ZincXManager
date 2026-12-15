@@ -13,9 +13,10 @@
 | `zxms\` | 9 | 01-overview、02-session、03-protocol、04-modules、05-plugins、06-data、07-peers、08-release、09-appendix |
 | `zxmc\` | 6 | 01-overview、02-ui、03-protocol、04-local、05-build、06-appendix |
 | `zxmm\` | 5 | 01-overview、02-channel、03-events、04-config、05-appendix |
+| `plugins\` | 5 | index、quickstart、manifest、author、contract、ops |
 | `landing.md` | 1 | 站点首页 |
 
-- 插件四篇的源在 `docs-internal\plugins\`（AUTHOR、CONTRACT、DESIGN、OPS）；生成器只读这四篇，不写回。
+- 插件页的源在 `docs-internal\plugins\`（QUICKSTART、MANIFEST、AUTHOR、CONTRACT、OPS 五篇 + 索引）；生成器只读这五篇，不写回。
 - 图源目录由环境变量 `ZXM_FIG_SRC` 指定，默认 `tools\docgen\arch-src\img`；目录不存在时生成器直接退出。
 - 章节编号必须从 1 起连续。跳号时生成器报「缺章节」，但不中断。
 

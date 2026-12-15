@@ -763,20 +763,82 @@
           "link": "/plugins/index"
         },
         {
-          "text": "插件作者指南",
+          "text": "快速上手",
+          "link": "/plugins/quickstart",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "一、建两个文件",
+              "link": "/plugins/quickstart#p-quickstart-1"
+            },
+            {
+              "text": "二、装进去",
+              "link": "/plugins/quickstart#p-quickstart-2"
+            },
+            {
+              "text": "三、应该看到什么",
+              "link": "/plugins/quickstart#p-quickstart-3"
+            },
+            {
+              "text": "四、改一行再看效果",
+              "link": "/plugins/quickstart#p-quickstart-4"
+            },
+            {
+              "text": "五、没出现「运行中」先看这三处",
+              "link": "/plugins/quickstart#p-quickstart-5"
+            },
+            {
+              "text": "六、下一步",
+              "link": "/plugins/quickstart#p-quickstart-6"
+            }
+          ]
+        },
+        {
+          "text": "plugin.json 字段说明",
+          "link": "/plugins/manifest",
+          "collapsed": true,
+          "items": [
+            {
+              "text": "一、最小可用清单",
+              "link": "/plugins/manifest#p-manifest-1"
+            },
+            {
+              "text": "二、字段总表",
+              "link": "/plugins/manifest#p-manifest-2"
+            },
+            {
+              "text": "三、嵌套字段",
+              "link": "/plugins/manifest#p-manifest-3"
+            },
+            {
+              "text": "四、六个容易写错的点",
+              "link": "/plugins/manifest#p-manifest-4"
+            },
+            {
+              "text": "五、填错会看到什么",
+              "link": "/plugins/manifest#p-manifest-5"
+            },
+            {
+              "text": "六、字段与错误码对照",
+              "link": "/plugins/manifest#p-manifest-6"
+            }
+          ]
+        },
+        {
+          "text": "写代码",
           "link": "/plugins/author",
           "collapsed": true,
           "items": [
             {
-              "text": "一、五分钟写第一个插件",
+              "text": "一、入口类与生命周期",
               "link": "/plugins/author#p-author-1"
             },
             {
-              "text": "二、plugin.json 逐字段说明",
+              "text": "二、上下文能做什么",
               "link": "/plugins/author#p-author-2"
             },
             {
-              "text": "三、入口类与生命周期",
+              "text": "三、配置与数据",
               "link": "/plugins/author#p-author-3"
             },
             {
@@ -788,20 +850,12 @@
               "link": "/plugins/author#p-author-5"
             },
             {
-              "text": "六、能做什么、不能做什么",
+              "text": "六、不能做的",
               "link": "/plugins/author#p-author-6"
             },
             {
-              "text": "七、调试与常见错误码",
+              "text": "七、打包、开关与分发",
               "link": "/plugins/author#p-author-7"
-            },
-            {
-              "text": "八、打包与分发",
-              "link": "/plugins/author#p-author-8"
-            },
-            {
-              "text": "九、未确认",
-              "link": "/plugins/author#p-author-9"
             }
           ]
         },
@@ -811,116 +865,37 @@
           "collapsed": true,
           "items": [
             {
-              "text": "一、版本与适用范围",
+              "text": "一、契约面全文",
               "link": "/plugins/contract#p-contract-1"
             },
             {
-              "text": "二、术语",
+              "text": "二、语义细则",
               "link": "/plugins/contract#p-contract-2"
             },
             {
-              "text": "三、机制契约（C1–C10）",
+              "text": "三、契约面规则",
               "link": "/plugins/contract#p-contract-3"
             },
             {
-              "text": "四、接口约束（I1–I4）",
+              "text": "四、版本范围",
               "link": "/plugins/contract#p-contract-4"
             },
             {
-              "text": "五、技术前提（P1–P3）",
+              "text": "五、错误码表",
               "link": "/plugins/contract#p-contract-5"
             },
             {
-              "text": "六、契约面全文（逐字，不许增删成员）",
+              "text": "六、契约稳定性",
               "link": "/plugins/contract#p-contract-6"
             },
             {
-              "text": "七、语义细则",
+              "text": "七、边界与不做的事",
               "link": "/plugins/contract#p-contract-7"
-            },
-            {
-              "text": "八、manifest 规范",
-              "link": "/plugins/contract#p-contract-8"
-            },
-            {
-              "text": "九、版本范围",
-              "link": "/plugins/contract#p-contract-9"
-            },
-            {
-              "text": "十、五道门",
-              "link": "/plugins/contract#p-contract-10"
-            },
-            {
-              "text": "十一、契约：导出、注入、消费",
-              "link": "/plugins/contract#p-contract-11"
-            },
-            {
-              "text": "十二、依赖图",
-              "link": "/plugins/contract#p-contract-12"
-            },
-            {
-              "text": "十三、编译管线",
-              "link": "/plugins/contract#p-contract-13"
-            },
-            {
-              "text": "十四、生命周期与卸载顺序",
-              "link": "/plugins/contract#p-contract-14"
-            },
-            {
-              "text": "十五、命令与状态文案",
-              "link": "/plugins/contract#p-contract-15"
-            },
-            {
-              "text": "十六、错误码表",
-              "link": "/plugins/contract#p-contract-16"
-            },
-            {
-              "text": "十七、契约的变更流程",
-              "link": "/plugins/contract#p-contract-17"
-            },
-            {
-              "text": "十八、已记录的变更",
-              "link": "/plugins/contract#p-contract-18"
-            },
-            {
-              "text": "十九、一句话",
-              "link": "/plugins/contract#p-contract-19"
             }
           ]
         },
         {
-          "text": "插件设计说明",
-          "link": "/plugins/design",
-          "collapsed": true,
-          "items": [
-            {
-              "text": "一、要解决的问题",
-              "link": "/plugins/design#p-design-1"
-            },
-            {
-              "text": "二、总体结构",
-              "link": "/plugins/design#p-design-2"
-            },
-            {
-              "text": "三、主要取舍",
-              "link": "/plugins/design#p-design-3"
-            },
-            {
-              "text": "四、被否方案（记录原因，避免重来）",
-              "link": "/plugins/design#p-design-4"
-            },
-            {
-              "text": "五、已知风险",
-              "link": "/plugins/design#p-design-5"
-            },
-            {
-              "text": "六、不做的事",
-              "link": "/plugins/design#p-design-6"
-            }
-          ]
-        },
-        {
-          "text": "插件运维手册",
+          "text": "插件运维",
           "link": "/plugins/ops",
           "collapsed": true,
           "items": [
@@ -933,32 +908,28 @@
               "link": "/plugins/ops#p-ops-2"
             },
             {
-              "text": "三、安装与升级",
+              "text": "三、装、升级、卸载",
               "link": "/plugins/ops#p-ops-3"
             },
             {
-              "text": "四、看状态",
+              "text": "四、命令一览",
               "link": "/plugins/ops#p-ops-4"
             },
             {
-              "text": "五、状态文案对照",
+              "text": "五、状态文案",
               "link": "/plugins/ops#p-ops-5"
             },
             {
-              "text": "六、错误码速查",
+              "text": "六、热重载与级联",
               "link": "/plugins/ops#p-ops-6"
             },
             {
-              "text": "七、热重载与级联",
+              "text": "七、常见问题",
               "link": "/plugins/ops#p-ops-7"
             },
             {
-              "text": "八、常见问题",
+              "text": "八、边界",
               "link": "/plugins/ops#p-ops-8"
-            },
-            {
-              "text": "九、边界与未验证项",
-              "link": "/plugins/ops#p-ops-9"
             }
           ]
         }

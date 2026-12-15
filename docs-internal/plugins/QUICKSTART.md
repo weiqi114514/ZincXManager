@@ -1,0 +1,98 @@
+# 第一个插件
+
+> 你只写源码，宿主负责编译、加载与调用。这一页从一个空目录走到控制台里出现「运行中」。
+> 字段逐个解释见 `MANIFEST.md`，写代码的细节见 `AUTHOR.md`，插件放哪、怎么开关见 `OPS.md`。
+
+## 一、建两个文件
+
+目录形态如下；zip 形态把整个目录压成 `hello.zip`，`plugin.json` 仍在最外层：
+
+```text
+plugins/hello/
+├─ plugin.json
+└─ src/HelloPlugin.cs
+```
+
+`plugin.json` 全文（UTF-8 无 BOM）：
+
+```json
+{
+  "name": "你好插件",
+  "id": "hello",
+  "version": "1.0.0",
+  "description": "最小示例：进入时写一行日志。",
+  "zxm": ">=0.5.0",
+  "loader": [1],
+  "hotReload": true,
+  "requires": [],
+  "files": [
+    { "path": "src/HelloPlugin.cs", "desc": "入口类" }
+  ]
+}
+```
+
+`src/HelloPlugin.cs` 全文：
+
+```csharp
+using ZincXManager.PluginApi; // 提供 IZxmPlugin、IPluginContext、IPluginService
+
+namespace HelloApp;
+
+public sealed class HelloPlugin : IZxmPlugin
+{
+    public IPluginService? Enter(IPluginContext ctx)
+    {
+        ctx.Log("hello world");
+        return null; // 本插件不对外提供服务
+    }
+
+    public void Exit()
+    {
+    }
+}
+```
+
+三处容易写错：`plugin.json` 必须在包根、不能套一层目录；两个文件都存成 UTF-8 无 BOM；`files[].path` 要指到真的存在的 `.cs`。
+
+## 二、装进去
+
+1. 把 `hello` 整个目录放进 ZXMS 进程目录下的 `plugins/`，与可执行文件同级。
+2. 启动 ZXMS。
+3. 控制台敲 `plugins`。
+
+## 三、应该看到什么
+
+```
+[plugin] hello 1.0.0 运行中
+```
+
+日志里还有两行：
+
+```
+[plugin] 插件目录：<ZXMS 目录>/plugins
+[plugin:hello] hello world
+```
+
+退出 ZXMS 时会看到 `[plugin:hello] 已退出并卸载`。
+
+## 四、改一行再看效果
+
+1. 把 `ctx.Log("hello world")` 改成 `ctx.Log("hello again")`。
+2. 控制台敲 `reload hello`。
+3. 日志出现 `[plugin:hello] hello again`，旧实例被卸载。
+
+`reload` 要求清单里 `hotReload` 为 `true`。写成 `false` 的插件改完只能重启 ZXMS 才生效。
+
+## 五、没出现「运行中」先看这三处
+
+1. `plugins` 那行状态：带码就看码，`-` 表示连清单都没过。
+2. `plugins errors`：最近 20 条失败记录，带文件名、行号、源码行。
+3. 日志里搜 `[plugin] hello`。
+
+三个最常见的码：`E101` 清单不在包根或文本带 BOM、`E102` 清单字段写错、`E130` 源码编译不过。全部错误码见 `CONTRACT.md` 的错误码表。
+
+## 六、下一步
+
+- 想让别的插件调用你：看 `AUTHOR.md` 的「对外提供服务」。
+- 想依赖别的插件：看「依赖别的插件」。
+- 想要一份配置文件和一块数据目录：看「配置与数据」。

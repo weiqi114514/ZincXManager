@@ -19,21 +19,24 @@ CHAPTER_RE = re.compile(r'^\d+-.*\.md$')
 ROOT = os.path.dirname(os.path.dirname(HERE))
 PLUGIN_SRC = os.path.join(ROOT, 'docs-internal', 'plugins')
 
-# 插件四篇：源在 docs-internal（只读），页面写进 arch-src/plugins/。
+# 插件五篇：源在 docs-internal（只读），页面写进 arch-src/plugins/。
+# 按「先跑起来 → 填对字段 → 写代码 → 查契约 → 学运维」排，与页序一致。
 PLUGIN_DOCS = [
-    dict(key='author', src='AUTHOR.md', title='插件作者指南',
-         lead='从零写一个插件：包结构、plugin.json、入口类、生命周期、配置与数据落点。'),
+    dict(key='quickstart', src='QUICKSTART.md', title='快速上手',
+         lead='两个文件跑起第一个插件：装进 plugins、敲 plugins、改一行再看效果。'),
+    dict(key='manifest', src='MANIFEST.md', title='plugin.json 字段说明',
+         lead='九个字段逐个说明：能不能省、填什么、填错会怎样。'),
+    dict(key='author', src='AUTHOR.md', title='写代码',
+         lead='入口类与生命周期、上下文、配置与数据、对外提供服务、依赖别人、打包分发。'),
     dict(key='contract', src='CONTRACT.md', title='插件契约参考',
-         lead='宿主承诺的完整口径：清单字段、五道门、契约形态、注入调用与错误码。'),
-    dict(key='design', src='DESIGN.md', title='插件设计说明',
-         lead='为什么这么定：总体结构、主要取舍、被否方案与已知风险。'),
-    dict(key='ops', src='OPS.md', title='插件运维手册',
-         lead='面向服主：插件放哪、怎么开关、命令与状态文案、配置模式与排错。'),
+         lead='契约面全文、语义细则、版本语法、错误码与稳定性。'),
+    dict(key='ops', src='OPS.md', title='插件运维',
+         lead='面向服主：插件放哪、怎么开关、命令与状态文案、排错。'),
 ]
-DOC_KEYS = {'AUTHOR': 'author', 'CONTRACT': 'contract',
-            'DESIGN': 'design', 'OPS': 'ops'}
-DOC_CODE_RE = re.compile(r'`(AUTHOR|CONTRACT|DESIGN|OPS)\.md`')
-DOC_BARE_RE = re.compile(r'(?<![\[`])(AUTHOR|CONTRACT|DESIGN|OPS)\.md(?!\]\()')
+DOC_KEYS = {'QUICKSTART': 'quickstart', 'MANIFEST': 'manifest', 'AUTHOR': 'author',
+            'CONTRACT': 'contract', 'OPS': 'ops'}
+DOC_CODE_RE = re.compile(r'`(QUICKSTART|MANIFEST|AUTHOR|CONTRACT|OPS)\.md`')
+DOC_BARE_RE = re.compile(r'(?<![\[`])(QUICKSTART|MANIFEST|AUTHOR|CONTRACT|OPS)\.md(?!\]\()')
 problems = 0
 
 
@@ -55,21 +58,9 @@ def report_problem(message):
     print(message)
 
 # 内部引用改写：源只读，发布页在这里替换。每条的原文必须命中一次。
-PLUGIN_REWRITES = {
-    'CONTRACT.md': [
-        ('`_qa/decisions-2026-11-22.md`（裁决 1–70）', '内部裁决记录（不随文档发布）'),
-    ],
-    'OPS.md': [
-        # 前两条（PublishAot 行、_qa 日志路径行）随 OPS.md 重写已失效，2026-12-14 删除。
-        ('原文（`_qa/m2-cfg/logs/stdout.txt`，2026-11-28 21:36 那轮）：',
-         '原文（2026-11-28 21:36 那轮真机日志）：'),
-        ('zip 形态同一套（`_qa/m2-docs2` 与 `_qa/m2-cfg` 各跑过，',
-         'zip 形态同一套（本轮两处实测，'),
-    ],
-    'AUTHOR.md': [
-        ('`03-示例包` 的 `qqbot` 契约', '示例包的 `qqbot` 契约'),
-    ],
-}
+# 2026-12-15 插件文档整体重写后，原有三条改写对象的原文已不存在，内网路径与
+# 示例包编号也已从正文清掉，故此处清空；将来再有内部路径要挡，照旧在这里加。
+PLUGIN_REWRITES = {}
 
 
 def load_gen():
@@ -185,13 +176,13 @@ def build_sidebar(pages):
 
 PLUGIN_INDEX = '''---
 title: 插件开发文档
-description: 插件作者、契约、设计与运维四份文档的入口。
+description: 快速上手、清单字段、写代码、契约与运维五份文档的入口。
 outline: false
 ---
 
 # 插件开发文档
 
-四篇按「写插件 → 对契约 → 懂取舍 → 会运维」排列。第一次写插件先读作者指南，发布前对一遍契约参考。
+五篇按「先跑起来 → 填对字段 → 写代码 → 查契约 → 学运维」排列。第一次写插件从快速上手开始。
 
 <div class="plugin-cards">
 
@@ -199,11 +190,11 @@ outline: false
 
 <span class="n">01</span>
 
-### [插件作者指南](./author)
+### [快速上手](./quickstart)
 
-包结构、plugin.json、入口类与生命周期，从零写一个能跑起来的插件。
+两个文件跑起第一个插件，改一行再看效果，不到十分钟。
 
-[开始阅读 →](./author)
+[开始阅读 →](./quickstart)
 
 </section>
 
@@ -211,11 +202,11 @@ outline: false
 
 <span class="n">02</span>
 
-### [插件契约参考](./contract)
+### [plugin.json 字段说明](./manifest)
 
-清单字段、五道门、契约形态、注入调用与错误码，宿主承诺的完整口径。
+九个字段逐个说明能不能省、填什么、填错会怎样，附逐字报错对照。
 
-[开始阅读 →](./contract)
+[开始阅读 →](./manifest)
 
 </section>
 
@@ -223,11 +214,11 @@ outline: false
 
 <span class="n">03</span>
 
-### [插件设计说明](./design)
+### [写代码](./author)
 
-为什么这么定：总体结构、主要取舍、被否方案与已知风险。
+入口类与生命周期、上下文、配置与数据、对外提供服务、依赖别人、打包分发。
 
-[开始阅读 →](./design)
+[开始阅读 →](./author)
 
 </section>
 
@@ -235,9 +226,21 @@ outline: false
 
 <span class="n">04</span>
 
-### [插件运维手册](./ops)
+### [插件契约参考](./contract)
 
-面向服主：插件放哪、怎么开关、命令与状态文案、配置模式与排错。
+契约面全文、语义细则、版本语法、错误码与稳定性，以及不做的事。
+
+[开始阅读 →](./contract)
+
+</section>
+
+<section class="plugin-card">
+
+<span class="n">05</span>
+
+### [插件运维](./ops)
+
+面向服主：插件放哪、怎么开关、命令与状态文案、排错。
 
 [开始阅读 →](./ops)
 
