@@ -2620,7 +2620,7 @@ internal static class PluginRegistry
                     ? $"{state.Describe()}：{OrphanNotice}"
                     : state.Describe();
             lines.Add($"[plugin] {state.Id} {VersionOf(state.Id)} {status}"
-                + (HotReloadOf(state.Id) ? string.Empty : " (不热更)"));
+                + (HotReloadOf(state.Id) ? string.Empty : " (不热重载)"));
         }
 
         // 状态表会随重载被新实例整行替换，旧实例只能从这里补一行，否则服主看不到残留
@@ -2667,7 +2667,7 @@ internal static class PluginRegistry
     }
 
     /// <summary>这个插件允许不许热重载：清单缺省是允许，读不到清单也按允许算。</summary>
-    /// <remarks>列表上标一句「(不热更)」，服主才不用靠 reload 报错才知道。</remarks>
+    /// <remarks>列表上标一句「(不热重载)」，服主才不用靠 reload 报错才知道。</remarks>
     private static bool HotReloadOf(string id)
     {
         lock (_gate)

@@ -1237,13 +1237,13 @@ public static class PluginRegistrySuite
             }), string.Join(" / ", Array.ConvertAll(cachedFiles, Path.GetFileName)));
         r.Add("预热：预热结束后三个都运行中", PluginRegistry.Hosts.Count == 3 && AllRunning(), DescribeAll());
 
-        // 列表：hotReload=false 的行尾带 (不热更)
+        // 列表：hotReload=false 的行尾带 (不热重载)
         string listOutput = RunCommand("plugins");
         string offRow = PluginLine(listOutput, "warmoff");
-        r.Add("列表：hotReload 为 false 的行尾带「(不热更)」",
-            offRow.Contains("(不热更)", StringComparison.Ordinal), offRow.Length == 0 ? Tail(listOutput) : offRow);
-        r.Add("列表：hotReload 为 true 的行不带「(不热更)」",
-            !PluginLine(listOutput, "warmone").Contains("(不热更)", StringComparison.Ordinal),
+        r.Add("列表：hotReload 为 false 的行尾带「(不热重载)」",
+            offRow.Contains("(不热重载)", StringComparison.Ordinal), offRow.Length == 0 ? Tail(listOutput) : offRow);
+        r.Add("列表：hotReload 为 true 的行不带「(不热重载)」",
+            !PluginLine(listOutput, "warmone").Contains("(不热重载)", StringComparison.Ordinal),
             PluginLine(listOutput, "warmone"));
 
         // 二启：缓存命中

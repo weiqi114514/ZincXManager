@@ -289,7 +289,7 @@ public static class ZxmsCommands
             "列出配置项",
             "#list [分组名]");
 
-        // ---- 模块开关:只写 config.ini,运行期不热更,改完要重启 ZXMS ----
+    // ---- 模块开关:只写 config.ini,运行期不热重载,改完要重启 ZXMS ----
         cmd.Register("module", args => CmdModule(args),
             "模块开关(开/半加载/关;改完要重启才生效)",
             "module list | module on|full <编号> | module half <编号> | module off <编号>");

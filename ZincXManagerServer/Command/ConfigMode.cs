@@ -341,7 +341,7 @@ internal static class ConfigMode
     }
 
     /// <summary>
-    /// 改模块开关(modules):只写 config.ini,运行期不热更 —— 和 module on/off/half/full 写的是同一项。
+    /// 改模块开关(modules):只写 config.ini,运行期不热重载 —— 和 module on/off/half/full 写的是同一项。
     /// 值 = 逗号分隔的模块编号,项后加 :half 是半加载(只留控制台命令、客户端包一律回 err);
     /// none = 一个都不关;清空 = 下次启动按默认与旧开关重新生成。
     /// </summary>

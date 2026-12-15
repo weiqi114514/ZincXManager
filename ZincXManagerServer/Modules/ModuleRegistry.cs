@@ -15,7 +15,7 @@ namespace ZincXManagerServer.Modules;
 /// <para>三态：开(全装配) / 半加载(只留控制台命令,客户端包一律回 err) / 关(连类都不 new)。</para>
 /// <para>关键约束：模块类放在 factory 里，先用纯数据判断开关，确认要装才 new。
 /// 关掉的模块构造函数不执行、OnLoad 不调用、命令与包处理器一概不登记。
-/// 改开关要重启 ZXMS 才生效，运行期不热更。</para>
+    /// 改开关要重启 ZXMS 才生效，运行期不热重载。</para>
 /// </summary>
 internal static class ModuleRegistry
 {
