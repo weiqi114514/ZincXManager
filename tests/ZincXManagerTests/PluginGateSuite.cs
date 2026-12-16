@@ -207,7 +207,7 @@ public static class PluginGateSuite
             "需要 zxm >=1.0.0，当前 " + PluginManifest.HostVersion);
         Expect(r, "zxm 上限低于宿主", Json(zxm: "\">=0.1.0 <0.5.0\""), PluginErrors.VersionMismatch,
             "需要 zxm >=0.1.0 <0.5.0，当前 " + PluginManifest.HostVersion);
-        Expect(r, "zxm 精确写成宿主版本", Json(zxm: "\"0.5.0\""), string.Empty, null);
+        Expect(r, "zxm 精确写成宿主版本", Json(zxm: "\"" + PluginManifest.HostVersion + "\""), string.Empty, null);
         Expect(r, "zxm 写成两段", Json(zxm: "\"0.5\""), PluginErrors.VersionMismatch,
             "zxm 写法不认识（只支持 0.5.0 / >=0.5.0 / >=0.5.0 <1.0.0）：0.5");
         Expect(r, "zxm 区间含宿主版本", Json(zxm: "\">=0.5.0 <1.0.0\""), string.Empty, null);

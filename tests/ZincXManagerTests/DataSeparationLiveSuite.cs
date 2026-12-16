@@ -30,12 +30,12 @@ public static class DataSeparationLiveSuite
     /// <summary>本端版本:注册 / 登录按新客户端形态带版本段,不写死版本号。</summary>
     private static readonly string SelfVersion = ReadSelfVersion();
 
-    /// <summary>从程序集读 InformationalVersion(形如 b0.5.0,SourceLink 的 +提交哈希要切掉)。</summary>
+    /// <summary>从程序集读 InformationalVersion(形如 b0.5.1,SourceLink 的 +提交哈希要切掉)。</summary>
     private static string ReadSelfVersion()
     {
         var attr = (System.Reflection.AssemblyInformationalVersionAttribute?)Attribute.GetCustomAttribute(
             typeof(DataSeparationLiveSuite).Assembly, typeof(System.Reflection.AssemblyInformationalVersionAttribute));
-        var raw = attr?.InformationalVersion ?? "";   //形如 b0.5.0 或 b0.5.0+提交哈希
+        var raw = attr?.InformationalVersion ?? "";   //形如 b0.5.1 或 b0.5.1+提交哈希
         var plus = raw.IndexOf('+');
         return plus > 0 ? raw[..plus] : raw;
     }

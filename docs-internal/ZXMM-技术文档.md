@@ -1,6 +1,6 @@
 # ZXMM 模组端技术文档
 
-> 适用版本：ZXMM **b0.5.0**（toml 机器版 `0.5.0`）/ MC **1.21.1** / NeoForge **21.1.264** / JDK **21**
+> 适用版本：ZXMM **b0.5.1**（toml 机器版 `0.5.1`）/ MC **1.21.1** / NeoForge **21.1.264** / JDK **21**
 > 最后更新：2026-10-25（全链路修 bug + 实机验证后定稿，基线：回归 2233 通过 / 0 失败 / 48 套件，取自 `_qa\regression-20261213-2057.log`）
 > 基线复跑：`cd tests\ZincXManagerTests` → `dotnet run -c Debug`（先设 `$env:ZXM_LIC_PASS`），末行应为 `合计:通过 2233 / 失败 0   套件 48`；`_qa\` 不入库（`.gitignore:386`），路径仅供本仓读者核对。
 
@@ -45,7 +45,7 @@ ZXMM 是跑在 **Minecraft 服务端**里的模组，是整条链路里唯一接
 
 ## 3. 部署
 
-1. 把 `ZXMM-b0.5.0.jar` 放进**服务端**的 `mods/`（客户端不需要装）。（这是自己构建得到的产物名；官网下载包名以官网为准）
+1. 把 `ZXMM-b0.5.1.jar` 放进**服务端**的 `mods/`（客户端不需要装）。（这是自己构建得到的产物名；官网下载包名以官网为准）
 2. 启动一次，生成 `config/zxmm.properties`（见 §4）。
 3. 在 ZXMS 的 `config.ini` 里配两个键：
 
@@ -59,7 +59,7 @@ ZXMM 是跑在 **Minecraft 服务端**里的模组，是整条链路里唯一接
 启动日志应看到：
 
 ```
-[ZXMM] 已加载 b0.5.0，专用通道 127.0.0.1:21200，校验开，令牌未启用，控制台桥接，断链拒绝登录
+[ZXMM] 已加载 b0.5.1，专用通道 127.0.0.1:21200，校验开，令牌未启用，控制台桥接，断链拒绝登录
 [ZXMM] 与 ZXMS 的专用通道已启动，监听 127.0.0.1:21200，令牌未启用
 [ZXMM] ZXMS 已连上专用通道: /127.0.0.1:xxxxx        ← ZXMS 连进来时
 ```
@@ -193,11 +193,11 @@ ZXMM 是跑在 **Minecraft 服务端**里的模组，是整条链路里唯一接
 
 | 位置 | 要求 |
 |---|---|
-| `neoforge.mods.toml` 的 `version` | **`0.5.0`**（纯数字。写成 `b0.5.0` 会崩服——唯一例外） |
-| `neoforge.mods.toml` 的 `displayName` | 含 **`b0.5.0`**（用户可见） |
-| `build.gradle` 的 `version` | **`b0.5.0`**（决定产物名 `ZXMM-b0.5.0.jar`，用户可见） |
-| 代码里的版本常量 | `ZxmmMod.VERSION = "b0.5.0"`，启动日志用它；改版本要改 build.gradle 的 version、toml 的 version 与 displayName、ZxmmMod.VERSION，共 3 个文件 4 处 |
-| 产物 | `build/libs/ZXMM-b0.5.0.jar`（约 40 KB） |
+| `neoforge.mods.toml` 的 `version` | **`0.5.1`**（纯数字。写成 `b0.5.1` 会崩服——唯一例外） |
+| `neoforge.mods.toml` 的 `displayName` | 含 **`b0.5.1`**（用户可见） |
+| `build.gradle` 的 `version` | **`b0.5.1`**（决定产物名 `ZXMM-b0.5.1.jar`，用户可见） |
+| 代码里的版本常量 | `ZxmmMod.VERSION = "b0.5.1"`，启动日志用它；改版本要改 build.gradle 的 version、toml 的 version 与 displayName、ZxmmMod.VERSION，共 3 个文件 4 处 |
+| 产物 | `build/libs/ZXMM-b0.5.1.jar`（约 40 KB） |
 | 依赖 | `modId="neoforge" versionRange="[21.1.0,)"`；`modId="minecraft" versionRange="[1.21.1,1.22)"`；`side=SERVER` |
 | modid 三处一致 | `gradle.properties` 的 `mod_id`、`@Mod(ZxmmMod.MODID)`、`neoforge.mods.toml` 的 `modId` |
 
@@ -205,10 +205,10 @@ ZXMM 是跑在 **Minecraft 服务端**里的模组，是整条链路里唯一接
 
 | 场合 | 写什么 | 说明 |
 |---|---|---|
-| 用户能看到的：界面 / 启动日志 / 产物名 / `displayName` | **`b0.5.0`** | 用户侧必须显示完整版本号 |
-| `neoforge.mods.toml` 的 `version` | `0.5.0` | 纯数字硬要求，写 b 会崩服 |
-| C# 三端对照 | `<Version>` = `0.5.0`、`<FileVersion>` = `0.5.0.0`、`<InformationalVersion>` = `b0.5.0` | 同一条规则的另一半 |
-| 启动日志 | `[ZXMM] 已加载 b0.5.0，专用通道 127.0.0.1:21200，校验开，令牌未启用，控制台桥接，断链拒绝登录` | 由 `ZxmmMod.VERSION` 提供 |
+| 用户能看到的：界面 / 启动日志 / 产物名 / `displayName` | **`b0.5.1`** | 用户侧必须显示完整版本号 |
+| `neoforge.mods.toml` 的 `version` | `0.5.1` | 纯数字硬要求，写 b 会崩服 |
+| C# 三端对照 | `<Version>` = `0.5.1`、`<FileVersion>` = `0.5.1.0`、`<InformationalVersion>` = `b0.5.1` | 同一条规则的另一半 |
+| 启动日志 | `[ZXMM] 已加载 b0.5.1，专用通道 127.0.0.1:21200，校验开，令牌未启用，控制台桥接，断链拒绝登录` | 由 `ZxmmMod.VERSION` 提供 |
 
 构建：`gradlew.bat build`（JDK 21，`org.gradle.java.home=G:/jdk21`）。
 本机无代理时 `maven.neoforged.net` 会卡在 `:createMinecraftArtifacts`，按 `gradle.properties` 注释开代理。
