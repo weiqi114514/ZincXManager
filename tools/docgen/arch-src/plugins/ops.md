@@ -35,7 +35,7 @@ description: 面向服主：插件放哪、怎么开关、命令与状态文案�
 | 装（重启） | 把 `xxx.zip` 或目录 `xxx/` 放进 `plugins/`，重启 ZXMS |
 | 装（不重启） | 包放进 `plugins/` 后敲 `reload`，全量重扫会重新枚举目录 |
 | 改源码看效果 | 目录形态改完 `.cs` 敲 `reload <id>`，包要 `hotReload: true` |
-| 升级 | 换包 + `reload <id>`（或 `reload`）。宿主读完包立刻关句柄，覆盖文件本身没有锁 |
+| 升级 | 换包 + `reload <id>`（或 `reload`）；仅 `hotReload: true` 的插件可在运行期升级，`false` 要重启 ZXMS。宿主读完包立刻关句柄，覆盖文件本身没有锁 |
 | 卸载 | `plugins disable <id>`（运行期，留状态行）或移出 `plugins/` + 重启（什么都不留） |
 
 同 id 多份一律全拒：按清单的 `id` 判，不管形态组合，关着的那份也算出现。报 `E103` 并点名每一份，一个都不进——想只留一份就先删掉多余的包。
@@ -50,7 +50,7 @@ description: 面向服主：插件放哪、怎么开关、命令与状态文案�
 | `plugins info <id>` | 八项：名称（名称优先，后跟 id）、简介、版本、加载器版本、热重载、前置、后置、包含库 |
 | `plugins mem` | 列占着内存的插件与体积，末行合计；已关闭但没回收的行尾带 `⚠ 已关闭但未回收` |
 | `plugins errors` | 最近 20 条失败记录，每条带码、中文名、位置、源码行与说明 |
-| `reload` | 全量重扫：卸掉全部再重新发现 |
+| `reload` | 全量重扫：`hotReload` 为 false 的跳过重载并报 info，其余卸掉再重新发现 |
 | `reload <id>` | 只重编重载一个，先编后卸；任一步失败都「旧实例继续服役」 |
 | `plugins disable <id>` | 当场关闭，并沿 `requires` 级联停下游 |
 | `plugins disable <id> -f` | 强制关：跳过作者的 `Exit` / `Dispose` / `Track`，直接卸装配上下文 |
@@ -89,7 +89,7 @@ description: 面向服主：插件放哪、怎么开关、命令与状态文案�
 
 ## 六、热重载与级联 {#p-ops-6}
 
-1. `hotReload` 只管**加法**：为 `false` 时 `reload <id>` 与 `plugins enable` 直接拒，包不动、状态不变，提示「请重启 ZXMS」。
+1. `hotReload` 只管**加法**：为 `false` 时 `reload <id>` 与 `plugins enable` 直接拒，包不动、状态不变，提示「请重启 ZXMS」；裸 `reload` 跳过它（已运行实例保持运行），并报一条 info：`[plugin] {id} 已跳过重载：hotReload 为 false，不允许热重载`。
 2. **减法不受限**：`plugins disable` 不读 `hotReload`，为 `false` 的包照样关得掉——这正是它的用途。
 3. 级联两向：关前置 → 沿 `requires` 把下游逐个停下，落「临时禁用：上游已关闭」；启用前置 → 一次拓扑传播，把因此可用的下游重新拉起。
 4. 声明顺序不决定加载顺序：拓扑分层，同层按 id 字典序。依赖判定只存内存，一个字都不落盘。

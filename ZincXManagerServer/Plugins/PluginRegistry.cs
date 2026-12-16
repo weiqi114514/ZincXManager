@@ -162,7 +162,7 @@ internal static class PluginRegistry
     /// 已有调用点直接调它（测试二十多处），只靠调用方判，多一个调用点就能把插件装进本该没有插件系统的进程。
     /// 模块关着 / 半加载时一个字节都不碰，也不改 <c>_started</c>，模块后来打开仍可正常启动。
     /// </remarks>
-    internal static bool StartAt(string pluginRoot)
+    internal static bool StartAt(string pluginRoot, HashSet<string>? keepHotReloadOff = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(pluginRoot);
 
@@ -200,6 +200,11 @@ internal static class PluginRegistry
         Dictionary<string, PluginGateResult> packages = DiscoverPackages(pluginRoot, out _, out var failures);
         foreach ((string id, string code, string detail) in failures)
         {
+            if (IsPreservedHotReloadOff(id, keepHotReloadOff))
+            {
+                continue;
+            }
+
             MarkRejected(id, code, detail);
         }
 
@@ -207,6 +212,22 @@ internal static class PluginRegistry
         HashSet<string> closed = SnapshotClosedZipIds();
         foreach ((string id, PluginGateResult gate) in packages)
         {
+            if (IsPreservedHotReloadOff(id, keepHotReloadOff))
+            {
+                PluginManifest? keptManifest;
+                lock (_gate)
+                {
+                    _manifests.TryGetValue(id, out keptManifest);
+                }
+
+                if (keptManifest is not null)
+                {
+                    manifests.Add(keptManifest);
+                }
+
+                continue;
+            }
+
             ApplyGate(id, gate);
             if (!gate.Passed) continue;
 
@@ -247,9 +268,14 @@ internal static class PluginRegistry
         PluginCompiler compiler = new(pluginRoot);
         // Discover → Warmup → Load：先把能编的都并发编好（含写缓存），再按拓扑序逐个 Load。
         // 预热失败不拦启动，失败结果照样进表，Launch 拿到就按自己的失败路径落状态，不再重复编一次。
-        Dictionary<string, PluginCompileResult> warmed = Warmup(compiler, graph.Order);
+        Dictionary<string, PluginCompileResult> warmed = Warmup(compiler, graph.Order, keepHotReloadOff);
         foreach (string id in graph.Order)
         {
+            if (keepHotReloadOff is not null && keepHotReloadOff.Contains(id))
+            {
+                continue;
+            }
+
             Launch(compiler, id, warmed);
         }
 
@@ -267,7 +293,7 @@ internal static class PluginRegistry
     /// 注入面按「包里还有没有前置」判，不按「前置进没进」判：消费者比生产者先进不了，
     /// 但注入的是前置包里的契约原文，与前置在不在运行无关，编出来的字节一模一样。
     /// </remarks>
-    private static Dictionary<string, PluginCompileResult> Warmup(PluginCompiler compiler, IReadOnlyList<string> order)
+    private static Dictionary<string, PluginCompileResult> Warmup(PluginCompiler compiler, IReadOnlyList<string> order, HashSet<string>? keepHotReloadOff = null)
     {
         var warmed = new Dictionary<string, PluginCompileResult>(StringComparer.Ordinal);
         // 预热期间没有任何宿主进入，只有物理关闭会挡注入面：这一遍就是「开的包全预热」
@@ -276,6 +302,11 @@ internal static class PluginRegistry
 
         foreach (string id in order)
         {
+            if (keepHotReloadOff is not null && keepHotReloadOff.Contains(id))
+            {
+                continue;
+            }
+
             PluginManifest manifest;
             PluginSource source;
             string manifestPath;
@@ -360,13 +391,25 @@ internal static class PluginRegistry
     /// <remarks>启用判据同 <see cref="Start"/>：模块关闭时从未启动，Stop 只做清空，不碰模块状态。</remarks>
     internal static void Stop() => Stop(preserveClosed: false);
 
-    private static void Stop(bool preserveClosed)
+    /// <summary>停止并卸载全部插件。</summary>
+    /// <param name="preserveClosed">true 时保留目录形态关闭标记与残留账目。</param>
+    private static void Stop(bool preserveClosed) => Stop(preserveClosed, keepIds: null);
+
+    /// <summary>停止并卸载指定插件；<paramref name="keepIds"/> 里的 id 保留宿主与全部内存账目。</summary>
+    /// <param name="preserveClosed">true 时保留目录形态关闭标记与残留账目。</param>
+    /// <param name="keepIds">hotReload 为 false 的插件：裸 reload 时原样留在运行表里。</param>
+    private static void Stop(bool preserveClosed, HashSet<string>? keepIds)
     {
         lock (_gate)
         {
             for (int i = _hosts.Count - 1; i >= 0; i--)
             {
                 PluginHost host = _hosts[i];
+                if (keepIds is not null && keepIds.Contains(host.Id))
+                {
+                    continue;
+                }
+
                 PluginLoadContext? context = host.LoadContext; // Exit 之后取不到，先在退出前抓住
                 long bytes = host.ImageBytes;
                 try
@@ -394,23 +437,23 @@ internal static class PluginRegistry
                 }
             }
 
-            _hosts.Clear();
-            _startOrder.Clear();
-            _states.Clear();
-            _manifests.Clear();
-            _sources.Clear();
-            _gates.Clear();
-            _declared.Clear();
-            _declTexts.Clear();
-            _declNamespaces.Clear();
+            _hosts.RemoveAll(host => keepIds is null || !keepIds.Contains(host.Id));
+            _startOrder.RemoveAll(id => keepIds is null || !keepIds.Contains(id));
+            _states.RemoveAll(state => keepIds is null || !keepIds.Contains(state.Id));
+            RemoveKeysNotKept(_manifests, keepIds);
+            RemoveKeysNotKept(_sources, keepIds);
+            RemoveKeysNotKept(_gates, keepIds);
+            RemoveKeysNotKept(_declared, keepIds);
+            RemoveKeysNotKept(_declTexts, keepIds);
+            RemoveKeysNotKept(_declNamespaces, keepIds);
+            RemoveKeysNotKept(_loadContexts, keepIds);
+            RemoveKeysNotKept(_imageSizes, keepIds);
             if (!preserveClosed)
             {
                 _closedInMemory.Clear();
                 _closedZipSources.Clear();
             }
 
-            _loadContexts.Clear();
-            _imageSizes.Clear(); // 体积跟着装配上下文走：一起清，免得重扫后拿旧包的字节数算合计
             if (preserveClosed)
             {
                 // ReloadAll 走这条：残留账目必须跨过 Stop，否则重扫一次就把旧实例的账抹干净了
@@ -426,6 +469,36 @@ internal static class PluginRegistry
         }
     }
 
+    /// <summary>删除字典里不在保留集合中的键；<paramref name="keepIds"/> 为 null 时清空。</summary>
+    private static void RemoveKeysNotKept<TValue>(Dictionary<string, TValue> values, HashSet<string>? keepIds)
+    {
+        if (keepIds is null)
+        {
+            values.Clear();
+            return;
+        }
+
+        foreach (string key in values.Keys.ToArray())
+        {
+            if (!keepIds.Contains(key))
+            {
+                values.Remove(key);
+            }
+        }
+    }
+    /// <summary>该 id 是否属于裸 reload 要原样保留的 hotReload=false 运行实例。</summary>
+    private static bool IsPreservedHotReloadOff(string id, HashSet<string>? keepHotReloadOff)
+    {
+        if (keepHotReloadOff is null || !keepHotReloadOff.Contains(id))
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            return TryFindHostLocked(id) is not null;
+        }
+    }
     /// <summary>注册 plugins 命令，由接线方在装配命令表时调用。</summary>
     /// <param name="cmd">命令表。</param>
     /// <remarks>
@@ -537,6 +610,7 @@ internal static class PluginRegistry
     }
 
     /// <summary>全量重扫：先 Stop 再按登记的根目录重新 StartAt，依赖级联由启动顺序自然完成。</summary>
+    /// <summary>全量重扫：hotReload=false 的运行实例原样保留，其余插件先 Stop 再按登记根目录 StartAt。</summary>
     /// <remarks>
     /// <c>_started</c> 会把重复启动挡回去，所以必须先 Stop；根目录在 Stop 之前取出，Stop 之后就地重算。
     /// </remarks>
@@ -549,9 +623,17 @@ internal static class PluginRegistry
         }
 
         string root;
+        HashSet<string> skipped = new(StringComparer.Ordinal);
         lock (_gate)
         {
             root = _root;
+            foreach ((string id, PluginManifest manifest) in _manifests)
+            {
+                if (!manifest.HotReload)
+                {
+                    skipped.Add(id);
+                }
+            }
         }
 
         if (string.IsNullOrEmpty(root))
@@ -560,8 +642,15 @@ internal static class PluginRegistry
             return;
         }
 
-        Stop(preserveClosed: true);
-        if (!StartAt(root))
+        List<string> skippedIds = new(skipped);
+        skippedIds.Sort(StringComparer.Ordinal);
+        foreach (string id in skippedIds)
+        {
+            Logger.Log(LogLevel.Info, $"[plugin] {id} 已跳过重载：hotReload 为 false，不允许热重载");
+        }
+
+        Stop(preserveClosed: true, skipped);
+        if (!StartAt(root, skipped))
         {
             Logger.Log(LogLevel.Warning, "[plugin] 重扫未执行：插件系统已经在运行");
             return;
@@ -579,7 +668,6 @@ internal static class PluginRegistry
 
         PrintStatus();
     }
-
     /// <summary>重扫磁盘后重载指定插件，先恢复可用的前置。</summary>
     private static void ReloadOne(string id)
     {

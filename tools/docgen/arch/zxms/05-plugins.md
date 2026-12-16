@@ -223,7 +223,7 @@
 | `plugins info <id>` | 单个插件详情 |
 | `plugins mem` | 当前被占用的内存 |
 | `plugins errors` | 最近失败记录 |
-| `reload` | 全量重扫：先停后起，不检查 `hotReload`（`hotReload=false` 的也重启）；已关闭的保持关闭 |
+| `reload` | 全量重扫：`hotReload` 为 false 的运行实例跳过重载并报 info，其余先停后起；已关闭的保持关闭 |
 | `reload <id>` | 重载指定插件 |
 | `plugins disable <id>` | 关闭，物理改名为 `.dis` |
 | `plugins disable <id> -f` | 强制关闭，跳过退出钩子 |
@@ -249,6 +249,6 @@
 - 已关闭但未回收的醒目显示 `⚠ 已关闭但未回收`。
 - 一个都不占内存：`[plugin] 没有占着内存的插件`：`:999`。
 
-`reload <id>` 被拒的文案：`[plugin] 该插件不允许热重载（{id} 的 plugin.json 里 hotReload 为 false），请重启 ZXMS`：`:621`。`hotReload` 门禁只限 `reload <id>` 与 `plugins enable <id>`；裸 `reload` 是全量重扫，不受 `hotReload` 限制。`hotReload=false` 时 `reload <id>` 与 `plugins enable <id>` 都会被拒；关闭与强制关闭不受限；裸 `reload` 例外，会把它一起重启。开关与热重载的两套规则见 [插件运维文档](../plugins/ops.md)。
+`reload <id>` 被拒的文案：`[plugin] 该插件不允许热重载（{id} 的 plugin.json 里 hotReload 为 false），请重启 ZXMS`：`:621`。`hotReload` 门禁作用于裸 `reload`、`reload <id>` 与 `plugins enable <id>`：`hotReload=false` 时后两者直接拒，裸 `reload` 逐个检查后跳过它并报一条 info：`[plugin] {id} 已跳过重载：hotReload 为 false，不允许热重载`，已运行的实例保持运行；关闭与强制关闭不受限。开关与热重载的两套规则见 [插件运维文档](../plugins/ops.md)。
 
 `plugins disable <id>` 关闭成功后日志写 `物理关闭：包已改名为 .dis`：`:1233`。

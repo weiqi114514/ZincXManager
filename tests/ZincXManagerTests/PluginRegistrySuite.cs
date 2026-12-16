@@ -47,6 +47,7 @@ public static class PluginRegistrySuite
             WaitingDeps(r, root, marker);
             ProductionProxyWiring(r, root, marker);
             ReloadAllRescans(r, root, marker);
+            ReloadAllHotReloadGate(r, root, marker);
             ReloadOneFailsKeepsOld(r, root, marker);
             HotReloadGate(r, root, marker);
             DisableCascadeAndEnable(r, root, marker);
@@ -457,7 +458,7 @@ public static class PluginRegistrySuite
     private static void ReloadAllRescans(SuiteResult r, string root, string marker)
     {
         string pluginRoot = Path.Combine(root, "reload-all-root");
-        WritePlugin(pluginRoot, "alpha", "alpha", requires: null, version: "1.0.0");
+        WritePlugin(pluginRoot, "alpha", "alpha", requires: null, version: "1.0.0", hotReload: true);
         if (File.Exists(marker)) File.Delete(marker);
 
         bool started = PluginRegistry.StartAt(pluginRoot);
@@ -483,6 +484,72 @@ public static class PluginRegistrySuite
         PluginRegistry.Stop();
     }
 
+    /// <summary>裸 reload 逐个检查 hotReload：false 跳过并报 info，true 正常重载，三种组合都覆盖。</summary>
+    /// <param name="r">总表。</param>
+    /// <param name="root">本轮临时根目录。</param>
+    /// <param name="marker">标记文件路径。</param>
+    private static void ReloadAllHotReloadGate(SuiteResult r, string root, string marker)
+    {
+        string allowedRoot = Path.Combine(root, "reload-all-allowed-root");
+        WritePlugin(allowedRoot, "allowone", "allowone", requires: null, version: "1.0.0", hotReload: true);
+        WritePlugin(allowedRoot, "allowtwo", "allowtwo", requires: null, version: "1.0.0", hotReload: true);
+        if (File.Exists(marker)) File.Delete(marker);
+        r.Add("裸 reload 全允许：StartAt 返回 true", PluginRegistry.StartAt(allowedRoot), DescribeAll());
+        string allowedOutput = RunCommand("reload");
+        r.Add("裸 reload 全允许：两个插件都重载（Enter 各 2 次、Exit 各 1 次）",
+            CountOf(ReadLines(marker), "enter allowone") == 2 && CountOf(ReadLines(marker), "exit allowone") == 1
+            && CountOf(ReadLines(marker), "enter allowtwo") == 2 && CountOf(ReadLines(marker), "exit allowtwo") == 1,
+            string.Join(" | ", ReadLines(marker)));
+        r.Add("裸 reload 全允许：输出没有跳过热重载的提示",
+            !allowedOutput.Contains("已跳过重载", StringComparison.Ordinal), Tail(allowedOutput));
+        r.Note("[实测] 裸 reload 全允许 " + Tail(allowedOutput));
+        PluginRegistry.Stop();
+
+        string mixedRoot = Path.Combine(root, "reload-all-mixed-root");
+        WritePlugin(mixedRoot, "onep", "onep", requires: null, version: "1.0.0", hotReload: true);
+        WritePlugin(mixedRoot, "offp", "offp", requires: null, version: "1.0.0", hotReload: false);
+        if (File.Exists(marker)) File.Delete(marker);
+        r.Add("裸 reload 部分不允许：StartAt 返回 true 且两个都运行",
+            PluginRegistry.StartAt(mixedRoot) && PluginRegistry.Hosts.Count == 2 && AllRunning(), DescribeAll());
+        PluginHost? keptHost = PluginRegistry.Hosts.SingleOrDefault(host => host.Id == "offp");
+        string mixedOutput = RunCommand("reload");
+        PluginHost? hostAfter = PluginRegistry.Hosts.SingleOrDefault(host => host.Id == "offp");
+        r.Add("裸 reload 部分不允许：允许的插件重载（Enter 2 次、Exit 1 次）",
+            CountOf(ReadLines(marker), "enter onep") == 2 && CountOf(ReadLines(marker), "exit onep") == 1,
+            string.Join(" | ", ReadLines(marker)));
+        r.Add("裸 reload 部分不允许：不允许的插件没重载（Enter 仍 1 次、Exit 0 次）",
+            CountOf(ReadLines(marker), "enter offp") == 1 && CountOf(ReadLines(marker), "exit offp") == 0,
+            string.Join(" | ", ReadLines(marker)));
+        r.Add("裸 reload 部分不允许：不允许的插件仍是运行中且宿主对象未换",
+            FindState("offp")?.Kind == PluginStateKind.Running && keptHost is not null && ReferenceEquals(keptHost, hostAfter),
+            DescribeAll());
+        r.Add("裸 reload 部分不允许：输出有 offp 的 info 跳过原因",
+            mixedOutput.Contains("[plugin] offp 已跳过重载：hotReload 为 false，不允许热重载", StringComparison.Ordinal)
+            && !mixedOutput.Contains("[plugin] onep 已跳过重载", StringComparison.Ordinal), Tail(mixedOutput));
+        r.Note("[实测] 裸 reload 部分不允许 " + Tail(mixedOutput));
+        PluginRegistry.Stop();
+
+        string noneRoot = Path.Combine(root, "reload-all-none-root");
+        WritePlugin(noneRoot, "noone", "noone", requires: null, version: "1.0.0", hotReload: false);
+        WritePlugin(noneRoot, "notwo", "notwo", requires: null, version: "1.0.0", hotReload: false);
+        if (File.Exists(marker)) File.Delete(marker);
+        r.Add("裸 reload 全不允许：StartAt 返回 true 且两个都运行",
+            PluginRegistry.StartAt(noneRoot) && PluginRegistry.Hosts.Count == 2 && AllRunning(), DescribeAll());
+        string noneOutput = RunCommand("reload");
+        r.Add("裸 reload 全不允许：两个插件都没重载（Enter 各 1 次、Exit 0 次）",
+            CountOf(ReadLines(marker), "enter noone") == 1 && CountOf(ReadLines(marker), "exit noone") == 0
+            && CountOf(ReadLines(marker), "enter notwo") == 1 && CountOf(ReadLines(marker), "exit notwo") == 0,
+            string.Join(" | ", ReadLines(marker)));
+        r.Add("裸 reload 全不允许：两个插件仍运行且没报命令失败",
+            PluginRegistry.Hosts.Count == 2 && AllRunning()
+            && !noneOutput.Contains("命令失败", StringComparison.Ordinal), Tail(noneOutput));
+        r.Add("裸 reload 全不允许：两个插件各有一条 info 跳过原因",
+            noneOutput.Contains("[plugin] noone 已跳过重载：hotReload 为 false，不允许热重载", StringComparison.Ordinal)
+            && noneOutput.Contains("[plugin] notwo 已跳过重载：hotReload 为 false，不允许热重载", StringComparison.Ordinal),
+            Tail(noneOutput));
+        r.Note("[实测] 裸 reload 全不允许 " + Tail(noneOutput));
+        PluginRegistry.Stop();
+    }
     /// <summary>⑫ reload 带 id：源码改坏后编译失败，旧实例继续服役（不卸载、不重进）。</summary>
     /// <param name="r">总表。</param>
     /// <param name="root">本轮临时根目录。</param>
