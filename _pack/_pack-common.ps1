@@ -89,7 +89,7 @@ function Get-ProjectInformationalVersion([string]$projectPath) {
     return ($m.Groups[1].Value -replace '\+.*$', '').Trim()
 }
 
-# 返回 @{ Version='b0.5.1'; Numeric='0.5.1'; Drift=@(...) }
+# 返回 @{ Version='b0.5.0'; Numeric='0.5.0'; Drift=@(...) }
 function Resolve-ZxmVersion {
     param([string]$Override)
 

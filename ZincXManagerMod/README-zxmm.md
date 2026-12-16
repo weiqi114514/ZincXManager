@@ -94,7 +94,7 @@ repositories {
 org.gradle.java.home=G:/jdk21
 ```
 
-然后 `gradlew build`，产物在 `build/libs/ZXMM-b0.5.1.jar`，丢进服务端 `mods/` 即可。
+然后 `gradlew build`，产物在 `build/libs/ZXMM-b0.5.0.jar`，丢进服务端 `mods/` 即可。
 
 > 如果 Gradle 还去连 `maven.neoforged.net` 超时，可以在 `gradle.properties` 里配代理（`systemProp.http.proxyHost` / `systemProp.http.proxyPort`），或者给 Gradle 全局 init 脚本里加同一个镜像。
 

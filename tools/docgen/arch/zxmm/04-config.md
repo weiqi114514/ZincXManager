@@ -74,21 +74,21 @@ ZXMS 通过 `config` 方法让模组改文件（`ZxmmApi.java:274-286`）。
 | JDK | 21 | `build.gradle:7` |
 | NeoForge | 21.1.264 | `build.gradle:11` |
 | moddev 插件 | 2.0.78 | `build.gradle:3` |
-| 用户可见版本 | `b0.5.1` | `build.gradle:34` |
-| 机器版 | `0.5.1` | `neoforge.mods.toml:9` |
+| 用户可见版本 | `b0.5.0` | `build.gradle:34` |
+| 机器版 | `0.5.0` | `neoforge.mods.toml:9` |
 
 Maven 有四个源：两个国内 bmclapi 镜像、Mojang 库站、Maven Central（`build.gradle:28-31`）。插件仓单独配在 `settings.gradle:1-6`，含 `gradlePluginPortal()`。
 
 `maven.neoforged.net` 上没有镜像的两个包要代理才拉得到（`build.gradle:25-26`）。
 
-`mods.toml` 的 `version` 必须纯数字。写 `b0.5.1` 会让 FML 解析失败，服务端直接崩（`neoforge.mods.toml:8-9`）。
+`mods.toml` 的 `version` 必须纯数字。写 `b0.5.0` 会让 FML 解析失败，服务端直接崩（`neoforge.mods.toml:8-9`）。
 
 用户看到的版本由 `displayName` 与启动日志给（`neoforge.mods.toml:10`）。
 
 部署两步：
 
 1. 执行 `gradlew build`。
-2. 把 `build\libs\ZXMM-b0.5.1.jar` 放进服务端的 `mods\`。
+2. 把 `build\libs\ZXMM-b0.5.0.jar` 放进服务端的 `mods\`。
 
 `gradlew runServer` 用 `classes` 目录当模组（`build.gradle:12-15`）。
 

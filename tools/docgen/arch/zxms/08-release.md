@@ -10,12 +10,12 @@
 
 | 位置 | 字段 | 当前值 | 来源 |
 | --- | --- | --- | --- |
-| `ZincXManagerServer.csproj:7-9` | `Version` / `FileVersion` / `InformationalVersion` | `0.5.1` / `0.5.1.0` / `b0.5.1` | 主仓，版本源头 |
+| `ZincXManagerServer.csproj:7-9` | `Version` / `FileVersion` / `InformationalVersion` | `0.5.0` / `0.5.0.0` / `b0.5.0` | 主仓，版本源头 |
 | 其余 6 个 csproj | 同上三字段 | 同上 | 手改 |
-| `neoforge.mods.toml:9` | `version` | `0.5.1` | 手改，必须纯数字 |
-| `neoforge.mods.toml:10` | `displayName` | `ZincXManager 登录验证 (ZXMM) b0.5.1` | 手改，带 `b` 前缀 |
+| `neoforge.mods.toml:9` | `version` | `0.5.0` | 手改，必须纯数字 |
+| `neoforge.mods.toml:10` | `displayName` | `ZincXManager 登录验证 (ZXMM) b0.5.0` | 手改，带 `b` 前缀 |
 
-三个字段都在 csproj 里手写：`Version` 为 `0.5.1`、`FileVersion` 为 `0.5.1.0`、`InformationalVersion` 为 `b0.5.1`（见上表）。打包脚本只读 `InformationalVersion`：`Get-ProjectInformationalVersion`（`_pack-common.ps1:84-90`）只匹配该元素，不读 `Version` 与 `FileVersion`；`Resolve-ZxmVersion` 在 `_pack-common.ps1:122` 用 `$numeric = $version -replace '^[a-z]+',''` 从 `b0.5.1` 得到数值版 `0.5.1`，只用于打包日志（`_pack-zip.ps1:174`）。
+字段格式在 `_pack-common.ps1:84-90`：`Version` 与 `FileVersion` 是去掉前导字母的数字版（`b0.5.0` → `0.5.0`），`InformationalVersion` 原样保留 `b` 前缀。
 
 模组另有两道检查：`_pack-zxmm.ps1:32-46` 比对 `build.gradle` 的 `version`；`neoforge.mods.toml` 的 `version` 不是纯数字就告警「NeoForge 会拒绝加载」（`:48-54`）。`neoforge.mods.toml:8` 的注释写明：写 `b0.1.0` 会崩服。
 

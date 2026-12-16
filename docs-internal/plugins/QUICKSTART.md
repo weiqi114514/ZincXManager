@@ -81,7 +81,7 @@ public sealed class HelloPlugin : IZxmPlugin
 2. 控制台敲 `reload hello`。
 3. 日志出现 `[plugin:hello] hello again`，旧实例被卸载。
 
-`reload <id>`（如上面的 `reload hello`）才要求清单里 `hotReload` 为 `true`；写成 `false` 的插件敲 `reload hello` 会被拒；改完要么重启 ZXMS，要么敲裸 `reload` 全量重扫（不检查 `hotReload`，会把它一起重启并加载改后的代码）。
+`reload` 要求清单里 `hotReload` 为 `true`。写成 `false` 的插件改完只能重启 ZXMS 才生效。
 
 ## 五、没出现「运行中」先看这三处
 
