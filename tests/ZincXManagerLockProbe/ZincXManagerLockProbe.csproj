@@ -10,9 +10,9 @@
     <AssemblyName>ZincXManagerLockProbe</AssemblyName>
     <RootNamespace>ZincXManagerLockProbe</RootNamespace>
     <InvariantGlobalization>true</InvariantGlobalization>
-    <Version>0.5.1</Version>
-    <FileVersion>0.5.1.0</FileVersion>
-    <InformationalVersion>b0.5.1</InformationalVersion>
+    <Version>0.6.0</Version>
+    <FileVersion>0.6.0.0</FileVersion>
+    <InformationalVersion>b0.6.0</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

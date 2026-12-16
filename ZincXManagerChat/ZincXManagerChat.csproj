@@ -8,9 +8,9 @@
     <AssemblyName>ZincXManagerChat</AssemblyName>
     <RootNamespace>ZincXManagerChat</RootNamespace>
     <!-- 子服进程按需拉起它,跟 ZXMS 同一套版本号 -->
-    <Version>0.5.1</Version>
-    <FileVersion>0.5.1.0</FileVersion>
-    <InformationalVersion>b0.5.1</InformationalVersion>
+    <Version>0.6.0</Version>
+    <FileVersion>0.6.0.0</FileVersion>
+    <InformationalVersion>b0.6.0</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
 
