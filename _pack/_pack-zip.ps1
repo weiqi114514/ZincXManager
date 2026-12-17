@@ -138,6 +138,8 @@ function Copy-Fastout {
     param([string]$Product, [string]$FastName, [string]$Rid, [string]$SrcDir, $Version, [switch]$TopLevelOnly)
 
     if ($SkipFastout) { return }
+    # Fastout 每个平台只留一份解包镜像：固定取 x64（amd64），arm64 只出 zip，不覆盖同一平台目录
+    if ($Rid -like '*-arm64') { return }
     $plat = Get-PlatformDir $Rid
     $dest = Join-Path (Join-Path $script:FastRoot $FastName) $plat
     if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
