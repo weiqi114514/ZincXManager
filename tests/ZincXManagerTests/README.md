@@ -1,6 +1,6 @@
 # ZXM 全量测试（ZincXManagerTests）
 
-> C# 写的命令行回归，共 48 个套件。通过 ProjectReference 引用同仓 Shared / Server / Generator，按需起真实 ZXMS、ZXMOS、ZXMC 进程，走真实协议。
+> C# 写的命令行回归，共 49 个套件。通过 ProjectReference 引用同仓 Shared / Server / Generator，按需起真实 ZXMS、ZXMOS、ZXMC 进程，走真实协议。
 
 ## 怎么跑
 
@@ -10,13 +10,13 @@
 4. 单套件：`dotnet run -c Debug --no-build -- --only 46`；子集：`dotnet run -c Debug --no-build -- --only 45,46,47`。
 5. 看总表末行「合计:通过 N / 失败 M　套件 K」。
 
-退出码（`Program.cs:21`、`:1397`）：
+退出码（`Program.cs:21`、`:1402`）：
 
 | 码 | 含义 |
 |---|---|
 | 0 | 全部通过 |
 | 1 | 至少一条失败（Fatal 也计一条） |
-| 2 | `--only` 参数缺失或套件号越界（`Program.cs:1425-1429`、`:1445-1456`） |
+| 2 | `--only` 参数缺失或套件号越界（`Program.cs:1430-1434`、`:1450-1461`） |
 
 前置条件：
 
@@ -28,10 +28,10 @@
 ## 套件注册约定
 
 - 套件号 = `Program.cs` 里 `if (SuiteFilter.Want())` 块的出现顺序，每块产出一条 `SuiteResult`。
-- `Want()` 不管执行与否都推进序号，子集编号不会串位（`Program.cs:1464-1468`）。
-- 新增套件块必须同步 `SuiteFilter.TotalSuites`（当前 48，`Program.cs:1405`）。漏改后果：`--only` 把它判成越界（`Program.cs:1445-1449`）。
+- `Want()` 不管执行与否都推进序号，子集编号不会串位（`Program.cs:1469-1473`）。
+- 新增套件块必须同步 `SuiteFilter.TotalSuites`（当前 49，`Program.cs:1410`）。漏改后果：`--only` 把它判成越界（`Program.cs:1450-1454`）。
 - 套件显示名带编号前缀，便于总表和 `--only` 对照。
-- 子集运行会在总表前打印「（子集：第 N 套件）」（`Program.cs:1385`、`:1414`）。
+- 子集运行会在总表前打印「（子集：第 N 套件）」（`Program.cs:1390`、`:1419`）。
 
 ## 套件清单
 
@@ -85,6 +85,7 @@
 | 46 | 插件缺陷回归 | 跨文件契约 / 配置标记 / 残留账目 / 引用集；108 条，纯进程内 |
 | 47 | ZFile 锁探针 | 真 4 进程并发写、写读撕裂、外部进程持锁；20 条，进程外 exe |
 | 48 | ZFile 写入语义 | 段位边界、替换保真、编码、拒写；40 条，纯进程内 |
+| 49 | config 模式专属指令 | #help 列配置模式专属指令、#grouplist 逐行「组名 N个配置项」与 #list 一致、异常参数与退出；29 条，真起 ZXMS |
 
 ## 基础设施（Infra.cs）
 
@@ -112,8 +113,21 @@
 
 - 48 `ZFileProbeSuite`：验 ZFile 写入语义边界（段位边界 / 替换保真 / 编码 / 拒写）。临时目录 `%TEMP%\zxm-zprobe-<pid>-<ticks>`，纯进程内，不起服务端、不占端口；40 条（`ZFileProbeSuite.cs:10-27`）。
 
+## 套件 49
+
+- 49 `ConfigModeSuite`：验 ZXMS config 模式（全局配置模式，输入 `config` 进入）的专属指令 `#help` 与 `#grouplist`，真起 ZXMS 发控制台命令。默认配置进程用端口 21820、目录 `Ws\_zxt\config-mode`；关模块+半加载进程用端口 21821、目录 `Ws\_zxt\config-mode-off`，`modules=nav.friends,wd.bind,msg,fn.plugin:half`；29 条，文件 540 行（`ConfigModeSuite.cs:21-22`、`:80`、`:262-264`）。
+- 回执抓取按组件筛选：只认 `ZxmsCommands` / `CommandHandler` / `ConfigMode` 打出的回执，其他组件的后台日志（如 ZxmmApi、TcpServer、Program 等）一律跳过（`ConfigModeSuite.cs:24-27`、`:384-433`）。返工前审查席 20 次复跑有 3 次假红（回执被后台重连日志挤掉）；返工后测试席连续 20 次 `--only 49` 全绿（29 通过 / 0 失败，EXIT 0，单次约 13.7–29.4 秒）。
+- 正常链路：普通 `help` 全文抓作排版基线（首行「可用命令:」、顶层命令两空格缩进、说明列显示宽度 22、末尾空行 + 「输入 help <命令> 查看具体用法」）；`config` 进入；`#help` 正文逐字 7 行（`可用命令:` / `#grouplist` / `#help` / `#list` / `#list <分组名>` / 空行 / `输入 exitc 退出配置模式`，`ConfigModeSuite.cs:30-37`），且与普通 help 同排版（首行相同、两空格缩进、说明列显示宽度 22、末尾空行 + 尾行提示）。
+- `#grouplist` 与同次 `#list` 对照：每行 `组名 N个配置项`；组名序列 == `#list` 组头序列；每组 N == 该组 `#list` 数据行数（敏感项与只读项都算）。`#list <首组>` 只含该组头尾与数据行，不含其他组头。
+- 排序与空组独立锚点：`#grouplist` 含 `zxms` 组且排在最后；其余组顺序 == 同次 config.ini 各段首次出现顺序（`ConfigModeSuite.cs:152-161`、`:439-465`）；`#list zxms` 只解析出 1 组，数据行数 == `#grouplist` 里 `zxms N个配置项` 的 N，且 N 大于 0（`ConfigModeSuite.cs:188-201`）。
+- 异常路径：`#help extra` / `#grouplist extra` 回 Warning「用法:#help（不带参数）」「用法:#grouplist（不带参数）」且不打正文；`#grouplist` 尾随空格按无参处理，正文与正常调用逐字相同；`#nosuch` 回既有未知命令提示「[Command] 未知命令: #nosuch 输入 help 查看可用命令」；`#list 没有这个组名` 回「没有这个分组:没有这个组名（#list 看全部）」；`exitc` 退出，退出后两次 `#grouplist` 正文一致且与配置模式内一致；查询前后 config.ini 字节不变（共享读）。
+- 关模块+半加载进程：`msg` 与 `fn.plugin` 两组同时从 `#grouplist` 组名和 `#list` 组头消失；其余组序列 == 默认进程去掉 `msg`、`fn.plugin` 后逐项一致（`ConfigModeSuite.cs:294-309`）。
+- 29 条构成：默认进程 23 条 + 关模块+半加载进程 6 条。返工新增 3 条独立锚点断言（zxms 排序、config.ini 段序、`#list zxms`），删去 3 条重复断言（合计相等、掩码单独计数、默认含 msg / 关后不含），总数不变。
+- 未覆盖：无可见组时回「没有配置项」仅静态确认（`ConfigMode.cs:310`）；全程控制台指令，无 GUI 操作步骤。
+
 ## 回归基线
 
+2026-12-18 23:06 全量（返工后测试二进制）：通过 2274 / 失败 0 / 套件 49 / EXIT 0 / 约 9 分 25 秒。
 2026-12-13 20:57 全量：通过 2233 / 失败 0 / 套件 48 / EXIT 0 / 约 10 分钟。
 2026-12-13 00:16 全量：通过 2193 / 失败 0 / 套件 47 / EXIT 0 / 约 9 分钟。
 2026-12-13 00:07 同一套源码漏设 `ZXM_LIC_PASS`：2184 / 4 / 47，4 条全是套件 5 签证假失败。
@@ -125,6 +139,7 @@
 2026-12-11 21:29 全量：通过 2061 / 失败 0 / 套件 45 / EXIT 0 / 461.2 秒。
 
 以后以最近一次真实全量回归为准，别照抄旧数字。
+2233/48 为旧基线，本轮旧套件合计 2245，以最新全量 2274 为准。
 
 ## 踩过的坑（别重复）
 

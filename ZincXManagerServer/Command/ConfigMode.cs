@@ -20,6 +20,26 @@ namespace ZincXManagerServer.Command;
 /// </summary>
 internal static class ConfigMode
 {
+    /// <summary>分组清单指令的说明。</summary>
+    internal const string HelpDescGroupList = "列出全部分组及各组配置项数量";
+
+    /// <summary>配置模式帮助指令的说明。</summary>
+    internal const string HelpDescHelp = "列出配置模式下的专属指令";
+
+    /// <summary>配置项列表指令的说明。</summary>
+    internal const string HelpDescList = "列出配置项";
+
+    /// <summary>指定分组的配置项列表指令的说明。</summary>
+    internal const string HelpDescListGroup = "列出指定分组的配置项";
+
+    private static readonly (string Name, string Desc)[] HelpRows =
+    {
+        ("#grouplist", HelpDescGroupList),
+        ("#help", HelpDescHelp),
+        ("#list", HelpDescList),
+        ("#list <分组名>", HelpDescListGroup),
+    };
+
     /// <summary>一个配置项(只描述;读写都走 Program)。</summary>
     internal sealed class Item
     {
@@ -266,16 +286,45 @@ internal static class ConfigMode
         return pad > 0 ? s + new string(' ', pad) : s;
     }
 
+    /// <summary>按正常帮助的格式生成配置模式指令清单。</summary>
+    internal static string BuildHelp()
+    {
+        var lines = new List<string> { "可用命令:" };
+        foreach (var row in HelpRows.OrderBy(row => row.Name, StringComparer.Ordinal))
+        {
+            lines.Add($"  {Pad(row.Name, 20)}{row.Desc}");
+        }
+
+        lines.Add("");
+        lines.Add("输入 exitc 退出配置模式");
+        return string.Join(Environment.NewLine, lines).TrimEnd('\r', '\n');
+    }
+
+    /// <summary>按配置表顺序列出可见分组及各组配置项数量。</summary>
+    internal static string BuildGroupList()
+    {
+        var lines = OrderedGroups()
+            .Where(group => !IsGroupHidden(group.Key))
+            .Select(group => $"{group.Key} {group.Count()}个配置项")
+            .ToList();
+        return lines.Count == 0 ? "没有配置项" : string.Join(Environment.NewLine, lines);
+    }
+
+    private static IOrderedEnumerable<IGrouping<string, Item>> OrderedGroups()
+        => Items
+            .GroupBy(item => string.IsNullOrEmpty(item.Group) ? "zxms" : item.Group, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(group => group.Key.Equals("zxms", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+            .ThenBy(group => group.Min(item => item.Line));
+
+    // 没有服务端模块类的编号（如 fn.plugin）也有分组，不能用 IsLoaded 判断是否隐藏。
+    private static bool IsGroupHidden(string groupKey)
+        => ModuleCatalog.Find(groupKey) is not null && (ModuleRegistry.IsDisabled(groupKey) || ModuleRegistry.IsHalf(groupKey));
+
     /// <summary>按配置文件分组渲染配置项；可选参数只输出指定组。</summary>
     /// <param name="groupOnly">只显示的组名；忽略大小写，空串表示未命名组。</param>
     internal static string BuildTable(string? groupOnly = null)
     {
-        var items = Items;
-        var groups = items
-            .GroupBy(item => string.IsNullOrEmpty(item.Group) ? "zxms" : item.Group, StringComparer.OrdinalIgnoreCase)
-            .OrderBy(group => group.Key.Equals("zxms", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
-            .ThenBy(group => group.Min(item => item.Line))
-            .ToList();
+        var groups = OrderedGroups().ToList();
 
         if (groupOnly is not null)
         {
@@ -290,10 +339,7 @@ internal static class ConfigMode
         var shownGroups = 0;   //实际打出来的组数,决定「只查一组但该组被模块关掉」要不要提示
         foreach (var group in groups)
         {
-            //模块没开启就不显示该分组。判据只能读 modules 的关闭/半加载名单:
-            //没有服务端模块类的编号(如 fn.plugin 由 PluginRegistry 直接管)永远进不了 _loadedById,
-            //拿 IsLoaded 判会把它的分组永久藏掉;这类编号只在被显式关掉时才藏。
-            if (ModuleCatalog.Find(group.Key) is not null && (ModuleRegistry.IsDisabled(group.Key) || ModuleRegistry.IsHalf(group.Key)))
+            if (IsGroupHidden(group.Key))
             {
                 continue;
             }

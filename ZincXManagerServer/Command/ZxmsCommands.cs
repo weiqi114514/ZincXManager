@@ -286,8 +286,30 @@ public static class ZxmsCommands
             var groupOnly = args.Length == 0 ? null : args[0];
             Logger.Log(LogLevel.Info, ConfigMode.BuildTable(groupOnly), LogLayout.NewLine);
         },
-            "列出配置项",
+            ConfigMode.HelpDescList,
             "#list [分组名]");
+
+        cmd.Register("#help", args =>
+        {
+            if (args.Length > 0)
+            {
+                Logger.Log(LogLevel.Warning, "用法:#help（不带参数）");
+                return;
+            }
+
+            Logger.Log(LogLevel.Info, ConfigMode.BuildHelp(), LogLayout.NewLine);
+        }, ConfigMode.HelpDescHelp, "#help");
+
+        cmd.Register("#grouplist", args =>
+        {
+            if (args.Length > 0)
+            {
+                Logger.Log(LogLevel.Warning, "用法:#grouplist（不带参数）");
+                return;
+            }
+
+            Logger.Log(LogLevel.Info, ConfigMode.BuildGroupList(), LogLayout.NewLine);
+        }, ConfigMode.HelpDescGroupList, "#grouplist");
 
     // ---- 模块开关:只写 config.ini,运行期不热重载,改完要重启 ZXMS ----
         cmd.Register("module", args => CmdModule(args),
