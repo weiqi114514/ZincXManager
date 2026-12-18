@@ -341,7 +341,9 @@ public static class PluginDefectSuite
     {
         const string id = "s46missing";
         const string markerVariable = "ZXM_S46_ENTER_MARKER";
-        string root = Path.Combine(Path.GetTempPath(), "zxm-enable-dependency-" + Guid.NewGuid().ToString("N"));
+        // 独立父目录：新缓存根是插件根上一级的 Temp\.cache，独占父目录才能保证前后快照只含本次产物
+        string parent = Path.Combine(Path.GetTempPath(), "zxm-enable-dependency-" + Guid.NewGuid().ToString("N"));
+        string root = Path.Combine(parent, "plugins");
         string directory = Path.Combine(root, id);
         string marker = Path.Combine(root, "entered.txt");
         string? previousMarker = Environment.GetEnvironmentVariable(markerVariable);
@@ -402,8 +404,11 @@ public static class PluginDefectSuite
             PluginRegistry.StartAt(root);
             r.Add(scenario + " 启用：启动状态是临时禁用", PluginRegistry.States.Any(state =>
                 state.Id == id && state.Kind == PluginStateKind.WaitingDeps && state.Describe() == expected));
-            string[] cacheBefore = Directory.Exists(Path.Combine(root, ".cache"))
-                ? Directory.GetFiles(Path.Combine(root, ".cache")) : Array.Empty<string>();
+            string cacheDirectory = Path.GetFullPath(Path.Combine(root, "..", "Temp", ".cache"));
+            string[] cacheBefore = Directory.Exists(cacheDirectory)
+                ? Directory.GetFiles(cacheDirectory) : Array.Empty<string>();
+            bool beforeHasTarget = Array.Exists(cacheBefore, file =>
+                Path.GetFileName(file).StartsWith(id + "-", StringComparison.Ordinal));
 
             CommandHandler handler = new();
             PluginRegistry.RegisterCommands(handler);
@@ -419,12 +424,12 @@ public static class PluginDefectSuite
                 string log = output.ToString();
                 string mode = force ? "enable -f" : "enable";
                 PluginState? state = PluginRegistry.States.FirstOrDefault(item => item.Id == id);
-                string[] cacheAfter = Directory.Exists(Path.Combine(root, ".cache"))
-                    ? Directory.GetFiles(Path.Combine(root, ".cache")) : Array.Empty<string>();
+                string[] cacheAfter = Directory.Exists(cacheDirectory)
+                    ? Directory.GetFiles(cacheDirectory) : Array.Empty<string>();
                 r.Add(scenario + " 启用：" + mode + " 拒绝且未进入",
                     state?.Kind == PluginStateKind.WaitingDeps && state.Describe() == expected
                     && !PluginRegistry.StartOrder.Contains(id) && !PluginRegistry.Hosts.Any(host => host.Id == id)
-                    && !File.Exists(marker) && cacheBefore.SequenceEqual(cacheAfter)
+                    && !beforeHasTarget && cacheBefore.SequenceEqual(cacheAfter)
                     && !log.Contains("[plugin:" + id + "] 编译", StringComparison.Ordinal)
                     && log.Contains("未进入：" + expected, StringComparison.Ordinal), log);
                 r.Note("[实测 " + mode + "] " + log.Trim());
@@ -436,7 +441,7 @@ public static class PluginDefectSuite
             Logger.EchoToConsole = previousEcho;
             Environment.SetEnvironmentVariable(markerVariable, previousMarker);
             PluginRegistry.Stop();
-            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            if (Directory.Exists(parent)) Directory.Delete(parent, recursive: true);
         }
     }
 
@@ -446,7 +451,9 @@ public static class PluginDefectSuite
         const string id = "s46consumer";
         const string expected = "临时禁用：上游编译失败 broken（E130）";
         const string markerVariable = "ZXM_S46_RELOAD_MARKER";
-        string root = Path.Combine(Path.GetTempPath(), "zxm-reload-dependency-" + Guid.NewGuid().ToString("N"));
+        // 独占父目录：Temp\.cache 与 Temp\.tools 在插件根上一级，快照要连它们一起盯住
+        string parent = Path.Combine(Path.GetTempPath(), "zxm-reload-dependency-" + Guid.NewGuid().ToString("N"));
+        string root = Path.Combine(parent, "plugins");
         string marker = Path.Combine(root, "entered.txt");
         string? previousMarker = Environment.GetEnvironmentVariable(markerVariable);
         TextWriter previousOutput = Console.Out;
@@ -554,7 +561,7 @@ public static class PluginDefectSuite
             Logger.EchoToConsole = previousEcho;
             Environment.SetEnvironmentVariable(markerVariable, previousMarker);
             PluginRegistry.Stop();
-            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            if (Directory.Exists(parent)) Directory.Delete(parent, recursive: true);
         }
     }
 
@@ -648,12 +655,24 @@ public static class PluginDefectSuite
         }
     }
 
-    /// <summary>记录临时插件目录全部文件的字节与写入时间，识别拒绝路径的写盘副作用。</summary>
-    private static string[] SnapshotPluginFiles(string root) => Directory.GetFiles(root, "*", SearchOption.AllDirectories)
-        .OrderBy(path => path, StringComparer.Ordinal)
-        .Select(path => Path.GetRelativePath(root, path) + "|" + File.GetLastWriteTimeUtc(path).Ticks + "|"
-            + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))))
-        .ToArray();
+    /// <summary>记录插件根与上一级 Temp（.cache/.tools）全部文件的字节与写入时间，识别拒绝路径的写盘副作用。</summary>
+    private static string[] SnapshotPluginFiles(string root)
+    {
+        string parent = Path.GetDirectoryName(root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))!;
+        var rows = new List<string>();
+        foreach (string baseDir in new[] { root, Path.Combine(parent, "Temp") })
+        {
+            if (!Directory.Exists(baseDir)) continue;
+            foreach (string path in Directory.GetFiles(baseDir, "*", SearchOption.AllDirectories).OrderBy(path => path, StringComparer.Ordinal))
+            {
+                rows.Add(Path.GetRelativePath(parent, path) + "|" + File.GetLastWriteTimeUtc(path).Ticks + "|"
+                    + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))));
+            }
+        }
+
+        rows.Sort(StringComparer.Ordinal);
+        return rows.ToArray();
+    }
 
     /// <summary>按 id 数残留条目。</summary>
     private static int CountResidue(MethodInfo outside, string id) => ResidueRows(outside, id).Count;

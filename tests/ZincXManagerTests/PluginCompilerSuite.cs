@@ -28,7 +28,9 @@ public static class PluginCompilerSuite
         var r = new SuiteResult { Name = "35 插件编译：十步管线 + 注入面 + 引用集 + 缓存（T7）" };
         results.Add(r);
 
-        string root = Path.Combine(Path.GetTempPath(), "zxm-plugin-compiler", Guid.NewGuid().ToString("N")[..8]);
+        // 缓存与契约工具落在插件根上一级的 Temp（插件方面.md:3）：把本轮插件根放进独立父目录，避免跨轮共用父级 Temp 命中旧缓存
+        string runDir = Path.Combine(Path.GetTempPath(), "zxm-plugin-compiler", Guid.NewGuid().ToString("N")[..8]);
+        string root = Path.Combine(runDir, "Plugin");
         Directory.CreateDirectory(root);
 
         Guard(r, "框架引用集", () => RunFrameworkCase(r, root));
@@ -120,8 +122,8 @@ public static class PluginCompilerSuite
 
         // 装载在独立帧里，用例帧只拿宿主与字符串（帧规则见 GeneratorSuite 类头）
         (PluginHost host, string output) = StartHelloOnce(result.AssemblyBytes!, manifest);
-        r.Add("载入后控制台出现 [plugin:hello] hello world",
-            output.Contains("[plugin:hello] hello world", StringComparison.Ordinal), Tail(output));
+        r.Add("载入后控制台出现 [hello] hello world",
+            output.Contains("[hello] hello world", StringComparison.Ordinal), Tail(output));
         ExitHostQuiet(host);
     }
 
@@ -268,8 +270,9 @@ public static class PluginCompilerSuite
         r.Add("缓存命中不再重复编译（50 ms 内）", second.ElapsedMilliseconds <= 50, $"{second.ElapsedMilliseconds} ms");
         r.Add("两次产物字节一致", first.AssemblyBytes is not null && second.AssemblyBytes is not null &&
             first.AssemblyBytes.AsSpan().SequenceEqual(second.AssemblyBytes), $"{second.SourceHash[..8]}");
-        r.Add("缓存文件落在 .cache 目录",
-            File.Exists(Path.Combine(root, ".cache", id + "-" + second.SourceHash[..8] + ".dll")), Path.Combine(root, ".cache"));
+        string cacheDirectory = Path.GetFullPath(Path.Combine(root, "..", "Temp", ".cache"));
+        r.Add("缓存文件落在 Temp\\.cache 目录",
+            File.Exists(Path.Combine(cacheDirectory, id + "-" + second.SourceHash[..8] + ".dll")), cacheDirectory);
     }
 
     /// <summary>plugins 根不可写时回退宿主目录且不抛——只读部署是常态。</summary>
@@ -284,7 +287,7 @@ public static class PluginCompilerSuite
             return;
         }
 
-        // 拿文件当 plugins 根：下面建 .tools 必抛 IOException，用来验证回退而不是抛
+        // 拿文件当插件根的父级：下面建 Temp\.tools 必抛 IOException，用来验证回退而不是抛
         string blocker = Path.Combine(root, "blocker.txt");
         File.WriteAllText(blocker, "not a directory");
         string brokenRoot = Path.Combine(blocker, "plugins");
@@ -299,8 +302,8 @@ public static class PluginCompilerSuite
 
         r.Add("回退宿主目录后编译成功", result.Success,
             result.Success ? $"{result.AssemblyBytes!.Length} 字节" : $"{result.ErrorCode} {result.Detail}");
-        r.Add("日志说明 plugins/.tools 不可写并改用宿主目录",
-            output.Contains("plugins/.tools 不可写，改用宿主目录", StringComparison.Ordinal), Tail(output));
+        r.Add("日志说明 Temp/.tools 不可写并改用宿主目录",
+            output.Contains("Temp/.tools 不可写，改用宿主目录", StringComparison.Ordinal), Tail(output));
         r.Add("没走 E130 兜底", result.ErrorCode != PluginErrors.CompileError, result.ErrorCode ?? "无错误码");
     }
 
@@ -1089,12 +1092,12 @@ public static class PluginCompilerSuite
         return plus > 0 ? raw[..plus] : raw;
     }
 
-    /// <summary>一次探针结果：宿主版本、源码哈希、是否成功、.cache 里落了什么。</summary>
+    /// <summary>一次探针结果：宿主版本、源码哈希、是否成功、Temp\.cache 里本次哈希对应的产物。</summary>
     /// <param name="Host">宿主版本。</param>
     /// <param name="Hash">源码哈希全文。</param>
     /// <param name="Success">编译是否成功。</param>
     /// <param name="Detail">失败说明或成功字节数。</param>
-    /// <param name="CacheFiles">插件根下 .cache 里的全部文件。</param>
+    /// <param name="CacheFiles">Temp\.cache 里文件名含本次源码哈希前 8 位的缓存文件（两个探针共用同一临时根，必须按哈希区分）。</param>
     private sealed record ProbeResult(string Host, string Hash, bool Success, string Detail, IReadOnlyList<string> CacheFiles);
 
     /// <summary>在指定程序集里走一遍真实的「打开包 → 解析清单 → 编译」，读回宿主版本与缓存落盘。</summary>
@@ -1137,8 +1140,15 @@ public static class PluginCompilerSuite
         string errorCode = resultType.GetProperty("ErrorCode", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!.GetValue(result) as string ?? string.Empty;
         string detail = success ? $"{(bytes is byte[] image ? image.Length : 0)} 字节" : errorCode;
 
-        string cacheDirectory = Path.Combine(pluginsRoot, ".cache");
-        IReadOnlyList<string> files = Directory.Exists(cacheDirectory) ? Directory.GetFiles(cacheDirectory) : Array.Empty<string>();
+        string cacheDirectory = Path.Combine(Path.GetDirectoryName(pluginsRoot)!, "Temp", ".cache");
+        var files = new List<string>();
+        if (Directory.Exists(cacheDirectory) && hash.Length >= 8)
+        {
+            foreach (string file in Directory.GetFiles(cacheDirectory))
+            {
+                if (Path.GetFileName(file).Contains(hash[..8], StringComparison.Ordinal)) files.Add(file);
+            }
+        }
         return new ProbeResult(host, hash, success, detail, files);
     }
 
@@ -1187,17 +1197,18 @@ public static class PluginCompilerSuite
         return builder.ToString();
     }
 
-    /// <summary>.cache 不可写（同名文件占位）：只警告、不命中缓存、照样编译和进入。</summary>
+    /// <summary>Temp\.cache 不可写（同名文件占位）：只警告、不命中缓存、照样编译和进入。</summary>
     /// <param name="r">本套件结果。</param>
     /// <param name="root">本轮临时根目录。</param>
     /// <remarks>
-    /// 产品侧 WriteCache 的注释就写着「.cache 只读、或被同名文件占位都走这条」，
+    /// 产品侧 WriteCache 的注释就写着「.cache 只读、或被同名文件占位都走这条」（缓存目录在插件根上一级的 Temp\.cache），
     /// 占位文件是最稳的构造：Windows 上改 ACL 要提权，改只读属性对新建文件不生效。
     /// </remarks>
     private static void RunCacheUnwritableCase(SuiteResult r, string root)
     {
         const string id = "uncache";
-        string pluginsRoot = Path.Combine(root, "uncache-root");
+        // 独占父目录：别的用例已经在 root\Temp 落过缓存目录，占位文件必须放在一个还没建过 Temp 的父级下
+        string pluginsRoot = Path.Combine(root, "uncache-parent", "plugins");
         Directory.CreateDirectory(pluginsRoot);
         string zip = CreateZip(pluginsRoot, id, "Hello.cs", HelloSource);
         PluginSource? source = PluginSource.OpenZip(zip, out string code, out string detail);
@@ -1207,8 +1218,10 @@ public static class PluginCompilerSuite
             return;
         }
 
-        // 用同名文件占住 .cache：Directory.CreateDirectory 会抛 IOException，被产品 catch 成一条 Warn
-        string cachePath = Path.Combine(pluginsRoot, ".cache");
+        // 用同名文件占住 Temp\.cache：Directory.CreateDirectory 会抛 IOException，被产品 catch 成一条 Warn
+        string cacheDirectory = Path.GetFullPath(Path.Combine(pluginsRoot, "..", "Temp", ".cache"));
+        Directory.CreateDirectory(Path.GetDirectoryName(cacheDirectory)!);
+        string cachePath = cacheDirectory;
         File.WriteAllText(cachePath, "占位：让缓存目录建不出来", new UTF8Encoding(false));
 
         PluginManifest manifest = BuildManifest(id, "Hello.cs");
@@ -1219,8 +1232,8 @@ public static class PluginCompilerSuite
         r.Add("缓存不可写：编译照样成功", first.Success, first.Success ? $"{first.AssemblyBytes!.Length} 字节" : $"{first.ErrorCode} {first.Detail}");
         r.Add("缓存不可写：只警告一条「编译缓存写入失败（不影响加载，本次按未命中处理）」",
             firstRun.Contains("编译缓存写入失败（不影响加载，本次按未命中处理）", StringComparison.Ordinal), Tail(firstRun));
-        r.Add("缓存不可写：警告里点名 .cache 下的目标文件",
-            firstRun.Contains(Path.Combine(pluginsRoot, ".cache"), StringComparison.Ordinal), Tail(firstRun));
+        r.Add("缓存不可写：警告里点名 Temp\\.cache 下的目标文件",
+            firstRun.Contains(cacheDirectory, StringComparison.Ordinal), Tail(firstRun));
         r.Add("缓存不可写：CacheHit 为 false（没读到缓存）", !first.CacheHit, $"CacheHit={first.CacheHit}");
         r.Add("缓存不可写：占位文件还在，产品没有把它删掉",
             File.Exists(cachePath) && new FileInfo(cachePath).Length > 0, cachePath);
@@ -1228,7 +1241,7 @@ public static class PluginCompilerSuite
 
         // 插件照常进入：装载、发现入口、Enter 打出它自己那句日志
         (PluginHost host, string output) = StartHelloOnce(first.AssemblyBytes!, manifest);
-        r.Add("缓存不可写：插件照常进入并执行 Enter", output.Contains("[plugin:uncache] hello world", StringComparison.Ordinal), Tail(output));
+        r.Add("缓存不可写：插件照常进入并执行 Enter", output.Contains("[uncache] hello world", StringComparison.Ordinal), Tail(output));
         ExitHostQuiet(host);
 
         // 第二次也不命中：占位还在，缓存写不进去
@@ -1239,7 +1252,7 @@ public static class PluginCompilerSuite
         File.Delete(cachePath);
         PluginCompileResult third = compiler.Compile(manifest, source, "plugin.json", Array.Empty<string>(), CancellationToken.None);
         PluginCompileResult fourth = compiler.Compile(manifest, source, "plugin.json", Array.Empty<string>(), CancellationToken.None);
-        string expected = Path.Combine(pluginsRoot, ".cache", id + "-" + third.SourceHash[..8] + ".dll");
+        string expected = Path.Combine(cacheDirectory, id + "-" + third.SourceHash[..8] + ".dll");
         r.Add("缓存不可写：撤掉占位后缓存又能落盘", File.Exists(expected), expected);
         r.Add("缓存不可写：撤掉占位后第三次之后的编译真的命中缓存", fourth.CacheHit, $"CacheHit={fourth.CacheHit}");
     }

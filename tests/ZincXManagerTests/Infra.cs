@@ -63,12 +63,12 @@ public sealed class Svc : IDisposable
     /// 把某个程序 bin 目录整个复制到临时目录(服务端把数据目录取在 exe 同目录,
     /// 所以要连 config.ini 一起摆到那边,不能只改工作目录)。
     /// <para>插件编译缓存只复用本目录上一轮留下的那份。
-    /// 缓存文件名里的指纹包含 plugins\.tools\ZincXManagerShared.dll 的字节哈希,
+    /// 缓存文件名里的指纹包含 Temp\.tools\ZincXManagerShared.dll 的字节哈希,
     /// 所以复用前逐字节比对契约程序集:对不上就整份丢弃,本次冷启动重编一次。</para>
     /// </summary>
     public static string PrepareBin(string binDir, string targetDir)
     {
-        // 服务端从 exe 同目录的 ZincXManagerShared.dll 铺契约副本,bin 里的 plugins\.tools 是上一次跑留下的旧货,不能当基准
+        // 服务端从 exe 同目录的 ZincXManagerShared.dll 铺契约副本,bin 里的 Temp\.tools 是上一次跑留下的旧货,不能当基准
         byte[] contractHash = HashFile(Path.Combine(binDir, "ZincXManagerShared.dll"));
 
         // 先把上一轮的编译产物挪出去,目录清空后再按契约决定搬不搬回来
@@ -78,7 +78,7 @@ public sealed class Svc : IDisposable
         {
             foreach (var name in new[] { ".cache", ".tools" })
             {
-                var src = Path.Combine(targetDir, "plugins", name);
+                var src = Path.Combine(targetDir, "Temp", name);
                 if (!Directory.Exists(src)) { continue; }
                 try
                 {
@@ -106,7 +106,7 @@ public sealed class Svc : IDisposable
 
         var plugins = Path.Combine(targetDir, "plugins");
         Directory.CreateDirectory(plugins);
-        AdoptCache(Path.Combine(keepRoot, ".tools"), Path.Combine(keepRoot, ".cache"), plugins, contractHash);
+        AdoptCache(Path.Combine(keepRoot, ".tools"), Path.Combine(keepRoot, ".cache"), Path.Combine(targetDir, "Temp"), contractHash);
         try { if (Directory.Exists(keepRoot)) { Directory.Delete(keepRoot, true); } } catch { }
 
         var logs = Path.Combine(targetDir, "logs");
@@ -136,15 +136,15 @@ public sealed class Svc : IDisposable
     }
 
     /// <summary>把上一轮留下的缓存铺进本次目录;契约对不上、缓存是空的、复制失败都当没有,调用方按冷启动走。</summary>
-    private static void AdoptCache(string toolsDir, string cacheDir, string pluginsDir, byte[] contractHash)
+    private static void AdoptCache(string toolsDir, string cacheDir, string tempDir, byte[] contractHash)
     {
         if (!ContractMatches(toolsDir, contractHash)) { return; }
         // 只有 .tools 没有 .cache 说明那份目录被清过(或上次跑崩了),借过去仍旧要重编
         if (!Directory.Exists(cacheDir) || Directory.GetFiles(cacheDir, "*.dll").Length == 0) { return; }
         try
         {
-            CopyDir(toolsDir, Path.Combine(pluginsDir, ".tools"));
-            CopyDir(cacheDir, Path.Combine(pluginsDir, ".cache"));
+            CopyDir(toolsDir, Path.Combine(tempDir, ".tools"));
+            CopyDir(cacheDir, Path.Combine(tempDir, ".cache"));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

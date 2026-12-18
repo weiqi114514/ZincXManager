@@ -42,17 +42,17 @@ public interface IPluginConfig
 }
 
 /// <summary>
-/// 插件私有数据目录：宿主保证目录已创建，插件在里面自由读写，宿主不解析、不限制。
+/// 插件私有数据目录的路径契约。
 /// </summary>
 public interface IPluginData
 {
-    /// <summary>数据目录的绝对路径，宿主保证已创建。</summary>
+    /// <summary>数据目录的绝对路径。</summary>
     string Directory { get; }
 }
 
 /// <summary>
 /// 插件上下文：宿主注入的唯一入口，插件拿到的实例永远非 null。
-/// v1 能力面就这四面 —— Self（含 Track）、Log、Config、Data；Require / Service 是依赖取用通道，不另开面。
+/// 能力面包括 Self（含 Track）、日志（Log 与 Logger）、Config 和 Data；Require / Service 用于取用依赖。
 /// </summary>
 public interface IPluginContext
 {
@@ -81,8 +81,11 @@ public interface IPluginContext
     /// <summary>插件配置视图；宿主注入，永远非 null。</summary>
     IPluginConfig Config { get; }
 
-    /// <summary>插件私有数据目录视图；宿主注入，永远非 null。</summary>
-    IPluginData Data { get; }
+    /// <summary>绑定到本插件的数据存取接口。</summary>
+    PluginData Data { get; }
+
+    /// <summary>绑定到本插件的日志器。</summary>
+    PluginLog Logger { get; }
 
     /// <summary>
     /// 登记一个可撤销副作用；宿主保证退出时按登记逆序全部 Dispose。
@@ -93,7 +96,7 @@ public interface IPluginContext
     void Track(IDisposable resource);
 
     /// <summary>
-    /// 写一行日志。宿主加插件前缀并截断超长行；这是 v1 唯一的能力，永远授予。
+    /// 写一行信息日志。宿主添加插件标签并截断超长行。
     /// </summary>
     /// <param name="message">一行文本；null 记为 (null)。</param>
     void Log(string message);

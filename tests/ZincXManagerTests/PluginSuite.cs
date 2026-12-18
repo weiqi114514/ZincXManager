@@ -85,20 +85,20 @@ public static class PluginSuite
             r.Add("Enter 成功", entered, entered ? string.Empty : code + " " + detail);
         });
 
-        r.Add("控制台出现 [plugin:hello] hello world",
-            output.Contains("[plugin:hello] hello world", StringComparison.Ordinal), Tail(output));
+        r.Add("控制台出现 [hello] hello world",
+            output.Contains("[hello] hello world", StringComparison.Ordinal), Tail(output));
 
         r.Add("Log(null) 写 (null) 且不抛",
-            output.Contains("[plugin:hello] (null)", StringComparison.Ordinal), Tail(output));
+            output.Contains("[hello] (null)", StringComparison.Ordinal), Tail(output));
 
         // 500 字符 + 「…」：只在插件 id 之后取正文，前缀里还有时间与线程名
-        int lineLength = LongestMarkedLineLength(output, "[plugin:hello] ", out bool endsWithEllipsis);
+        int lineLength = LongestMarkedLineLength(output, "[hello] ", out bool endsWithEllipsis);
         r.Add("Log(1000 字符) 含前缀截断到 500 + …", lineLength == 501 && endsWithEllipsis,
             $"实际 {lineLength}（含前缀），以…结尾={endsWithEllipsis}");
 
         // 身份由宿主给：F 版只有 id 与显示名两面，没有 api 世代号
         r.Add("Self 身份为 hello/Hello",
-            output.Contains("[plugin:hello] self:hello:Hello", StringComparison.Ordinal), Tail(output));
+            output.Contains("[hello] self:hello:Hello", StringComparison.Ordinal), Tail(output));
 
         r.Add("Enter 后状态为运行中", host.State.Kind == PluginStateKind.Running, host.State.Describe());
         r.Add("Enter 后 IsExiting 为 false", !host.IsExiting, host.IsExiting.ToString());
@@ -135,7 +135,7 @@ public static class PluginSuite
         });
 
         // 插件自己打的 plugin-exit 就是 Exit 调用次数，静态字段随装配上下文一起卸载读不到
-        int logged = CountOccurrences(exitOutput, "[plugin:hello] plugin-exit");
+        int logged = CountOccurrences(exitOutput, "[hello] plugin-exit");
         r.Add("并发 Exit 只拆解一次", logged == 1 && exitCount == 1,
             $"插件 Exit 调用 {exitCount} 次，日志出现 {logged} 次");
         r.Add("并发 Exit 两个返回值一致", firstResult == secondResult, $"{firstResult}/{secondResult}");
@@ -179,11 +179,11 @@ public static class PluginSuite
         });
 
         r.Add("插件 Exit 的异常被记录且不外抛",
-            output.Contains("[plugin:hello] Exit 抛异常", StringComparison.Ordinal), Tail(output));
+            output.Contains("[hello] Exit 抛异常", StringComparison.Ordinal), Tail(output));
         r.Add("插件 Dispose 的异常被记录且不外抛",
-            output.Contains("[plugin:hello] Dispose 抛异常", StringComparison.Ordinal), Tail(output));
+            output.Contains("[hello] Dispose 抛异常", StringComparison.Ordinal), Tail(output));
         r.Add("副作用撤销的异常被记录且不外抛",
-            output.Contains("[plugin:hello] 撤销资源抛异常", StringComparison.Ordinal), Tail(output));
+            output.Contains("[hello] 撤销资源抛异常", StringComparison.Ordinal), Tail(output));
     }
 
     /// <summary>整轮生命周期封闭在独立栈帧：调用方不留插件引用，卸载判定才准。</summary>
@@ -1108,11 +1108,13 @@ public static class PluginSuite
 
         public void Track(IDisposable resource) => resource.Dispose();
 
-        public void Log(string message) => Logger.Log(LogLevel.Info, "[plugin:hello] " + (message ?? "(null)"));
+        public void Log(string message) => ZincXManagerShared.Logging.Logger.Log(LogLevel.Info, "[plugin:hello] " + (message ?? "(null)"));
 
         public IPluginConfig Config { get; } = new PlaceholderConfig();
 
-        public IPluginData Data { get; } = new PlaceholderData();
+        public PluginData Data { get; } = new("hello");
+
+        public PluginLog Logger { get; } = new("hello");
 
         /// <summary>占位配置：只存在内存里，不落盘。</summary>
         private sealed class PlaceholderConfig : IPluginConfig
@@ -1124,11 +1126,6 @@ public static class PluginSuite
             public void Set(string key, string? value) => _values[key] = value;
         }
 
-        /// <summary>占位数据目录：给一个稳定路径，断言里不真写文件。</summary>
-        private sealed class PlaceholderData : IPluginData
-        {
-            public string Directory { get; } = Path.Combine(Path.GetTempPath(), "zxm-fake-data", "hello");
-        }
     }
 }
 

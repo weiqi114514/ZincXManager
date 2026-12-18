@@ -49,6 +49,7 @@
 
   <ItemGroup>
     <Folder Include="Command\" />
+    <Compile Remove="Plugins\API\**\*.cs" />
   </ItemGroup>
 
 </Project>

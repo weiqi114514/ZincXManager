@@ -8,23 +8,20 @@ namespace ZincXManagerServer.Plugins;
 /// <summary>
 /// 插件存储的路径与 id 规则：配置面与数据面共用一份，避免两处各写一套防护而漂移。
 /// </summary>
-/// <remarks>
-/// 路径与 id 校验只该有一处定义；本轮文件域只开了两个新 .cs，所以它跟着数据面落在同一文件里。
-/// </remarks>
 internal static class PluginPaths
 {
     /// <summary>插件配置目录名，相对 ZXMS 进程目录。</summary>
     internal const string ConfigDirectoryName = "Config";
 
-    /// <summary>插件数据根目录 <c>Data/plugins</c> 的绝对路径。</summary>
-    internal static string DataRoot => Path.Combine(AppContext.BaseDirectory, "Data", "plugins");
+    /// <summary>插件数据根目录 <c>Data/Plugin</c> 的绝对路径。</summary>
+    internal static string DataRoot => Path.Combine(AppContext.BaseDirectory, "Data", "Plugin");
 
     /// <summary>插件配置文件的绝对路径 <c>Config/&lt;id&gt;.ini</c>（格式同站点 config.ini）。</summary>
     /// <param name="id">插件 id。</param>
     internal static string ConfigFile(string id) =>
         Path.Combine(AppContext.BaseDirectory, ConfigDirectoryName, id + ".ini");
 
-    /// <summary>插件数据目录的绝对路径 <c>Data/plugins/&lt;id&gt;</c>。</summary>
+    /// <summary>插件数据目录的绝对路径 <c>Data/Plugin/&lt;id&gt;</c>。</summary>
     /// <param name="id">插件 id。</param>
     internal static string DataDirectory(string id) => Path.Combine(DataRoot, id);
 
@@ -67,7 +64,7 @@ internal static class PluginPaths
 }
 
 /// <summary>
-/// 一个插件的数据面：<c>Data/plugins/&lt;id&gt;/</c>，第一次取路径时建目录，之后就是普通目录。
+/// 插件数据目录的旧接口，首次取路径时创建子目录。
 /// </summary>
 /// <remarks>
 /// 宿主只保证目录存在，里面的内容与结构一概不管；目录建不出来也不向插件抛异常，
@@ -76,7 +73,7 @@ internal static class PluginPaths
 internal sealed class PluginDataStore : IPluginData
 {
     private readonly string _id; // 插件 id；非法时为空串
-    private readonly string _directory; // Data/plugins/<id>；非法时为空串
+    private readonly string _directory; // Data/Plugin/<id>；非法时为空串
     private readonly string _reason; // id 非法原因；合法时为空串
     private readonly object _gate = new(); // 保护下面两个状态位
     private bool _created; // 目录已确认建好，不必每次访问都问文件系统
@@ -155,10 +152,10 @@ internal sealed class PluginDataStore : IPluginData
     }
 
     /// <summary>
-    /// 确保插件数据根目录 <c>Data/plugins</c> 存在；本次新建才记一行 Info。
+    /// 确保插件数据根目录 <c>Data/Plugin</c> 存在；本次新建才记一行 Info。
     /// </summary>
     /// <remarks>
-    /// 启动时叫一次，让人一眼看到数据落在哪；失败只记日志不挡启动，插件首次访问数据面时还会再试。
+    /// 创建失败不阻止启动，插件创建文件或目录时可以再试。
     /// </remarks>
     internal static void EnsureRoot()
     {
@@ -178,5 +175,12 @@ internal sealed class PluginDataStore : IPluginData
             Logger.Log(LogLevel.Error,
                 $"[plugin] 创建插件数据目录失败 {PluginPaths.DataRoot}：{ex.GetType().Name}: {ex.Message}");
         }
+    }
+
+    /// <summary>服务端启动时创建插件包根和插件数据根。</summary>
+    internal static void EnsureRoots()
+    {
+        PluginRegistry.TryEnsureRoot(Path.Combine(AppContext.BaseDirectory, PluginRegistry.DirectoryName));
+        EnsureRoot();
     }
 }

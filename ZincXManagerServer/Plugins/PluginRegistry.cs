@@ -16,14 +16,14 @@ using ZincXManagerShared.Modules; // ModuleIds.FuncPlugin
 namespace ZincXManagerServer.Plugins;
 
 /// <summary>
-/// 插件注册表：发现 plugins/ 下的包、过门禁、排依赖图、逐个编译并启动宿主，以及 plugins 命令。
+/// 插件注册表：发现 Plugin/ 下的包、校验依赖、编译并加载插件，以及注册 plugins 命令。
 /// <para>启动与 reload 都会重扫插件目录；其它入口不枚举文件系统。</para>
 /// <para>本类不做业务判断，也不直接编解码协议；失败一律记日志并落成状态。</para>
 /// </summary>
 internal static class PluginRegistry
 {
     /// <summary>插件目录名，相对 ZXMS 进程所在目录。</summary>
-    internal const string DirectoryName = "plugins";
+    internal const string DirectoryName = "Plugin";
 
     /// <summary>注册的命令名。</summary>
     internal const string CommandName = "plugins";
@@ -38,7 +38,7 @@ internal static class PluginRegistry
     private const string ForceFlag = "-f";
 
     /// <summary>重载目标缺包时的状态补充说明。</summary>
-    private const string MissingPackageDetail = "包已不在 plugins 目录";
+    private const string MissingPackageDetail = "包已不在 Plugin 目录";
 
     /// <summary>模块关闭或半加载时的统一提示，与 <see cref="PrintStatus"/> 同一句。</summary>
     private const string DisabledNotice = "[plugin] 插件系统未启用（模块 fn.plugin 关闭）";
@@ -87,7 +87,7 @@ internal static class PluginRegistry
     private static readonly Dictionary<string, PluginLoadContext> _loadContexts = new(StringComparer.Ordinal); // id → 装配上下文，供 plugins mem 报告存活
     private static readonly Dictionary<string, long> _imageSizes = new(StringComparer.Ordinal); // id → 程序集字节 + 包内 lib 字节，plugins mem 的体积口径
     private static readonly List<ResidueEntry> _residues = new(); // 已卸载但没回收的实例：热重载换下旧宿主后靠它记账，弱引用不钉住 ALC
-    private static string _root = string.Empty; // plugins 根目录绝对路径
+    private static string _root = string.Empty; // 插件包根目录绝对路径
     private static bool _started; // 已启动过：重复 Start 直接忽略
     private static int _lastPackageCount; // 最近一次扫描到多少个包，供 reload 汇报
 
@@ -127,7 +127,7 @@ internal static class PluginRegistry
         }
     }
 
-    /// <summary>本次启动使用的 plugins 根目录；未启动时为空串。</summary>
+    /// <summary>本次启动使用的插件包根目录；未启动时为空串。</summary>
     internal static string PluginRoot
     {
         get
@@ -139,7 +139,7 @@ internal static class PluginRegistry
         }
     }
 
-    /// <summary>按进程目录下的 <c>plugins</c> 启动插件系统。</summary>
+    /// <summary>按进程目录下的 <c>Plugin</c> 启动插件系统。</summary>
     /// <param name="config">服务端配置；本版插件根目录固定在进程目录下，参数留着给将来取配置键。</param>
     /// <remarks>
     /// 启用判据由调用方 Program.cs 判：<c>!IsDisabled(fn.plugin) &amp;&amp; !IsHalf(fn.plugin)</c>。
@@ -154,8 +154,26 @@ internal static class PluginRegistry
         StartAt(Path.Combine(AppContext.BaseDirectory, DirectoryName));
     }
 
+    /// <summary>确保插件包根目录存在。</summary>
+    internal static bool TryEnsureRoot(string pluginRoot)
+    {
+        if (Directory.Exists(pluginRoot)) return true;
+
+        try
+        {
+            Directory.CreateDirectory(pluginRoot);
+            Logger.Log(LogLevel.Info, $"[plugin] 已创建插件目录：{pluginRoot}");
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            Logger.Log(LogLevel.Error, $"[plugin] 创建插件目录失败：{pluginRoot}，{ex.Message}");
+            return false;
+        }
+    }
+
     /// <summary>在指定根目录启动插件系统；重复调用只生效一次。</summary>
-    /// <param name="pluginRoot">plugins 根目录绝对路径。</param>
+    /// <param name="pluginRoot">插件包根目录绝对路径。</param>
     /// <returns>首次启动返回 true；已经启动过、或模块没启用时返回 false。</returns>
     /// <remarks>
     /// 模块判据在 <see cref="Start"/> 的注释里由调用方负责，这里再拦一道：入口是 internal 的，
@@ -184,14 +202,13 @@ internal static class PluginRegistry
             _root = pluginRoot;
         }
 
-        if (!Directory.Exists(pluginRoot))
+        if (!TryEnsureRoot(pluginRoot))
         {
             lock (_gate)
             {
                 _lastPackageCount = 0;
             }
 
-            Logger.Log(LogLevel.Info, $"[plugin] 没有插件目录：{pluginRoot}，按空目录处理（不创建目录）");
             return true;
         }
 
@@ -2113,7 +2130,7 @@ internal static class PluginRegistry
         Logger.Log(LogLevel.Warning, $"[plugin] {id}：{state.Detail}");
     }
 
-    /// <summary>枚举 plugins 根目录下的 zip 与解包目录；点开头的（.cache / .tools）跳过。</summary>
+    /// <summary>枚举插件包根目录下的 zip 与解包目录；跳过点开头的条目。</summary>
     /// <param name="pluginRoot">插件根目录。</param>
     /// <returns>
     /// <c>Packages</c> 要过门禁的包；<c>OpenCloseConflicts</c> 同名 <c>.zip</c> 与 <c>.zip.dis</c>

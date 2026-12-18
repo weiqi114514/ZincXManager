@@ -2,7 +2,7 @@ using System; // 提供 ArgumentNullException、IDisposable、InvalidOperationEx
 using System.Collections.Generic; // 提供 IReadOnlyDictionary、IReadOnlyList
 using System.Runtime.CompilerServices; // 提供 MethodImpl、MethodImplOptions
 using System.Threading; // 提供 Monitor
-using ZincXManager.PluginApi; // 提供 IZxmPlugin、IPluginContext、IPluginService、PluginIdentity、PluginDependencyException、DependencyFailure
+using ZincXManager.PluginApi; // 提供插件契约、PluginData、PluginLog
 using ZincXManagerShared.Logging; // 提供 Logger、LogLevel
 
 namespace ZincXManagerServer.Plugins;
@@ -27,7 +27,7 @@ internal interface IPluginDependencySource
 /// </summary>
 internal sealed class PluginHost : IDisposable
 {
-    /// <summary>日志单行上限，含 [plugin:&lt;id&gt;] 前缀；超出部分截掉并追加「…」。</summary>
+    /// <summary>兼容入口的日志单行上限，含插件标签；超出部分截掉并追加「…」。</summary>
     internal const int LogMaxChars = 500;
 
     private readonly PluginManifest _manifest; // 清单，提供 id、显示名、对外 api 与 requires
@@ -43,7 +43,8 @@ internal sealed class PluginHost : IDisposable
     private bool? _unloadedCleanly; // 卸载结果，用于幂等返回
     private IPluginService? _service; // Enter 返回的服务
     private readonly PluginConfigStore _config; // 配置面：只持有字符串与文件路径，退出后访问不会碰到插件类型
-    private readonly PluginDataStore _data; // 数据面：同上，只持有路径与建目录状态
+    private readonly PluginData _data;
+    private readonly PluginLog _pluginLog;
 
     /// <summary>建立一个插件宿主。</summary>
     /// <param name="manifest">已通过门禁的清单。</param>
@@ -73,9 +74,9 @@ internal sealed class PluginHost : IDisposable
         _proxyFactories = proxyFactories ?? new Dictionary<string, Func<IPluginService, object>>(StringComparer.Ordinal);
         // F 版没有 api 世代号：身份只有 id 与显示名两面，契约面由 [assembly: Export] 的命名空间描述
         _identity = new PluginIdentity(manifest.Id, manifest.Name);
-        // 两个 store 都在构造期就备好：Exit 之后命令层仍可能读该插件的配置，收住比空引用便宜
         _config = PluginConfigStore.For(manifest.Id);
-        _data = PluginDataStore.For(manifest.Id);
+        _pluginLog = new PluginLog(Id);
+        _data = new PluginData(Id);
         State = new PluginState(manifest.Id, PluginStateKind.Compiling);
     }
 
@@ -151,7 +152,7 @@ internal sealed class PluginHost : IDisposable
             State.Kind = PluginStateKind.CompileFailed;
             State.ErrorCode = errorCode;
             State.Detail = detail;
-            Logger.Log(LogLevel.Error, $"[plugin:{Id}] Enter 失败：{detail}");
+            _pluginLog.Error($"Enter 失败：{detail}");
             return false;
         }
         catch (Exception ex)
@@ -160,14 +161,14 @@ internal sealed class PluginHost : IDisposable
             State.Kind = PluginStateKind.CompileFailed;
             State.ErrorCode = errorCode;
             State.Detail = detail;
-            Logger.Log(LogLevel.Error, $"[plugin:{Id}] Enter 抛异常：{detail}");
+            _pluginLog.Error($"Enter 抛异常：{detail}");
             return false;
         }
 
         State.Kind = PluginStateKind.Running;
         State.ErrorCode = null;
         State.Detail = null;
-        Logger.Log(LogLevel.Info, $"[plugin:{Id}] 已进入");
+        _pluginLog.Info("已进入");
         return true;
     }
 
@@ -212,7 +213,7 @@ internal sealed class PluginHost : IDisposable
         catch (Exception ex)
         {
             // 卸载阶段异常同样不能把进程留在半退出状态
-            Logger.Log(LogLevel.Error, $"[plugin:{Id}] 卸载装配上下文失败：{ex.GetType().Name}: {ex.Message}");
+            _pluginLog.Error($"卸载装配上下文失败：{ex.GetType().Name}: {ex.Message}");
             freed = false;
         }
 
@@ -246,8 +247,8 @@ internal sealed class PluginHost : IDisposable
             Monitor.PulseAll(_gate);
         }
 
-        Logger.Log(freed ? LogLevel.Info : LogLevel.Warning,
-            $"[plugin:{Id}] {(freed ? "已退出并卸载" : "退出但装配上下文未回收")}");
+        if (freed) _pluginLog.Info("已退出并卸载");
+        else _pluginLog.Warn("退出但装配上下文未回收");
         return freed;
     }
 
@@ -285,7 +286,7 @@ internal sealed class PluginHost : IDisposable
         catch (Exception ex)
         {
             // 卸载阶段异常同样不能把进程留在半退出状态
-            Logger.Log(LogLevel.Error, $"[plugin:{Id}] 强制关闭时卸载装配上下文失败：{ex.GetType().Name}: {ex.Message}");
+            _pluginLog.Error($"强制关闭时卸载装配上下文失败：{ex.GetType().Name}: {ex.Message}");
             freed = false;
         }
 
@@ -320,12 +321,11 @@ internal sealed class PluginHost : IDisposable
 
         if (conclusion)
         {
-            Logger.Log(LogLevel.Info, $"[plugin:{Id}] 已强制关闭并卸载");
+            _pluginLog.Info("已强制关闭并卸载");
         }
         else
         {
-            // 残留那一句 Warn 由 PluginLoadContext.Unload() 内部已打，这里不再重复第二遍
-            Logger.Log(LogLevel.Warning, $"[plugin:{Id}] 强制关闭后装配上下文未回收");
+            _pluginLog.Warn("强制关闭后装配上下文未回收");
         }
 
         return conclusion;
@@ -378,7 +378,7 @@ internal sealed class PluginHost : IDisposable
         catch (Exception ex)
         {
             // 契约要求实现里不许抛；真抛了也继续走 Dispose 与卸载
-            Logger.Log(LogLevel.Error, $"[plugin:{Id}] Exit 抛异常：{ex.GetType().Name}: {ex.Message}");
+            _pluginLog.Error($"Exit 抛异常：{ex.GetType().Name}: {ex.Message}");
         }
 
         if (instance is IDisposable disposable)
@@ -390,7 +390,7 @@ internal sealed class PluginHost : IDisposable
             catch (Exception ex)
             {
                 // 单个 Dispose 抛异常不影响 Track 清理与卸载
-                Logger.Log(LogLevel.Error, $"[plugin:{Id}] Dispose 抛异常：{ex.GetType().Name}: {ex.Message}");
+                _pluginLog.Error($"Dispose 抛异常：{ex.GetType().Name}: {ex.Message}");
             }
         }
     }
@@ -418,7 +418,7 @@ internal sealed class PluginHost : IDisposable
             catch (Exception ex)
             {
                 // 一条撤销失败不挡其余条目
-                Logger.Log(LogLevel.Error, $"[plugin:{Id}] 撤销资源抛异常：{ex.GetType().Name}: {ex.Message}");
+                _pluginLog.Error($"撤销资源抛异常：{ex.GetType().Name}: {ex.Message}");
             }
         }
     }
@@ -465,15 +465,14 @@ internal sealed class PluginHost : IDisposable
     /// <param name="message">一行文本。</param>
     internal void WriteLog(string? message)
     {
-        // 规范要求「含前缀」共 500 字符，所以先拼整行再判长度，超出的前缀与正文一起被截
-        string line = $"[plugin:{Id}] {message ?? "(null)"}";
-        if (line.Length > LogMaxChars)
+        string text = message ?? "(null)";
+        int maxText = Math.Max(0, LogMaxChars - Id.Length - "[] ".Length);
+        if (text.Length > maxText)
         {
-            line = string.Concat(line.AsSpan(0, LogMaxChars), "…");
+            text = string.Concat(text.AsSpan(0, maxText), "…");
         }
 
-        // 截断与拼接都是纯局部操作，Logger 自身保证多线程安全
-        Logger.Log(LogLevel.Info, line);
+        _pluginLog.Info(text);
     }
 
     /// <summary>按 id 取前置服务；失败一律抛 PluginDependencyException。</summary>
@@ -608,7 +607,10 @@ internal sealed class PluginHost : IDisposable
         public IPluginConfig Config => _host._config;
 
         /// <inheritdoc />
-        public IPluginData Data => _host._data;
+        public PluginData Data => _host._data;
+
+        /// <inheritdoc />
+        public PluginLog Logger => _host._pluginLog;
 
         /// <inheritdoc />
         public void Log(string message) => _host.WriteLog(message);

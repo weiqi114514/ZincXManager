@@ -71,7 +71,7 @@ public static class PluginRegistrySuite
         return Task.CompletedTask;
     }
 
-    /// <summary>① plugins 目录不存在：不抛、不建目录、Host 数为 0。</summary>
+    /// <summary>① plugins 目录不存在：不抛、自动建根目录（插件方面.md:10）、Host 数为 0。</summary>
     private static void EmptyRoot(SuiteResult r, string pluginRoot)
     {
         bool started;
@@ -88,7 +88,7 @@ public static class PluginRegistrySuite
 
         r.Add("空目录：StartAt 返回 true（按空目录处理成功）", started, "返回 " + started);
         r.Add("空目录：Host 数为 0", PluginRegistry.Hosts.Count == 0, "实际 " + PluginRegistry.Hosts.Count);
-        r.Add("空目录：不创建目录", !Directory.Exists(pluginRoot), Directory.Exists(pluginRoot) ? "目录被创建了" : "目录仍不存在");
+        r.Add("空目录：自动创建插件根目录", Directory.Exists(pluginRoot), Directory.Exists(pluginRoot) ? "目录已创建" : "目录仍不存在");
         r.Add("空目录：StartOrder 为空", PluginRegistry.StartOrder.Count == 0, "实际 " + PluginRegistry.StartOrder.Count);
 
         PluginRegistry.Stop();
@@ -1274,7 +1274,7 @@ public static class PluginRegistrySuite
     /// <param name="r">本套件结果。</param>
     /// <param name="root">本轮临时根目录。</param>
     /// <remarks>
-    /// 这五项都不需要真机：缓存文件落在插件根自己的 .cache，存储面读的是 Config/ 与 Data/plugins，
+    /// 这五项都不需要真机：缓存文件落在插件根上一级的 Temp\.cache（插件方面.md:3），存储面读的是 Config/ 与 Data/plugins，
     /// 路径口径由 PluginPaths 一处定义，测试直接对着这三个位置核。
     /// </remarks>
     private static void WarmupCacheAndStorage(SuiteResult r, string root)
@@ -1291,17 +1291,25 @@ public static class PluginRegistrySuite
         r.Add("预热：首启全是 cache miss",
             firstRun.Contains("warmone 预热完成：cache miss", StringComparison.Ordinal)
             && firstRun.Contains("预热结束：cache hit 0，cache miss 3", StringComparison.Ordinal), Tail(firstRun));
-        string cacheDirectory = Path.Combine(warmRoot, ".cache");
+        string cacheDirectory = Path.GetFullPath(Path.Combine(warmRoot, "..", "Temp", ".cache"));
         string[] cachedFiles = Directory.Exists(cacheDirectory) ? Directory.GetFiles(cacheDirectory, "*.dll") : Array.Empty<string>();
-        r.Add("预热：.cache 里三个包各落一个 dll", cachedFiles.Length == 3,
-            "实际 " + cachedFiles.Length + " 个：" + string.Join(" / ", Array.ConvertAll(cachedFiles, Path.GetFileName)));
+        // 同一套件前几组用的插件根也在 root 下，根上一级的 Temp\.cache 是共享的：按三个预热 id 的前缀挑出本次产物
+        string[] warmCached = Array.FindAll(cachedFiles, path =>
+        {
+            string name = Path.GetFileName(path);
+            return name.StartsWith("warmone-", StringComparison.Ordinal)
+                || name.StartsWith("warmtwo-", StringComparison.Ordinal)
+                || name.StartsWith("warmoff-", StringComparison.Ordinal);
+        });
+        r.Add("预热：Temp\\.cache 里三个包各落一个 dll", warmCached.Length == 3,
+            "实际 " + warmCached.Length + " 个：" + string.Join(" / ", Array.ConvertAll(warmCached, Path.GetFileName)) + "（目录 " + cacheDirectory + " 共 " + cachedFiles.Length + " 个）");
         r.Add("预热：缓存文件名是 <id>-<8位>.dll",
-            cachedFiles.Length == 3 && Array.TrueForAll(cachedFiles, path =>
+            warmCached.Length == 3 && Array.TrueForAll(warmCached, path =>
             {
                 string name = Path.GetFileNameWithoutExtension(path);
                 int dash = name.LastIndexOf('-');
                 return dash > 0 && name.Length - dash - 1 == 8;
-            }), string.Join(" / ", Array.ConvertAll(cachedFiles, Path.GetFileName)));
+            }), string.Join(" / ", Array.ConvertAll(warmCached, Path.GetFileName)));
         r.Add("预热：预热结束后三个都运行中", PluginRegistry.Hosts.Count == 3 && AllRunning(), DescribeAll());
 
         // 列表：hotReload=false 的行尾带 (不热重载)

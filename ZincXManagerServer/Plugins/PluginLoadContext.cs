@@ -139,10 +139,15 @@ internal sealed class PluginLoadContext : IDisposable
     }
 
     /// <summary>判断宿主与契约程序集名，统一编译引用和运行期路由的排除名单。</summary>
+    // 友元程序集也不得从插件包加载，否则会获得 Shared 的内部访问权限。
     internal static bool IsHostAssembly(string? name) =>
         string.Equals(name, "ZincXManagerServer", StringComparison.OrdinalIgnoreCase)
         || string.Equals(name, "ZincXManagerOServer", StringComparison.OrdinalIgnoreCase)
         || string.Equals(name, "ZincXManagerClient", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "ZincXManagerChat", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "ZincXManagerTests", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "ZincXManagerLockProbe", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "ZincXManagerLicTool", StringComparison.OrdinalIgnoreCase)
         || string.Equals(name, ContractAssemblyName, StringComparison.OrdinalIgnoreCase)
         || string.Equals(name, "ZincXManager.PluginApi", StringComparison.OrdinalIgnoreCase); // 旧契约名：只用于挡旧插件包 lib/ 里的副本，新插件不要再用
 

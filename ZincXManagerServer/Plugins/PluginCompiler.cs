@@ -70,11 +70,11 @@ internal sealed class PluginCompiler
     /// <summary>诊断文案最多列几条，超出的折叠成计数。</summary>
     private const int MaxDiagnosticsShown = 5;
 
-    private readonly string _pluginRoot; // plugins 根目录，工具的所在处
+    private readonly string _pluginRoot; // 插件包根目录
     private readonly Lazy<ContractReferenceResult> _contractReference; // 契约程序集引用，首次编译时落地
 
     /// <summary>建立编译器。</summary>
-    /// <param name="pluginRoot">plugins 根目录绝对路径。</param>
+    /// <param name="pluginRoot">插件包根目录绝对路径。</param>
     internal PluginCompiler(string pluginRoot)
     {
         ArgumentException.ThrowIfNullOrEmpty(pluginRoot);
@@ -82,7 +82,7 @@ internal sealed class PluginCompiler
         _contractReference = new(() => EnsureContractReference(pluginRoot), LazyThreadSafetyMode.ExecutionAndPublication);
     }
 
-    /// <summary>plugins 根目录。</summary>
+    /// <summary>插件包根目录。</summary>
     internal string PluginRoot => _pluginRoot;
 
     /// <summary>取框架引用集；缺项名单原样给出，供诊断与汇报。</summary>
@@ -168,7 +168,7 @@ internal sealed class PluginCompiler
             token.ThrowIfCancellationRequested();
 
             // 第 4 步：查缓存
-            string cacheDirectory = Path.Combine(_pluginRoot, ".cache");
+            string cacheDirectory = Path.Combine(ResolveTempDirectory(_pluginRoot), ".cache");
             string cachePath = Path.Combine(cacheDirectory, manifest.Id + "-" + sourceHash[..8] + ".dll");
             if (TryReadCache(cachePath, out byte[]? cached))
             {
@@ -643,8 +643,8 @@ internal sealed class PluginCompiler
     /// <param name="code">错误码。</param>
     /// <param name="diagnostic">Roslyn 诊断。</param>
     /// <remarks>
-    /// 位置用语法树自带的合成路径（形如 <c>welcome.zip!src/WelcomePlugin.cs</c>），前面补 <c>plugins/</c>，
-    /// 与 01-方案 §11.3 的样张同形；行号列号转 1 基。取不到源码的条目只留码与说明。
+    /// 位置使用带 <c>Plugin/</c> 前缀的合成路径，行号与列号从 1 起。
+    /// 取不到源码的条目只留错误码与说明。
     /// </remarks>
     private PluginDiagnostic BuildDiagnosticEntry(string pluginId, string code, Diagnostic diagnostic)
     {
@@ -681,8 +681,8 @@ internal sealed class PluginCompiler
         };
     }
 
-    /// <summary>合成路径在文案里的根前缀，与 01-方案 §11.3 的 <c>plugins/welcome.zip!src/…</c> 同形。</summary>
-    private const string PackageRootPrefix = "plugins/";
+    /// <summary>诊断路径的根前缀，例如 <c>Plugin/welcome.zip!src/…</c>。</summary>
+    private const string PackageRootPrefix = "Plugin/";
 
     /// <summary>把诊断列表拼成多行文案：文件(行,列) + 错误码 + 源码行 + 脱字符；超过上限折叠计数。</summary>
     /// <param name="diagnostics">已排序的诊断。</param>
@@ -875,28 +875,31 @@ internal sealed class PluginCompiler
     /// <summary>契约程序集引用的解析结果：失败时引用为 null，原因写进 FailureDetail。</summary>
     private readonly record struct ContractReferenceResult(MetadataReference? Reference, string? FailureDetail, string Fingerprint);
 
+    private static string ResolveTempDirectory(string pluginRoot) =>
+        Path.GetFullPath(Path.Combine(pluginRoot, "..", "Temp"));
+
     /// <summary>
-    /// 把契约程序集落到 plugins/.tools 并建引用。目录只读时回落宿主目录；两处都不可用只回原因不抛，
+    /// 把契约程序集落到 Temp/.tools 并建引用。目录只读时回落宿主目录；两处都不可用只回原因不抛，
     /// 由调用方折成 E130——插件系统其余部分还要能用，不能因为缓存目录不可写就整体瘫痪。
     /// </summary>
     private static ContractReferenceResult EnsureContractReference(string pluginRoot)
     {
         string sourcePath = Path.Combine(AppContext.BaseDirectory, ContractFileName);
-        string preferredDirectory = Path.Combine(pluginRoot, ".tools");
+        string preferredDirectory = Path.Combine(ResolveTempDirectory(pluginRoot), ".tools");
         if (TryStageContract(sourcePath, preferredDirectory, out string? preferredDetail,
             out MetadataReference? preferredReference, out string preferredFingerprint))
         {
             return new ContractReferenceResult(preferredReference, null, preferredFingerprint);
         }
 
-        Logger.Log(LogLevel.Warning, $"[plugin] plugins/.tools 不可写，改用宿主目录：{preferredDetail}");
+        Logger.Log(LogLevel.Warning, $"[plugin] Temp/.tools 不可写，改用宿主目录：{preferredDetail}");
         if (TryStageContract(sourcePath, AppContext.BaseDirectory, out string? fallbackDetail,
             out MetadataReference? fallbackReference, out string fallbackFingerprint))
         {
             return new ContractReferenceResult(fallbackReference, null, fallbackFingerprint);
         }
 
-        string detail = $"契约程序集不可用：plugins/.tools（{preferredDetail}）；宿主目录（{fallbackDetail}）";
+        string detail = $"契约程序集不可用：Temp/.tools（{preferredDetail}）；宿主目录（{fallbackDetail}）";
         Logger.Log(LogLevel.Error, $"[plugin] {detail}");
         string fingerprint = preferredFingerprint.StartsWith("unreadable:", StringComparison.Ordinal)
             ? preferredFingerprint : fallbackFingerprint;

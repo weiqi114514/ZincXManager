@@ -273,7 +273,7 @@ public static class GeneratorSuite
             r.Add("工厂键是 插件id|接口全名", factoryKeys.Length == 1 && factoryKeys[0] == "qbotsvc|qbotsvc.IQqBot",
                 string.Join(",", factoryKeys));
             r.Add("B 侧 Enter 成功", entered, enterDetail);
-            r.Add("B 侧经代理调回 A（日志 proxy:qqbot:g:hi）", log.Contains("[plugin:welcomer] proxy:qqbot:g:hi", StringComparison.Ordinal), Tail(log, 300));
+            r.Add("B 侧经代理调回 A（日志 proxy:qqbot:g:hi）", log.Contains("[welcomer] proxy:qqbot:g:hi", StringComparison.Ordinal), Tail(log, 300));
         }
         catch (Exception ex)
         {
@@ -403,7 +403,7 @@ public static class GeneratorSuite
                 factoryKeys.Length == 1 && factoryKeys[0] == "qbotsvc|qbotsvc.IQqBot", string.Join(",", factoryKeys));
             r.Add("属性用例 Enter 成功", entered, enterDetail);
             r.Add("经属性拿回真实值（日志 prop:qqbot）",
-                log.Contains("[plugin:propuser] prop:qqbot", StringComparison.Ordinal), Tail(log, 300));
+                log.Contains("[propuser] prop:qqbot", StringComparison.Ordinal), Tail(log, 300));
         }
         catch (Exception ex)
         {
@@ -1328,7 +1328,7 @@ public static class GeneratorSuite
 
     private static void DeleteCache(string root)
     {
-        string cache = Path.Combine(root, ".cache");
+        string cache = Path.GetFullPath(Path.Combine(root, "..", "Temp", ".cache"));
         if (Directory.Exists(cache)) Directory.Delete(cache, recursive: true);
     }
 
