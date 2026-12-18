@@ -117,12 +117,12 @@
 | 绑定 | `bind`、`bind list`、`unbind` |
 | 本端 | `info`、`name`、`osuser`、`srv show` |
 | 消息 | `msg notice`、`msg push`、`msg backget`、`msgdays`、`srvmsgdays` |
-| 配置 | `config`、`#list` |
+| 配置 | `config`、`#help`、`#grouplist`、`#list` |
 | 模块 | `module`、`module list`、`module on`、`module full`、`module half`、`module off` |
 | 封禁 | `ban add`、`ban user`、`ban del`、`ban purge`、`ban list` |
 | ZXMM | `zxmm connect`、`zxmm status`、`zxmm config` |
 
-`config` 进全局配置模式，`config <插件ID>` 进该插件配置；`#list` 打印配置项，`#list <分组>` 只看一组。
+`config` 进全局配置模式，`config <插件ID>` 进该插件配置；`#list` 打印配置项，`#list <分组>` 只看一组；`#help` 列出配置模式的四条专属指令（`#grouplist`、`#help`、`#list`、`#list <分组名>`），排版同正常 help；`#grouplist` 按组列出配置项数量，形如 `msg 3个配置项`，数量含只读与敏感项，模块禁用或半加载的组整组隐藏，无可见组回「没有配置项」。`#help`、`#grouplist` 在正常命令模式也能用，带参数只回用法；插件配置模式不支持，`#` 行按插件配置键处理。
 
 ## 接 ZXMM
 

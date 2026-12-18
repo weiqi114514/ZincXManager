@@ -251,7 +251,7 @@ outline: false
 
 
 def linkify_docs(text):
-    """把四份文档名改成同目录相对链接；围栏代码块内不动。"""
+    """把五份文档名改成同目录相对链接；围栏代码块内不动。"""
     def link(m):
         return '[%s.md](%s)' % (m.group(1), DOC_KEYS[m.group(1)])
     parts = re.split(r'(```.*?```)', text, flags=re.S)

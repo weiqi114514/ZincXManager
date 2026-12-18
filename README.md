@@ -164,7 +164,7 @@ AOT 规则:
 | `ZincXManagerChat` | 好友私聊宿主(BareChat) |
 | `ZincXManagerLicTool` | 许可签发工具 **ZXMTL**;工程在兄弟目录 `..\ZincXManager-Official\ZincXManagerLicTool`,本目录只剩 `bin\` / `obj\` 残留 |
 | `tests/` | 回归测试工程(套件口径见 `tests\ZincXManagerTests\Program.cs` 的 `TotalSuites`) |
-| `docs-internal/` | 内部文档:模组说明、ZXMOS 设计稿、法律文本、`plugins\` 下四篇(作者 / 契约 / 设计 / 运维)、`测试套件与回归.md`、`文档地图.md`、`arch-site-build-release.md` |
+| `docs-internal/` | 内部文档:模组说明、ZXMOS 设计稿、法律文本、`plugins\` 下五篇(AUTHOR / CONTRACT / MANIFEST / OPS / QUICKSTART)、`测试套件与回归.md`、`文档地图.md`、`arch-site-build-release.md` |
 | `tools/docgen` | 架构文档源与生成脚本 |
 | `ZXMWeb/` | 官网发布目录:根目录为手写 HTML 页面,`arch/` 为 VitePress 构建产物(源在 `tools\docgen\arch`,构建工程在 `tools\docgen\arch-src`) |
 | `ZincXManagerShared` | 三端共用:协议、账号与权限、命令分发、日志、官方验证;插件契约(命名空间仍为 `ZincXManager.PluginApi`) |

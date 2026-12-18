@@ -201,17 +201,19 @@ Flags 只用位 0（`SessionCrypto.cs:55`）。其余位保留，加新位之前
 | ZXMS 子服务端 | srv show | ZincXManagerServer/Command/ZxmsCommands.cs:265 |
 | ZXMS 子服务端 | config | ZincXManagerServer/Command/ZxmsCommands.cs:269 |
 | ZXMS 子服务端 | #list | ZincXManagerServer/Command/ZxmsCommands.cs:284 |
-| ZXMS 子服务端 | module | ZincXManagerServer/Command/ZxmsCommands.cs:293 |
-| ZXMS 子服务端 | module list | ZincXManagerServer/Command/ZxmsCommands.cs:297 |
-| ZXMS 子服务端 | module on | ZincXManagerServer/Command/ZxmsCommands.cs:301 |
-| ZXMS 子服务端 | module full | ZincXManagerServer/Command/ZxmsCommands.cs:305 |
-| ZXMS 子服务端 | module half | ZincXManagerServer/Command/ZxmsCommands.cs:309 |
-| ZXMS 子服务端 | module off | ZincXManagerServer/Command/ZxmsCommands.cs:313 |
-| ZXMS 子服务端 | ban add | ZincXManagerServer/Command/ZxmsCommands.cs:1041 |
-| ZXMS 子服务端 | ban user | ZincXManagerServer/Command/ZxmsCommands.cs:1045 |
-| ZXMS 子服务端 | ban del | ZincXManagerServer/Command/ZxmsCommands.cs:1049 |
-| ZXMS 子服务端 | ban purge | ZincXManagerServer/Command/ZxmsCommands.cs:1053 |
-| ZXMS 子服务端 | ban list | ZincXManagerServer/Command/ZxmsCommands.cs:1057 |
+| ZXMS 子服务端 | #help | ZincXManagerServer/Command/ZxmsCommands.cs:292 |
+| ZXMS 子服务端 | #grouplist | ZincXManagerServer/Command/ZxmsCommands.cs:303 |
+| ZXMS 子服务端 | module | ZincXManagerServer/Command/ZxmsCommands.cs:315 |
+| ZXMS 子服务端 | module list | ZincXManagerServer/Command/ZxmsCommands.cs:319 |
+| ZXMS 子服务端 | module on | ZincXManagerServer/Command/ZxmsCommands.cs:323 |
+| ZXMS 子服务端 | module full | ZincXManagerServer/Command/ZxmsCommands.cs:327 |
+| ZXMS 子服务端 | module half | ZincXManagerServer/Command/ZxmsCommands.cs:331 |
+| ZXMS 子服务端 | module off | ZincXManagerServer/Command/ZxmsCommands.cs:335 |
+| ZXMS 子服务端 | ban add | ZincXManagerServer/Command/ZxmsCommands.cs:1063 |
+| ZXMS 子服务端 | ban user | ZincXManagerServer/Command/ZxmsCommands.cs:1067 |
+| ZXMS 子服务端 | ban del | ZincXManagerServer/Command/ZxmsCommands.cs:1071 |
+| ZXMS 子服务端 | ban purge | ZincXManagerServer/Command/ZxmsCommands.cs:1075 |
+| ZXMS 子服务端 | ban list | ZincXManagerServer/Command/ZxmsCommands.cs:1079 |
 | ZXMOS 官方服务端 | #list | ZincXManagerOServer/Command/ZxmosCommands.cs:80 |
 | ZXMOS 官方服务端 | ban add | ZincXManagerOServer/Command/ZxmosCommands.cs:100 |
 | ZXMOS 官方服务端 | ban user | ZincXManagerOServer/Command/ZxmosCommands.cs:120 |

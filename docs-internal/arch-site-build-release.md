@@ -6,17 +6,17 @@
 
 ### 1.1 源
 
-本套文档只有一处可手改：`tools\docgen\arch\`。
+本套文档的手写源有三处：`tools\docgen\arch\`、`docs-internal\plugins\` 下五篇（QUICKSTART、MANIFEST、AUTHOR、CONTRACT、OPS）与 `tools\docgen\arch-src\guide\` 下三篇教程（install、client、server）。其余 `arch-src\` 下的 md 都是生成物。
 
 | 目录 | 章数 | 章节文件 |
 | --- | --- | --- |
 | `zxms\` | 9 | 01-overview、02-session、03-protocol、04-modules、05-plugins、06-data、07-peers、08-release、09-appendix |
 | `zxmc\` | 6 | 01-overview、02-ui、03-protocol、04-local、05-build、06-appendix |
 | `zxmm\` | 5 | 01-overview、02-channel、03-events、04-config、05-appendix |
-| `plugins\` | 5 | index、quickstart、manifest、author、contract、ops |
+| `plugins\` | 6 | index、quickstart、manifest、author、contract、ops |
 | `landing.md` | 1 | 站点首页 |
 
-- 插件页的源在 `docs-internal\plugins\`（QUICKSTART、MANIFEST、AUTHOR、CONTRACT、OPS 五篇 + 索引）；生成器只读这五篇，不写回。
+- 插件页的五篇正文源在 `docs-internal\plugins\`（QUICKSTART、MANIFEST、AUTHOR、CONTRACT、OPS）；索引页 `plugins\index.md` 由生成器内置模板 `PLUGIN_INDEX` 生成。生成器只读这五篇，不写回。
 - 图源目录由环境变量 `ZXM_FIG_SRC` 指定，默认 `tools\docgen\arch-src\img`；目录不存在时生成器直接退出。
 - 章节编号必须从 1 起连续。跳号时生成器报「缺章节」，但不中断。
 
@@ -24,14 +24,14 @@
 
 `tools\docgen\arch-src\` 除 `guide\` 三篇使用教程外，全部由生成器写：
 
-- `index.md`、`zxms\*.md`、`zxmc\*.md`、`zxmm\*.md`、`plugins\` 下 5 篇
+- `index.md`、`zxms\*.md`、`zxmc\*.md`、`zxmm\*.md`、`plugins\` 下 6 篇（含 index.md）
 - `.vitepress\sidebar.json`：校验脚本读它算 `entries`
 - `public\` 下 9 个旧地址桩
 - 每个文件末尾带一行 `<!-- generated from <源>；手改无效… -->`，校验脚本按它核对来源文件是否存在
 
 ### 1.3 站点产物
 
-`ZXMWeb\arch\`：39 个 html。
+`ZXMWeb\arch\`：40 个 html。
 
 | 组成 | 数量 |
 | --- | --- |
@@ -41,7 +41,7 @@
 | zxmc 章节 | 6 |
 | zxmm 章节 | 5 |
 | guide 教程 | 3 |
-| plugins | 5 |
+| plugins | 6 |
 | 旧地址桩 | 9 |
 
 同目录另有 `assets\`、`hashmap.json`、`vp-icons.css`。
@@ -76,7 +76,7 @@ py -3 tools\docgen\prep_arch_md.py --verify
 
 在临时目录重新生成一遍，与现有 `arch-src` 逐字节比对，打印 `生成物差异文件：N`。只读，不改工作区。
 
-比对范围是 md 文件、`.vitepress\sidebar.json`、`img\`、`public\`；`node_modules` 与 `.vitepress\cache|dist` 排除在外。
+比对范围是 md 文件、`.vitepress\sidebar.json`、`img\`、`public\`；`guide\` 三篇手写教程、`node_modules` 与 `.vitepress\cache|dist` 排除在外。
 
 `ARCH_STRICT=1` 把生成问题从提示变成退出码 1：
 
@@ -102,7 +102,7 @@ py -3 tools\docgen\check_arch.py
 - `cleanUrls: false`（`config.mts:11`）：地址带 `.html`。
 - 输出目录 `config.mts:13`：`../../../ZXMWeb/arch`，相对 `arch-src`。
 - 页面地址形如 `/arch/zxms/03-protocol.html`、`/arch/plugins/author.html`。
-- 新增一章：在对应端目录放 `NN-<名>.md`，编号从 1 连续，重跑生成器就进侧栏。新增一整端要改两处：`check_arch.py:18` 的 `EXPECTED_KEYS`（固定 4 键，多一端就报「侧栏必须为 4 键对象」）与 `config.mts:34-40` 的 nav。侧栏条目按扫描结果生成（`prep_arch_md.py:437`、`:440-441`），写到 `.vitepress\sidebar.json`（`:453-454`），不用手改。
+- 新增一章：在对应端目录放 `NN-<名>.md`，编号从 1 连续，重跑生成器就进侧栏。新增一整端要改两处：`check_arch.py:18` 的 `EXPECTED_KEYS`（必备分组 4 键，缺一个报「侧栏缺分组」；额外分组允许存在但不能为空，见 `check_arch.py:109-118`）与 `config.mts:34-40` 的 nav。侧栏条目按扫描结果生成（`prep_arch_md.py:440`，`build_sidebar` 定义在 `:149-174`），写到 `.vitepress\sidebar.json`（`:456-457`），不用手改。
 
 `config.mts:40` 的「文档中心」写的是 `http://zxm.zincms.top/help.html`。站点只开 80 时该链接打不开，改之前先在浏览器点一次确认。
 
@@ -122,8 +122,8 @@ py -3 tools\docgen\check_arch.py
 | `/arch/08-release.html` | `/arch/zxms/08-release.html` |
 | `/arch/09-appendix.html` | `/arch/zxms/09-appendix.html` |
 
-- 映射表在 `prep_arch_md.py:324-334`（`LEGACY_PAGES`），生成到 `arch-src\public\`（`prep_arch_md.py:455-456`），构建时复制进 `ZXMWeb\arch\`。
-- 桩是 6 行 html：一条 meta refresh 加一句 `location.replace(目标 + location.hash)`（`prep_arch_md.py:337-343`）。hash 跟着跳，`#s-x-x` 锚点仍可用。
+- 映射表在 `prep_arch_md.py:327-337`（`LEGACY_PAGES`），生成到 `arch-src\public\`（`prep_arch_md.py:458-459`），构建时复制进 `ZXMWeb\arch\`。
+- 桩是 6 行 html：一条 meta refresh 加一句 `location.replace(目标 + location.hash)`（`prep_arch_md.py:340-346`）。hash 跟着跳，`#s-x-x` 锚点仍可用。
 - 改映射只改 `LEGACY_PAGES`。手改 `public\` 或 `ZXMWeb\arch\` 下的桩会被下次生成覆盖。
 
 ## 5 校验输出字段
@@ -135,20 +135,20 @@ py -3 tools\docgen\check_arch.py
 输出一行 10 个计数；有错误时退出码 1。
 
 ```text
-entries=175 linked=169 bare=0 deadlink=0 badanchor=0 pages=39 bom=0 redirects=9 relative=65 malformed=0
+entries=167 linked=161 bare=0 deadlink=0 badanchor=0 pages=40 bom=0 redirects=9 relative=75 malformed=0
 ```
 
 | 字段 | 含义 | 正常值 |
 | --- | --- | --- |
-| `entries` | 侧栏节点总数，含分组 | 175 |
-| `linked` | 挂了链接的节点 | 169 |
-| `bare` | depth 大于 0 但没有链接的节点（顶层组不计） | 0 |
+| `entries` | 侧栏节点总数，含分组 | 167 |
+| `linked` | 挂了链接的节点 | 161 |
+| `bare` | depth 大于 0 但没有链接的节点（顶层组不计）；格式错误的节点也计入 | 0 |
 | `deadlink` | 死链：页面不存在、桩目标不存在、相对链接断 | 0 |
 | `badanchor` | `#s-` 锚点找不到对应标题 | 0 |
-| `pages` | `ZXMWeb\arch` 下 html 数 | 39 |
+| `pages` | `ZXMWeb\arch` 下 html 数 | 40 |
 | `bom` | 带 BOM 的 md 数；非 UTF-8 只报错，不进这个计数 | 0 |
-| `redirects` | 通过检查的旧地址桩 | 9 |
-| `relative` | 检查过的相对链接数 | 65 |
+| `redirects` | 通过 base 检查的旧地址桩（目标缺失另记 `deadlink`） | 9 |
+| `relative` | 检查过的相对链接数 | 75 |
 | `malformed` | 形如 `</a>](` 的损坏链接 | 0 |
 
 计数之外还有单独报错行：侧栏格式、生成来源缺失或不存在、链接嵌套损坏、构建目录缺失。任一条出现就退出 1。
@@ -167,7 +167,7 @@ entries=175 linked=169 bare=0 deadlink=0 badanchor=0 pages=39 bom=0 redirects=9 
 pwsh -NoProfile -File tools\docgen\pack_arch_site.ps1
 ```
 
-原来手写的三行 `tar -czf` 已由 `tools\docgen\pack_arch_site.ps1` 取代（UTF-8 无 BOM，30 行）：
+原来手写的三行 `tar -czf` 已由 `tools\docgen\pack_arch_site.ps1` 取代（UTF-8 无 BOM，30 行）：下面的 PACK 输出是 2026-12-11 的历史样本（当时 FILES=175；当前为 187 个文件）。
 
 - 参数默认值：`$SiteRoot` = `E:\report\ZincXManager\ZXMWeb`、`$OutDir` = `E:\report\ZincXManager\publish`，可传参覆盖。
 - `:8-11` 校验 `arch\index.html` 存在，缺则 exit 1。
@@ -249,26 +249,26 @@ chown -R www:www arch
 
 ## 7 注意
 
-1. 只改 `tools\docgen\arch\` 与 `docs-internal\plugins\`。`arch-src\` 与 `ZXMWeb\arch\` 都是产物，手改会被下次生成或构建覆盖。
-2. 尖括号只在插件四篇转义：`prep_arch_md.py:282` 对插件页调用 `escape_angle`。`arch\` 源不走这一层，正文写标签一律用行内代码包起来。
+1. 手写源是 `tools\docgen\arch\`、`docs-internal\plugins\` 五篇与 `tools\docgen\arch-src\guide\` 三篇教程（install、client、server）。其余 `arch-src\` 下的 md 是生成物，`ZXMWeb\arch\` 是构建产物，手改会被下次生成或构建覆盖。
+2. 尖括号只在插件五篇转义：`prep_arch_md.py:285` 对插件页调用 `escape_angle`。`arch\` 源不走这一层，正文写标签一律用行内代码包起来。
 3. 版本精确锁：`vitepress` 1.6.4、`mermaid` 11.17.2、`vitepress-plugin-mermaid` 2.0.17（`arch-src\package.json:13-17`）。升级前先跑一次构建，再在浏览器看一张 Mermaid 图。
 4. 旧桩只做跳转，不含原文。旧手写页原件（`tech.html`）与旧 `docs\` 站点已随目录删除；回滚用的是 `publish\arch-deploy-*.tar.gz` 与 `publish\zxmweb-deploy-*.zip`，别无其它旧站归档。
 5. 这一套的构建细节以 `tools\docgen\README.md` 为准；本页记校验与发布。
-6. `tools\docgen\gen-arch.py` 已退役：直接跑它 EXIT=1（护栏在 `:424-429`）并提示改用 `prep_arch_md.py`；表格扫描函数仍被 `prep_arch_md.py:76-81` 的 `load_gen()` import（`:80` 还会先跑 `require_official()`），别删、也别单独跑。
+6. `tools\docgen\gen-arch.py` 已退役：直接跑它 EXIT=1（护栏在 `:424-429`）并提示改用 `prep_arch_md.py`；表格扫描函数仍被 `prep_arch_md.py:66-72` 的 `load_gen()` import（`:71` 还会先跑 `require_official()`），别删、也别单独跑。
 
 ## 8 出处
 
 | 结论 | 文件:行 |
 | --- | --- |
 | 源目录与图源 | `tools\docgen\prep_arch_md.py:15-17` |
-| 插件四篇只读源 | `tools\docgen\prep_arch_md.py:20-32` |
-| 端清单从源目录扫描 | `tools\docgen\prep_arch_md.py:346-380` |
-| 旧地址映射 9 条 | `tools\docgen\prep_arch_md.py:324-334` |
-| 桩内容与 hash 保留 | `tools\docgen\prep_arch_md.py:337-343` |
-| 桩写盘 | `tools\docgen\prep_arch_md.py:455-456` |
-| 漂移比对 | `tools\docgen\prep_arch_md.py:478-497` |
-| 严格模式 | `tools\docgen\prep_arch_md.py:514-515` |
-| 尖括号转义：定义与调用点 | `tools\docgen\prep_arch_md.py:260`、`:282` |
+| 插件五篇只读源 | `tools\docgen\prep_arch_md.py:20`、`:24-35` |
+| 端清单从源目录扫描 | `tools\docgen\prep_arch_md.py:358-383` |
+| 旧地址映射 9 条 | `tools\docgen\prep_arch_md.py:327-337` |
+| 桩内容与 hash 保留 | `tools\docgen\prep_arch_md.py:340-346` |
+| 桩写盘 | `tools\docgen\prep_arch_md.py:458-459` |
+| 漂移比对 | `tools\docgen\prep_arch_md.py:481-500` |
+| 严格模式 | `tools\docgen\prep_arch_md.py:517-518` |
+| 尖括号转义：定义与调用点 | `tools\docgen\prep_arch_md.py:263`、`:285` |
 | base、cleanUrls、outDir | `tools\docgen\arch-src\.vitepress\config.mts:10-13` |
 | nav 与文档中心链接 | `tools\docgen\arch-src\.vitepress\config.mts:34-40` |
 | npm 脚本 | `tools\docgen\arch-src\package.json:5-12` |

@@ -75,10 +75,10 @@ ZXMS 的协议号全在 `ZincXManagerShared\Network\Protocol.cs`。业务代码�
 
 | 路径 | 内容 | 注意 |
 | --- | --- | --- |
-| `tests\ZincXManagerTests\` | 全量回归，按套件分组 | 当前基线 2233 通过 / 48 套件 |
+| `tests\ZincXManagerTests\` | 全量回归，按套件分组 | 当前基线 2274 通过 / 0 失败 / 49 套件 |
 | `tools\docgen\arch\`、`arch-src\` | 架构文档源码 | 本文件所在处 |
 | `ZXMWeb\` | 文档站源码 | 打包脚本 `_qa\_pack_site.py` |
-| `docs-internal\plugins\` | 插件四份权威文档 | 第 5 章的细节都指向这里 |
+| `docs-internal\plugins\` | 插件五篇权威文档 | 第 5 章的细节都指向这里 |
 | `_qa\` | 打包与回归小脚本 | 被 `.gitignore` 忽略 |
 | `_qa\publish-modes\` | `aot-src\`、`libsrc\` 两份镜像 | 副本，不是源码，别改 |
 | `obj\`、`_gen\`、`_zxtest-artifacts\` | 生成物 | 不读不引 |
