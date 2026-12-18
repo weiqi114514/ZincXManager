@@ -2245,6 +2245,7 @@ internal static partial class Program
         PrintBanner();
         Console.ForegroundColor = ConsoleColor.Green;
         OpenLog();
+        PluginDataStore.EnsureRoots();
 
         // 读 config.ini:名称 / 服务端码 / 是否连官方 / 端口 / 消息天数,缺项会问一次并写回
         var (config, serverName, connectOS) = LoadConfig();
@@ -2278,7 +2279,6 @@ internal static partial class Program
             Logger.Log(LogLevel.Info, PluginDeadLoopScan.Mode == DeadLoopMode.WholeFile
                 ? "[plugin] 死循环检测范围：whole（全文扫）"
                 : "[plugin] 死循环检测范围：enter（只扫 Enter 方法体）");
-            PluginDataStore.EnsureRoot();   //插件数据根目录:首次自动建,让人一眼看到数据落在哪
             PluginRegistry.Start(config);   //扫插件根目录 + 合法化编译 + 装配
         }
 

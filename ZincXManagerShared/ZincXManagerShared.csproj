@@ -22,6 +22,20 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\ZincXManagerServer\Plugins\API\**\*.cs" Link="Plugins\API\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ZincXManagerServer" />
+    <InternalsVisibleTo Include="ZincXManagerClient" />
+    <InternalsVisibleTo Include="ZincXManagerChat" />
+    <InternalsVisibleTo Include="ZincXManagerTests" />
+    <InternalsVisibleTo Include="ZincXManagerLockProbe" />
+    <InternalsVisibleTo Include="ZincXManagerOServer" />
+    <InternalsVisibleTo Include="ZincXManagerLicTool" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Content Include="Security\NetGuard\Data\GeoLite2-Country.mmdb" Condition="Exists('Security\NetGuard\Data\GeoLite2-Country.mmdb')">
       <Link>Data\GeoLite2-Country.mmdb</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
