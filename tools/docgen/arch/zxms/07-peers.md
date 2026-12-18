@@ -7,14 +7,14 @@
 | 程序 | 角色 | 谁主动连 | 端口 |
 |---|---|---|---|
 | ZXMC | 客户端 | ZXMC → ZXMS | `czport`，默认 21000 |
-| ZXMS | 子服端，本章主角 | 同时是服务端与客户端 | 听 `czport`；听 `chatport` 的健康检查 |
+| ZXMS | 子服端，本章主角 | 同时是服务端与客户端 | 听 `czport`；主动连聊天宿主回环控制口 `chatport` 加 1（探活与推策略） |
 | ZXMOS | 官方端 | ZXMS → ZXMOS | 默认 25000 |
 | ZXMM | NeoForge 模组 | ZXMS → ZXMM | 21200，默认只听回环 |
-| 聊天宿主 | 独立进程 `ZincXManagerChat.dll` | ZXMS 拉起；ZXMC 走 HTTP | `chatport`，默认 21300 |
+| 聊天宿主 | 独立进程 `ZincXManagerChat.dll` | ZXMS 拉起；ZXMC 走 HTTP | `chatport`，默认 21300（绑 `0.0.0.0`，受聊天连接门卫保护）；回环控制口 `chatport` 加 1，默认 21301，仅绑 `127.0.0.1` |
 
 三条连接都由 ZXMS 主动发起：ZXMS → ZXMOS、ZXMS → ZXMM、ZXMS → 聊天宿主（拉起进程，再由 ZXMC 直连）。
 
-ZXMS 听的 `czport` 在 `Program.cs:2237`，日志写 `[ZXMS] 已开始监听 0.0.0.0:{czport}(czport,ZXMC/ZXMM 从这里接入)`，见 `:2318`。
+ZXMS 听的 `czport` 在 `Program.cs:2303` 建服务端（传入网络守卫），`:2383` 开始监听；日志写 `[ZXMS] 已开始监听 0.0.0.0:{czport}(czport,ZXMC/ZXMM 从这里接入)`，见 `:2384`。
 
 ## 7.2 官方端 ZXMOS {#s-7-2}
 
@@ -85,14 +85,14 @@ ZXMS 听的 `czport` 在 `Program.cs:2237`，日志写 `[ZXMS] 已开始监听 0
 
 | 方向 | 行 | 说明 |
 |---|---|---|
-| ZXMS → ZXMM | `hello|令牌` | 模组配了令牌才有这一步（`:17`、发送在 `:200`） |
-| ZXMM → ZXMS | `id|本服编号|本服名称` | 模组连上后先报身份（`:291-295`） |
-| ZXMM → ZXMS | `evt|joined|玩家名|IP` | 玩家进服（`:359-385`） |
-| ZXMM → ZXMS | `evt|joining|玩家名|IP` | 玩家还在登录阶段（`:322-338`） |
-| ZXMM → ZXMS | `evt|console|文本` | 控制台持续输出（`:341-355`） |
-| ZXMS → ZXMM | `req|id|方法|参数…` | 调方法（`:19`） |
-| ZXMM → ZXMS | `res|id|ok|结果` | 调用成功 |
-| ZXMM → ZXMS | `res|id|err|原因` | 调用失败 |
+| ZXMS → ZXMM | `hello\|令牌` | 模组配了令牌才有这一步（`:17`、发送在 `:200`） |
+| ZXMM → ZXMS | `id\|本服编号\|本服名称` | 模组连上后先报身份（`:291-295`） |
+| ZXMM → ZXMS | `evt\|joined\|玩家名\|IP` | 玩家进服（`:359-385`） |
+| ZXMM → ZXMS | `evt\|joining\|玩家名\|IP` | 玩家还在登录阶段（`:322-338`） |
+| ZXMM → ZXMS | `evt\|console\|文本` | 控制台持续输出（`:341-355`） |
+| ZXMS → ZXMM | `req\|id\|方法\|参数…` | 调方法（`:19`） |
+| ZXMM → ZXMS | `res\|id\|ok\|结果` | 调用成功 |
+| ZXMM → ZXMS | `res\|id\|err\|原因` | 调用失败 |
 
 四条实现约定：
 
@@ -142,25 +142,58 @@ ZXMS 听的 `czport` 在 `Program.cs:2237`，日志写 `[ZXMS] 已开始监听 0
 
 ## 7.4 聊天宿主 {#s-7-4}
 
-聊天宿主是独立进程，跑 `ZincXManagerChat.dll`，与 ZXMS 用同一份 `chatsecret` 验签。
+聊天宿主是独立进程，跑 `ZincXManagerChat.dll`，与 ZXMS 用同一份 `chatsecret`：一份密钥管两件事，令牌验签管业务鉴权，策略推送的 HMAC 管控制面。来源拦截在门卫，业务身份在令牌，两者分开。
 
 ### 拉起与端口
 
-- ZXMS 启动时拉起子进程：`Chat\ChatStartup.cs:53-75`。
-- 可执行文件路径键 `chatexe`，默认 `BaseDirectory\ZincXManagerChat.dll`：`:31`、`:60`。
-- 端口键 `chatport`，缺省值 = `czport + 300`：`:24`、`:34`。所以 21000 时是 21300。
-- 数据目录 `Data\chat`：`:63`。
-- 拉起成功日志：`[聊天] 聊天宿主已拉起:端口 {port},数据 {data}`：`:73`。
-- 拉起失败日志：`[聊天] 聊天宿主启动失败:起不来或端口 {port} 没在听 {exe}(好友聊天不可用)`：`:67-71`。
-- 健康检查 `GET http://127.0.0.1:{port}/chat/api/capabilities`：`Chat\ChatHostRunner.cs:192`。
+- ZXMS 启动时拉起子进程：`Chat\ChatStartup.cs:56-83`。
+- 可执行文件路径键 `chatexe`，默认 `BaseDirectory\ZincXManagerChat.dll`：`:33`、`:60-64`。
+- 端口键 `chatport`，缺省值 = `czport + 300`：`:27`、`:36`。所以 21000 时是 21300。缺失或非法时按偏移算并写回配置（`:113-130`），偏移结果超过 65535 取 65235。
+- 数据目录 `Data\chat`：`:66`。
+- 拉起成功日志：`[聊天] 聊天宿主已拉起:端口 {port},数据 {data}`：`:82`。
+- 拉起失败日志：`[聊天] 聊天宿主控制端口未就绪，请查看启动日志`：`:72`；ZXMS 侧 `Chat\ChatHostRunner.cs:139-149` 在探活失败时记 `[聊天] 聊天宿主控制端口 {ControlPort} 未通过探活`（`:142-144`），有宿主报错时在 `,宿主报错:` 之后追加宿主的 stderr 尾部（`:144`）。
+- 探活 `GET http://127.0.0.1:{controlPort}/_net/health`，200 才算在服务：`Chat\ChatHostRunner.cs:246-258`（URL 在 `:250`）。
+- 控制端口：`Chat\ChatHostRunner.cs:79` 在未指定时取 `port + 1`，`port` 不小于 65535 时取 65534；聊天宿主自己的默认值同样是 `port == 65535 ? 65534 : port + 1`（`ZincXManagerChat\Program.cs:53`）。入口可用 `--control-port` 覆盖（`:34`、`:53`）；控制端口等于聊天端口时宿主拒绝启动，退出码 2（`:70-74`）。
+- 自定义 `chatport` 时 `chatport` 与 `chatport + 1` 都要能监听：聊天口绑 `IPAddress.Any, port`，控制口绑 `IPAddress.Loopback, controlPort`（`ZincXManagerChat\Program.cs:122-123`）。任一不可用，ZXMS 探活控制口失败并停掉宿主（`ChatHostRunner.cs:139-150`、`ChatStartup.cs:69-74`）。
+
+### 启动时的策略来源
+
+- 宿主参数由 ZXMS 组装：`--port`、`--data`、`--control-port`、`--zxms-config`（传 `config.ini` 绝对路径）、`--net-file`（传 `NetConnect.dat` 绝对路径）、`--defer-policy`（`ChatHostRunner.cs:104-114`、`ChatStartup.cs:69-70`）。密钥走环境变量 `ZXM_CHAT_SECRET`（`ChatHostRunner.cs:117`），不放在命令行里（`ZincXManagerChat\Program.cs:57`）。
+- 宿主密钥优先读环境变量 `ZXM_CHAT_SECRET`，不足 16 字符再读 `--secret`；仍不足 16 字符写 stderr（行首带 `[Error] [HH:mm:ss] ` 前缀），核心文案 `[Chat] 缺少签名密钥(环境变量 ZXM_CHAT_SECRET 或 --secret),拒绝启动`，并退出 2（`ZincXManagerChat\Program.cs:58-68`，文案在 `:66`）。
+- 带 `--defer-policy` 启动：初始地区名单为空，状态「等待宿主推送策略，推送前拒绝非内网连接」，等 ZXMS 推第一条策略（`ZincXManagerChat\Program.cs:76-81`、`ChatHostRunner.cs:114`）。
+- 不带 `--defer-policy`：启动时用 `NetPolicyBootstrap.Load` 读 `--zxms-config` 指向的 `config.ini` 里的 `[net] netconnectarea`；无效则名单为空并记 Error `[NetGuard] 连接地区配置无效：{原因}；已拒绝非内网连接，请修正 {路径} 的 [net] netconnectarea 后重启。`（`ZincXManagerChat\Program.cs:82-94`，日志在 `:93`）。
+- 黑名单从 `--net-file` 指向的 `NetConnect.dat` 读一次快照（`:97`）；该文件位于 ZXMS 进程当前工作目录，ZXMS 用 `Path.GetFullPath` 转成绝对路径传入（`ChatStartup.cs:70`、`Program.cs:281`、`:1879`），宿主侧的相对路径也按自己的工作目录解析（`NetConnectStore.cs:37-40`）。`--country-db` 缺省 `Data\GeoLite2-Country.mmdb`（`:37`、`:56`、`IpCountryDb.cs:19`）。国家库不可用时记 `[NetGuard] 国家库缺失或无法打开，公网连接将被拒绝。检查文件后重启：{路径}`（`:98`、`:105`）。
+- 启动摘要日志：`[NetGuard] 聊天端口={port}，控制端口={controlPort}，{策略状态}，黑名单={n}，国家库可用={bool}。`（`:103`）。
+- `--defer-policy` 下策略只来自 ZXMS 推送；不带它时宿主先读配置，之后仍可被 ZXMS 推送覆盖。
+
+### ZXMS 推策略
+
+- ZXMS 拉起宿主并探活控制口成功后，建 `ChatNetPolicyClient(runner.ControlPort, secret, guard.Snapshot)` 并立即推一次（`ChatStartup.cs:77-81`）。
+- 此后守卫策略变化回调 `PushChatNetPolicy`（`ChatStartup.cs:85-86`、绑定在 `Program.cs:1880`）；`config` 模式改了 `netconnectarea` 经 `guard.ReplaceAreas` 触发；`net blacklist add` 重复封禁时显式调用委托变量 `refreshChatNetPolicy?.Invoke()`（`ZxmsCommands.cs:91`、`:1241`、`:1270`）；该委托绑定到实现 `ChatStartup.RefreshChatNetPolicy`（`ChatStartup.cs:88-90`，绑定点 `Program.cs:2539`）。
+- 客户端只有一条有界通道，容量 1，满时丢最旧（`ChatNetPolicyClient.cs:20-25`）；每条出队时取发送时刻的最新快照（`:45-76` 的 `:61`），连续多次变更最终推的是最新策略。
+- 发送：端点 `http://127.0.0.1:{controlPort}/_net/policy`（`:37`）；`HttpClient` 不走代理、不跟随重定向、超时 2 秒（`:47-50`）；方法是 POST，`Content-Type: application/json`（`:96-100`）；请求体 `{"areas":[...],"blacklist":[...]}`（`:82-93`）。
+- 头部：`X-ZXM-Timestamp` 为发送时刻 Unix 秒（`:95`、`:101`）；`X-ZXM-Signature` 为 `NetControlAuth.Sign(secret, "POST", "/_net/policy", timestamp, body)`（`:102`）。
+- 签名算法（`NetControlAuth.cs`）：规范串 `METHOD大写\nPATH\nunixSeconds\nsha256hex(body)`（`:33-37`），对规范串用密钥 `chatsecret` 的 UTF-8 字节做 HMAC-SHA256，输出小写十六进制（`:14-15`、`:36-37`）。校验时要求密钥非空、签名 64 字符十六进制、时间戳与当前时间差的绝对值不超过 300 秒（`:11`、`:18-31`），用固定时间比较（`:30`）。
+- 失败只记日志不抛：401 记 `[网络] 聊天策略推送失败：HTTP 401，请核对 chatsecret`（`:104-105`）；其他非 200 记 `[网络] 聊天策略推送失败：HTTP {状态码}`（`:106-107`）；2 秒超时记 `[网络] 聊天策略推送超时：2 秒内未收到响应，名单变更后重试`（`:115`）；连接失败记 `[网络] 聊天策略推送失败：{HttpRequestError}`（`:119`）。
+
+### 控制面端点与门卫
+
+- 路径常量：健康 `/_net/health`、策略 `/_net/policy`（`NetChatPolicyEndpoints.cs:13-14`）；签名为 `X-ZXM-Timestamp`、`X-ZXM-Signature`（`:15-16`）；请求体上限 1 MiB（`:17`）。中间件注册在路由之前（`ZincXManagerChat\Program.cs:135-137`）。
+- 公网聊天口不暴露控制面：中间件先看本地端口，不等于控制端口时，路径以 `/_net` 开头（不区分大小写）直接回 404；其他路径原样放行到聊天路由（`NetChatPolicyEndpoints.cs:25-30`）。控制端口本身只绑回环（`ZincXManagerChat\Program.cs:123`），公网也到不了。
+- 控制端口上只服务回环来源：`GET /_net/health` 回 `text/plain` 的 `ok`（`NetChatPolicyEndpoints.cs:33-41`）；`POST /_net/policy` 交给 `ApplyPolicyAsync`（`:44-47`）；其他方法与路径回 404（`:50`）。
+- `POST /_net/policy` 的校验顺序（`ApplyPolicyAsync`，`:54-124`）：时间戳头与签名头各恰好 1 个、签名 64 字符、时间戳可解析为整数，否则 401（`:57-64`）；声明长度或流式读取超过 1 MiB 回 413（`:66-81`）；验签失败 401，记 Warning `[NetGuard] 拒绝策略更新，签名校验失败。`（`:88-90`、`:140-144`）；JSON 不是含 `areas`、`blacklist` 两个字符串数组的对象回 400（`:94-111`）；应用失败回 400 `text/plain` 原因（`:113-116`）；成功回 200 `application/json` 的 `{"ok":true}`，记 Info `[NetGuard] 已应用 ZXMS 聊天连接策略。`（`:121-123`）。
+- 应用前校验（`NetChatGuardState.ApplyPolicy`，`NetChatGuardState.cs:26-54`）：地区码逐个须为 ISO 官方二字母码，否则「地区名单含无效地区码，只能填写 ISO 官方二字母码。」（`:31`）；黑名单交给 `NetConnectionPolicy` 构造校验，否则「黑名单含无效地址，只填 IPv4 或 IPv6 地址。」（`:40-43`）。无效输入保留原策略（`:25`）。有效时锁内替换策略后，按整份新黑名单调 `NetChatConnectionRegistry.AbortByIp`（`:49-50`）：登记表里同 IP 的连接逐个 `connection.Abort()`（`NetChatConnectionRegistry.cs:18-34`）。空地区名单是合法策略，效果是拒绝全部公网、黑名单照常踢人。
+- 门卫（`NetChatConnectionGate.HandleAsync`，`NetChatConnectionGate.cs:27-59`）：挂在聊天口监听上（`ZincXManagerChat\Program.cs:122` 的 `listener.Use(gate.Wrap)`），HTTP 处理之前动手。规范化远端地址，失败按 `InvalidRemote` 拒绝（`:29-33`）；`Evaluate` 不通过就中止连接（`:36-39`、`:61-64`）；通过则登记（`:43`），再 `Evaluate` 复检（`:47`），不通过撤销登记并中止（`:48-50`）；都通过才交给下一环（`:53`），`finally` 里注销（`:55-58`）。
+- 门卫判定顺序与主端口同一套（`NetConnectionPolicy.cs:82-96`）：黑名单 → 内网与回环放行 → 地区名单。名单为空按配置无效拒绝，国家库不可用或查不到地区拒绝，地区码在名单内才放行。
+- 拒绝日志节流：每秒最多一条 Warning `[NetGuard] 拒绝聊天连接，来源={地址或未知}，原因={原因}。`（`NetChatConnectionGate.cs:12`、`:61-68`）。
 
 ### 监听与鉴权
 
-- 宿主监听 `0.0.0.0:{port}`：`ZincXManagerChat\Program.cs:82`。注释在 `:79-81` 说明理由：只听回环时跨机全是「目标计算机积极拒绝」，鉴权靠令牌，不靠监听地址。
-- 路由前缀 `/chat`：`:70`。
-- 令牌从两处取，先 query 后头：`access_token`（`:131`）、`Authorization: Bearer `（`:135`）。
-- 验签在 `ChatToken.TryVerify`：`:146`。签名算法 HMAC-SHA256，密钥是 `chatsecret`（32 字符）。
-- 令牌最长有效期 7 天：`:31`。
+- 宿主聊天口监听 `0.0.0.0:{port}`：`ZincXManagerChat\Program.cs:122`（`IPAddress.Any`），启动日志在 `:139`。来源由聊天连接门卫管，业务鉴权靠 `ChatToken` 令牌。
+- 路由前缀 `/chat`：`options.RoutePrefix`，见 `:126-130`。
+- 令牌从两处取，先 query 后头：`access_token`（`:186`）、`Authorization: Bearer `（`:189-193`），取不到按匿名，由 BareChat 回 401（`:183-195`）。
+- 验签在 `ChatToken.TryVerify`：`:201`，失败返回匿名（`:199-204`）。签名算法 HMAC-SHA256，密钥是 `chatsecret`；校验器 `TokenChatAuthProvider` 注册在 `:132`（类定义 `:175-212`）。
+- 令牌最长有效期 7 天：上限常量 `ChatToken.MaxLifetimeSeconds`（`ZincXManagerShared\Chat\ChatToken.cs:18`），签发时截断（`:41`），校验时过期时刻超过当前时间加 7 天也判畸形（`:99`）。聊天宿主 `ZincXManagerChat\Program.cs:41` 另有同值的私有常量 `MaxTokenLifetimeSeconds`（名称不同，仅声明、未用于校验）。
 
 ### 频道命名
 

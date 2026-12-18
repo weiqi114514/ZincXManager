@@ -135,23 +135,25 @@ py -3 tools\docgen\check_arch.py
 输出一行 10 个计数；有错误时退出码 1。
 
 ```text
-entries=167 linked=161 bare=0 deadlink=0 badanchor=0 pages=40 bom=0 redirects=9 relative=75 malformed=0
+entries=170 linked=164 bare=0 deadlink=0 badanchor=0 pages=40 bom=0 redirects=9 relative=83 malformed=0
 ```
 
 | 字段 | 含义 | 正常值 |
 | --- | --- | --- |
-| `entries` | 侧栏节点总数，含分组 | 167 |
-| `linked` | 挂了链接的节点 | 161 |
+| `entries` | 侧栏节点总数，含分组 | 170 |
+| `linked` | 挂了链接的节点 | 164 |
 | `bare` | depth 大于 0 但没有链接的节点（顶层组不计）；格式错误的节点也计入 | 0 |
 | `deadlink` | 死链：页面不存在、桩目标不存在、相对链接断 | 0 |
 | `badanchor` | `#s-` 锚点找不到对应标题 | 0 |
 | `pages` | `ZXMWeb\arch` 下 html 数 | 40 |
 | `bom` | 带 BOM 的 md 数；非 UTF-8 只报错，不进这个计数 | 0 |
 | `redirects` | 通过 base 检查的旧地址桩（目标缺失另记 `deadlink`） | 9 |
-| `relative` | 检查过的相对链接数 | 75 |
+| `relative` | 检查过的相对链接数 | 83 |
 | `malformed` | 形如 `</a>](` 的损坏链接 | 0 |
 
 计数之外还有单独报错行：侧栏格式、生成来源缺失或不存在、链接嵌套损坏、构建目录缺失。任一条出现就退出 1。
+
+上面是 2026-12-19 两线合入后重算的实测值（新增 §1.5 与 §3.8 两个标题，`entries` / `linked` / `relative` 随之变化；`pages`、`redirects` 与各零值不变）。
 
 没构建过 `ZXMWeb\arch` 时加 `--allow-missing-site`，只查 md 与侧栏，跳过产物检查。
 
@@ -167,7 +169,7 @@ entries=167 linked=161 bare=0 deadlink=0 badanchor=0 pages=40 bom=0 redirects=9 
 pwsh -NoProfile -File tools\docgen\pack_arch_site.ps1
 ```
 
-原来手写的三行 `tar -czf` 已由 `tools\docgen\pack_arch_site.ps1` 取代（UTF-8 无 BOM，30 行）：下面的 PACK 输出是 2026-12-11 的历史样本（当时 FILES=175；当前为 187 个文件）。
+原来手写的三行 `tar -czf` 已由 `tools\docgen\pack_arch_site.ps1` 取代（UTF-8 无 BOM，30 行）：下面的 PACK 输出是 2026-12-11 的历史样本（当时 FILES=175）。文件总数：两线合入后 2026-12-19 重新构建（npm run docs:build）实测为 187 个文件（40 个 html 含 9 个旧地址桩、140 个 assets 文件（递归）、`hashmap.json`、`vp-icons.css`、`img\` 下 5 张图）。
 
 - 参数默认值：`$SiteRoot` = `E:\report\ZincXManager\ZXMWeb`、`$OutDir` = `E:\report\ZincXManager\publish`，可传参覆盖。
 - `:8-11` 校验 `arch\index.html` 存在，缺则 exit 1。

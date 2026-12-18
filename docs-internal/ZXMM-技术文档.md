@@ -1,8 +1,8 @@
 # ZXMM 模组端技术文档
 
 > 适用版本：ZXMM **b0.6.0**（toml 机器版 `0.6.0`）/ MC **1.21.1** / NeoForge **21.1.264** / JDK **21**
-> 最后更新：2026-12-19（同步回归基线：2274 通过 / 0 失败 / 49 套件，EXIT=0；正文沿用 2026-10-25 全链路修 bug + 实机验证后的内容）
-> 基线复跑：`cd tests\ZincXManagerTests` → `dotnet run -c Debug`（先设 `$env:ZXM_LIC_PASS`），末行应为 `合计:通过 2274 / 失败 0   套件 49`；回归日志只在本地留存，`_qa\` 不入库（`.gitignore:386`）。
+> 最后更新：2026-12-19（同步回归基线：2723 通过 / 0 失败 / 51 套件，EXIT=0，2026-12-19 实测；正文沿用 2026-10-25 全链路修 bug + 实机验证后的内容）
+> 基线复跑：`cd tests\ZincXManagerTests` → `dotnet run -c Debug`（先设 `$env:ZXM_LIC_PASS`），末行应为 `合计:通过 2723 / 失败 0   套件 51`；回归日志 `_qa\sec-r2\final-full.txt` 只在本地留存，`_qa\` 不入库（`.gitignore:386`）。
 
 ---
 

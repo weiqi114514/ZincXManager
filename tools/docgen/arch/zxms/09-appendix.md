@@ -23,7 +23,8 @@
 | `Command\` | `ZxmsCommands`、`ConfigMode`、`ZxmmConfigMode` | 控制台命令与配置模式 |
 | `Zxms\` | `ConsoleRouter`、`RconHub`、`ZxmmRegistry`、`DataSeparation`、`SeparationMigration`、`Servers` | 控制台转发、ZXMM 连接表、数据分离 |
 | `Zxmm\` | `ZxmmApi` | 21200 通道客户端 |
-| `Chat\` | `ChatStartup`、`ChatHostRunner`、`ChatChannels`、`ChatLog` | 聊天宿主拉起与健康检查 |
+| `Chat\` | `ChatStartup`、`ChatHostRunner`、`ChatNetPolicyClient`、`ChatChannels`、`ChatLog` | 聊天宿主拉起、健康检查、把网络策略推到聊天宿主回环控制口 |
+| `ZincXManagerChat\`（同仓聊天宿主） | `Program`、`NetChatConnectionGate`、`NetChatConnectionRegistry`、`NetChatGuardState`、`NetChatPolicyEndpoints` | 21300 连接门卫、活动连接表、`/_net/health` 与 `/_net/policy` 回环控制面 |
 | `Friends\` | 9 个 `Friend*` | 好友列表、消息、请求、头像、备注 |
 | `Login\` | `AutoLoginGuard`、`GeoLookup`、`ReportedClientIp` | 自动登录与来源 IP |
 
@@ -55,6 +56,7 @@ ZXMS 的协议号全在 `ZincXManagerShared\Network\Protocol.cs`。业务代码�
 | `Modules\` | `ModuleModes`、`ModuleRules` |
 | `Network\` | `Protocol`、`TcpServer`、`TcpClient`、`PacketDispatcher`、`RconClient` |
 | `Security\` | `SessionCrypto` |
+| `Security\NetGuard\` | `NetGuardLimits`、`NetConnectionPolicy`、`NetConnectStore`、`IpCountryDb`、`AreaList`、`NetPolicyBootstrap`、`NetGuardService`、`NetControlAuth`、`IpAddressUtil` | 负载分档上限、来源判定、黑名单读写、离线国家库、地区名单解析、配置装载、策略签名 |
 | `Update\` | `VersionRules`、`MirrorDownloader`、`MirrorSpeedPolicy` |
 | `Verify\` | `OfficialLicense`、`OfficialGuard`、`OfficialKey`、`OfficialHandshake` |
 
@@ -76,7 +78,7 @@ ZXMS 的协议号全在 `ZincXManagerShared\Network\Protocol.cs`。业务代码�
 
 | 路径 | 内容 | 注意 |
 | --- | --- | --- |
-| `tests\ZincXManagerTests\` | 全量回归，按套件分组 | 当前基线 2274 通过 / 0 失败 / 49 套件 |
+| `tests\ZincXManagerTests\` | 全量回归，按套件分组 | 当前基线 2723 通过 / 0 失败 / 51 套件（2026-12-19 实测） |
 | `tools\docgen\arch\`、`arch-src\` | 架构文档源码 | 本文件所在处 |
 | `ZXMWeb\` | 文档站源码 | 打包脚本 `_qa\_pack_site.py` |
 | `docs-internal\plugins\` | 插件五篇权威文档 | 第 5 章的细节都指向这里 |
@@ -86,14 +88,14 @@ ZXMS 的协议号全在 `ZincXManagerShared\Network\Protocol.cs`。业务代码�
 
 ## 9.2 出错先查 {#s-9-2}
 
-先看日志。ZXMS 的日志在 `logs\MLog`，客户端在 `logs\CClient`，命令记录在 `logs\Cmd`（`Program.cs:398`、`:405`、`:406`）。
+先看日志。ZXMS 的日志在 `logs\MLog`，客户端在 `logs\CClient`，命令记录在 `logs\Cmd`（`Program.cs:404`、`:411`、`:412`）。
 
 | 症状 | 先看哪 | 常见原因 |
 | --- | --- | --- |
-| 进程起一下就退，没有横幅之后的行 | 控制台首行；`Program.cs:1611-1627` | 配置有重复键，程序拒绝加载 |
-| 客户端连不上，提示目标计算机积极拒绝 | `logs\MLog` 搜「监听失败」 | 端口被占，退出码 1（`Program.cs:2325-2326`） |
+| 进程起一下就退，没有横幅之后的行 | 控制台首行；`Program.cs:1617-1634` | 配置有重复键，程序拒绝加载 |
+| 客户端连不上，提示目标计算机积极拒绝 | `logs\MLog` 搜「监听失败」 | 端口被占，退出码 1（`Program.cs:2391-2392`） |
 | 监听成功但客户端仍连不上 | `czport` 配置与防火墙 | 端口改过没同步客户端 |
-| 首启很慢 | 搜「首启耗时」（`Program.cs:2320`） | 预算 300–900 ms，超了查插件数量 |
+| 首启很慢 | 搜「首启耗时」（`Program.cs:2386-2387`） | 预算 300–900 ms，超了查插件数量 |
 | 插件列表为空 | 控制台敲 `plugins` | ZXMS 恒非 AOT（`_pack-zip.ps1:38`），这条风险不成立 |
 | 插件没加载 | `plugins errors` | 环形缓冲最近 20 条门禁记录 |
 | 插件状态是「未通过检查」 | `plugins info <id>` 加 `plugins errors` | 看错误码，表在[第 5 章](./05-plugins.md#s-5-6) |
@@ -101,9 +103,11 @@ ZXMS 的协议号全在 `ZincXManagerShared\Network\Protocol.cs`。业务代码�
 | 插件进入时才报 E111 | 同上 | 运行期取不到前置，状态是「编译失败：E111」 |
 | 模组报错但服务端无感 | `Data\ZXMMC.dat`（`Zxms\ZxmmRegistry.cs:58`） | 连接表 9 段格式，后 4 段可省 |
 | 控制台命令没反应 | `Zxms\ConsoleRouter.cs:137` | 控制台模式 0 走 ZXMM，1 走 RCON |
-| 好友聊天发不出 | 搜「聊天宿主」两条日志（`Chat\ChatStartup.cs:53-75`） | 宿主没起来或端口没在听 |
+| 好友聊天发不出 | 搜「聊天宿主」两条日志（`Chat\ChatStartup.cs:56-83`） | 宿主没起来或端口没在听 |
+| 公网客户端全被拒 | `config.ini` 的 `[net] netconnectarea`；搜 ZXMS 日志 `[网络] 连接地区配置无效`、`[网络] 国家库不可用`，搜聊天宿主日志 `[NetGuard] 连接地区配置无效`、`[NetGuard] 国家库缺失或无法打开`；查当前工作目录的 `NetConnect.dat`（不在 `Data\` 下） | 地区名单为空或非法、国家库缺失或损坏、来源 IP 命中的黑名单或地区不在名单；内网与回环不受地区名单限制，黑名单优先 |
+| 聊天 21300 被拒或控制端口未就绪 | 搜 `[NetGuard]` 日志；查 `[net] netconnectarea`、国家库、当前工作目录的 `NetConnect.dat`；查 `chatport` 与 `chatport+1` 是否都可用（`chatport=65535` 时控制端口实际取 65534：`ChatHostRunner.cs:79`、`ZincXManagerChat\Program.cs:53`） | 门卫拒绝（黑名单、地区名单为空或非法、国家库不可用、来源地区不在名单）；控制端口冲突或被占用 |
 | 聊天 401 | 查 `chatsecret` | 密钥改过，客户端要重新登录 |
-| 玩家进服卡约 3 秒 | 搜 `evt|joining` 相关日志 | 等模组确认超时，失败放行 |
+| 玩家进服卡约 3 秒 | 搜 `evt\|joining` 相关日志 | 等模组确认超时，失败放行 |
 | 玩家被踢且提示版本旧 | `forceupdate` 与 `minversion` 配置 | 门槛按 `VersionRules` 比（`VersionRules.cs:54`） |
 | 官方端起不来，退出码 2 | 官方端控制台 | 缺 `official.lic`（`Program.cs:1329`） |
 | ZXMS 连不上官方端 | `ozip`、`ozport`、`officialcheck` | 对端校验开启时非官方端会断开 |
