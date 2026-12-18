@@ -12,9 +12,11 @@
 | --- | --- |
 | `ZincXManagerServer.exe` | 主程序 |
 | `config.ini` | 配置，首次启动生成 |
-| `Data\` | 账号、登录记录、消息、聊天库、插件数据 |
-| `logs\` | 日志，未指定时落在程序目录的 `logs` 子目录（`Logger.cs:75-91`） |
-| `plugins\` | 插件包与插件缓存 |
+| `Data\` | 账号、登录记录、消息、聊天库；`Data\Plugin\` 是插件数据根目录，启动自动创建 |
+| `Plugin\` | 插件包根目录（zip 或目录），启动自动创建 |
+| `Config\` | 插件配置，`Config\<插件id>.ini` |
+| `logs\` | 日志，未指定时落在程序目录的 `logs` 子目录（`Logger.cs:84-92`）；插件日志在 `logs\plg\<插件id>\<插件id>-<时间>.log` |
+| `Temp\` | 插件编译缓存 `Temp\.cache` 与契约程序集副本 `Temp\.tools`，首次编译时创建，整个删掉安全；`Temp\.tools` 不可写时向主日志记 Warning `[plugin] Temp/.tools 不可写，改用宿主目录：…`，契约程序集副本回落到宿主目录（`AppContext.BaseDirectory`）仍可用；两处都不可用报 `E130` |
 
 多服共用一个 ZXMS 时，`data-separation=1` 按 MC 服分目录存（`Program.cs:307`）。
 
@@ -144,9 +146,9 @@ ZXMM 共 12 个方法、上报 3 类事件（进服 `joined`、登录 `joining`�
 
 ## 备份与升级
 
-**备份**：停服后整份复制 `Data\`、`config.ini`、`plugins\`、`countdataseparationkey.ini`（键号对照表，`DataSeparation.cs:24`）。`Data\` 里有账号、绑定、消息、聊天库，缺了要重新注册。
+**备份**：停服后整份复制 `Data\`、`config.ini`、`Plugin\`、`Config\`、`logs\`、`countdataseparationkey.ini`（键号对照表，`DataSeparation.cs:24`）。`Data\` 里有账号、绑定、消息、聊天库与 `Data\Plugin\` 插件数据，缺了要重新注册。`Temp\` 可删可不备，插件下次启动会重新编译。
 
-**升级**：停服 → 解压新包 → 把旧 `Data\`、`config.ini`、`plugins\`、`countdataseparationkey.ini` 覆盖回新目录 → 启动。`configver` 不同会自动补缺键，已有值不改。`countdataseparationkey.ini` 是键号对照表，缺失时会按默认七键重建；旧数据在分离子目录（`Data\SS-*`）里时，升级前要把它和 `Data\` 一起备份。
+**升级**：停服 → 解压新包 → 把旧 `Data\`、`config.ini`、`Plugin\`、`Config\`、`countdataseparationkey.ini` 覆盖回新目录 → 启动。`configver` 不同会自动补缺键，已有值不改。`countdataseparationkey.ini` 是键号对照表，缺失时会按默认七键重建；旧数据在分离子目录（`Data\SS-*`）里时，升级前要把它和 `Data\` 一起备份。`Temp\` 不要从旧目录带过来。
 
 ## 常见问题
 
@@ -170,6 +172,7 @@ ZXMM 共 12 个方法、上报 3 类事件（进服 `joined`、登录 `joining`�
 - 配置键与范围：`ZincXManagerServer/Program.cs:279-315`
 - 启动 banner 与版本：`ZincXManagerServer/Program.cs:1573-1580`
 - 首启账号名规则：`ZincXManagerServer/Program.cs:2790-2805`（回车取机器名 `:2790-2793`、长度校验 `:2802-2805`）
-- 日志目录：`ZincXManagerShared/Logging/Logger.cs:75-91`
+- 日志目录：`ZincXManagerShared/Logging/Logger.cs:84-92`
+- 插件落盘目录与启动创建：`ZincXManagerServer/Plugins/PluginRegistry.cs:26`、`:154`、`:165`；`ZincXManagerServer/Plugins/PluginDataStore.cs:17-26`、`:171`、`:181-185`；`ZincXManagerServer/Plugins/PluginCompiler.cs:878-900`（`Temp/.tools` 不可写回落宿主目录，两处都不可用报 `E130`）；`ZincXManagerServer/Plugins/API/PluginLog.cs:20`；`ZincXManagerServer/Program.cs` 的 `OpenLog()` 之后紧接 `PluginDataStore.EnsureRoots()`
 - 命令注册：`ZincXManagerServer/Command/ZxmsCommands.cs:96-1057`
 - 公告注册：`ZincXManagerServer/Command/ZxmsCommands.cs:229`

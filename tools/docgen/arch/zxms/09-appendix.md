@@ -17,7 +17,8 @@
 | 目录 | 关键类 | 看什么 |
 | --- | --- | --- |
 | 根 | `Program.cs`、`Program.ModuleHandlers.cs`、`MessageArchive.cs` | 启动、配置表、报文分派 |
-| `Plugins\` | `PluginGate`、`PluginRegistry`、`PluginHost`、`PluginCompiler`、`PluginLoadContext` | 插件全链路，见[第 5 章](./05-plugins.md) |
+| `Plugins\` | `PluginGate`、`PluginRegistry`、`PluginHost`、`PluginCompiler`、`PluginLoadContext`、`PluginDataStore`、`PluginConfigStore` | 插件全链路，见[第 5 章](./05-plugins.md) |
+| `Plugins\API\` | `PluginData`、`PluginLog`（公开）；`PluginStorage`（`internal static class`） | `Map`、`WriteMode` 是 `PluginData.cs` 里的公开枚举；`PluginStorage` 为内部 id 校验，不是公开 API；整目录链接进契约程序集 `ZincXManagerShared.dll` |
 | `Modules\` | 16 个 .cs（14 个业务模块 + 基类 `ServerModule` + 注册表 `ModuleRegistry`） | 模块开关与分组归属 |
 | `Command\` | `ZxmsCommands`、`ConfigMode`、`ZxmmConfigMode` | 控制台命令与配置模式 |
 | `Zxms\` | `ConsoleRouter`、`RconHub`、`ZxmmRegistry`、`DataSeparation`、`SeparationMigration`、`Servers` | 控制台转发、ZXMM 连接表、数据分离 |
@@ -57,7 +58,7 @@ ZXMS 的协议号全在 `ZincXManagerShared\Network\Protocol.cs`。业务代码�
 | `Update\` | `VersionRules`、`MirrorDownloader`、`MirrorSpeedPolicy` |
 | `Verify\` | `OfficialLicense`、`OfficialGuard`、`OfficialKey`、`OfficialHandshake` |
 
-插件契约在 `ZincXManagerShared\Plugins\`：`IZxmPlugin.cs`、`ZxmAttributes.cs`、`PluginIdentity.cs`、`Failures.cs`。
+契约接口与标注特性在 `ZincXManagerShared\Plugins\`：`IZxmPlugin.cs`、`ZxmAttributes.cs`、`PluginIdentity.cs`、`Failures.cs`。公开类型 `PluginData`、`PluginLog`、`Map`、`WriteMode` 的源码在 `ZincXManagerServer\Plugins\API\`，由 `ZincXManagerShared.csproj` 用 `Compile Include="..\ZincXManagerServer\Plugins\API\**\*.cs"` 链接编进同一份 `ZincXManagerShared.dll`；同目录的 `PluginStorage` 是 `internal static class`，为内部 id 校验，不是公开 API。命名空间 `ZincXManager.PluginApi`。
 
 ### 官方仓 · ZXMOS 与 ZXMTL
 

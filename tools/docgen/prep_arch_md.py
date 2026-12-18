@@ -23,7 +23,7 @@ PLUGIN_SRC = os.path.join(ROOT, 'docs-internal', 'plugins')
 # 按「先跑起来 → 填对字段 → 写代码 → 查契约 → 学运维」排，与页序一致。
 PLUGIN_DOCS = [
     dict(key='quickstart', src='QUICKSTART.md', title='快速上手',
-         lead='两个文件跑起第一个插件：装进 plugins、敲 plugins、改一行再看效果。'),
+         lead='两个文件跑起第一个插件：装进 Plugin、敲 plugins、改一行再看效果。'),
     dict(key='manifest', src='MANIFEST.md', title='plugin.json 字段说明',
          lead='九个字段逐个说明：能不能省、填什么、填错会怎样。'),
     dict(key='author', src='AUTHOR.md', title='写代码',

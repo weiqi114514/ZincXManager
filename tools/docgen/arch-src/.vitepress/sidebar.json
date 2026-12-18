@@ -891,6 +891,10 @@
             {
               "text": "七、边界与不做的事",
               "link": "/plugins/contract#p-contract-7"
+            },
+            {
+              "text": "八、PluginData 错误码",
+              "link": "/plugins/contract#p-contract-8"
             }
           ]
         },

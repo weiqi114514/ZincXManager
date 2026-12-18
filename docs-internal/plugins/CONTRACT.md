@@ -9,7 +9,7 @@
 逐字，宿主按这些签名编译，不许增删成员。
 
 ```csharp
-// ZincXManagerShared/Plugins/IZxmPlugin.cs
+// ZincXManagerShared/Plugins/IZxmPlugin.cs（编译进契约程序集 ZincXManagerShared.dll）
 public interface IZxmPlugin
 {
     IPluginService? Enter(IPluginContext ctx);
@@ -22,6 +22,7 @@ public interface IPluginConfig
     void Set(string key, string? value);
 }
 
+// 旧版路径契约，仍保留；IPluginContext.Data 现在返回 PluginData
 public interface IPluginData
 {
     string Directory { get; }
@@ -33,7 +34,8 @@ public interface IPluginContext
     IPluginService Require(string pluginId);
     T Service<T>(string pluginId) where T : class;
     IPluginConfig Config { get; }
-    IPluginData Data { get; }
+    PluginData Data { get; }
+    PluginLog Logger { get; }
     void Track(IDisposable resource);
     void Log(string message);
 }
@@ -44,6 +46,66 @@ public interface IPluginService
     string Invoke(string method, string argsJson);
 }
 ```
+
+> `PluginData`、`PluginLog`、`Map`、`WriteMode` 的源码在 `ZincXManagerServer/Plugins/API/`，由 `ZincXManagerShared.csproj` 用 `Compile Include` 链接编进契约程序集 `ZincXManagerShared.dll`，命名空间 `ZincXManager.PluginApi`。插件只引用契约程序集，不能引用 ZXMS 主程序集。下面是它们的公开签名（`Directory` 参数默认值 `/`，全部可选参数省略时即该默认值）：
+
+```csharp
+// ZincXManagerServer/Plugins/API/PluginData.cs
+public enum Map { Del, Write }
+public enum WriteMode { NewLine, Overwrite, Append, Prepend, Replace }
+
+public sealed class PluginData : IPluginData
+{
+    public PluginData(string pluginId);          // 只绑定插件 ID，不创建目录
+    public string PluginId { get; }
+    public string Directory { get; }             // <ZXMS 根>\Data\Plugin\<pluginId>，绝对路径
+    public int OldLine { get; }                  // 上次成功写入或删除的最后一行，从 1 起；未写过为 0
+
+    public bool CreateDat(string Name, string Directory = "/");
+    public bool CreateFolder(string Name, string Directory = "/");
+    public string[] ReadText(string Name, string Directory = "/");
+    public string ReadTextLine(string Name, int Line, string Directory = "/");
+    public string[] ReadMapGroup(string Name, string GroupName, string Directory = "/");
+    public string[] ReadMapValue(string Name, string Key, string Directory = "/");
+    public string[] ReadMapKey(string Name, string Value, string Directory = "/");
+    public string WriteTextLine(string Name, string Line, string WriteText, WriteMode Mode,
+        string? ContentToReplace = null, string Directory = "/");
+    public string WriteTextReplace(string Name, string SearchText, string WriteText, WriteMode Mode,
+        string? ContentToReplace = null, string Directory = "/");
+    public string WriteTextMultiline(string Name, string Line, string[] WriteText, string Directory = "/");
+    public string WriteMap(string Name, Map Map, string? Key, string? Value, string? Group = null,
+        string Directory = "/");
+
+    // 静态入口：首参是 pluginId，其余签名与实例方法一样，没有 OldLine
+    public static bool CreateDat(string pluginId, string Name, string Directory = "/");
+    public static bool CreateFolder(string pluginId, string Name, string Directory = "/");
+    public static string[] ReadText(string pluginId, string Name, string Directory = "/");
+    public static string ReadTextLine(string pluginId, string Name, int Line, string Directory = "/");
+    public static string[] ReadMapGroup(string pluginId, string Name, string GroupName, string Directory = "/");
+    public static string[] ReadMapValue(string pluginId, string Name, string Key, string Directory = "/");
+    public static string[] ReadMapKey(string pluginId, string Name, string Value, string Directory = "/");
+    public static string WriteTextLine(string pluginId, string Name, string Line, string WriteText, WriteMode Mode,
+        string? ContentToReplace = null, string Directory = "/");
+    public static string WriteTextReplace(string pluginId, string Name, string SearchText, string WriteText, WriteMode Mode,
+        string? ContentToReplace = null, string Directory = "/");
+    public static string WriteTextMultiline(string pluginId, string Name, string Line, string[] WriteText, string Directory = "/");
+    public static string WriteMap(string pluginId, string Name, Map Map, string? Key, string? Value, string? Group = null,
+        string Directory = "/");
+}
+
+// ZincXManagerServer/Plugins/API/PluginLog.cs
+public sealed class PluginLog : Logger        // Logger 在 ZincXManagerShared.Logging
+{
+    public PluginLog(string pluginId);        // 只绑定插件 ID，不创建目录
+    public string PluginId { get; }
+    public new string LogDirectory { get; }   // <ZXMS 根>\logs\plg\<pluginId>
+    public string? FilePath { get; }          // 首次写入成功后非 null
+    public void Debug(string message, ...);   // 另有 Trace / Info / Warn / Error / Fatal
+    public void Write(LogLevel level, string message, ...);
+}
+```
+
+`Map` 的 `Del` 删除匹配项，`Write` 改写匹配项、找不到时插入。`WriteMode` 五个值见下文「PluginData 写语义」。
 
 ```csharp
 // ZincXManagerShared/Plugins/PluginIdentity.cs
@@ -113,17 +175,18 @@ public sealed class PluginDependencyException : Exception
 
 > `IZxmPlugin.Exit` 的接口注释写「宿主撤销完所有 Track 资源后调用一次」，与实现顺序相反，以实现的顺序为准（先 `Exit`）。
 
-### 上下文七成员
+### 上下文八成员
 
 | 成员 | 行为 | 出错 / 边界 |
 |---|---|---|
 | `Self` | `PluginIdentity`，`Id` 取清单 `id`，`DisplayName` 取清单 `name` | 没有 api 世代号，身份里没有版本位 |
 | `Require(id)` | 取前置的原始服务 `IPluginService`，永不返回 `null` | 按顺序判定，命中即抛 `PluginDependencyException`，见下表 |
 | `Service<T>(id)` | 取前置的强类型代理 | 没打 `[ZxmProxy(id)]` → `NoProxy`；代理转不成 `T` → `ApiMismatch` |
-| `Config` | 本插件配置，`Get` / `Set` | 见下条 Config 细则 |
-| `Data` | `Directory` 给 `Data/plugins/<id>/` 的绝对路径 | 第一次取值时建目录；建失败只记日志，仍把路径给出 |
+| `Config` | 本插件配置，`Get` / `Set` | 见下条 Config / Data 细则 |
+| `Data` | `PluginData` 实例，`Directory` 为 `Data\Plugin\<id>` 的绝对路径；实例方法见「PluginData」 | 构造与首次取值都不建目录；目录由 `CreateDat` 或 `CreateFolder` 按需创建 |
+| `Logger` | `PluginLog` 实例，绑定本插件 id | `Info` / `Warn` / `Error` 等写入插件专用日志，见「PluginLog 与 Logger 边界」 |
 | `Track(res)` | 登记可撤销副作用，按登记顺序保存、撤销时逆序 | 传 `null` → `ArgumentNullException`；退出已开始后登记 → `InvalidOperationException`：`插件 {id} 已开始退出，不能再登记副作用` |
-| `Log(msg)` | 整行 `[plugin:{id}] {内容}`，走 Info 级 | `null` 记 `(null)`；含前缀超过 500 字截断并追加 `…` |
+| `Log(msg)` | 写一行 Info 日志，走 `Logger` 同一个 `PluginLog`；宿主加 `[<id>]` 标签，标签与正文截到合计 500 字，超出再追加 `…`，标签与正文最多 501 字 | `null` 记 `(null)` |
 
 `Require` 的判定顺序（命中即停）：
 
@@ -147,6 +210,98 @@ public sealed class PluginDependencyException : Exception
 - 这些字面值照常放行：`50%`、`http://x/?a=1&b=2`、`base #fff`、`main #1`、`#fff #00ff00`。
 - 写盘整份重写（先写 `.tmp` 再改名覆盖）；读不出、写不进都只记日志，不抛给插件、不挡启动。
 - 插件侧 `Set` 可以新增键；控制台 `config <id>` 只能改已有键。`Data.Directory` 里放什么由插件决定，宿主不扫描、不清理。
+
+### PluginData
+
+`PluginData` 在契约程序集里，命名空间 `ZincXManager.PluginApi`。每个插件的数据目录是 `<ZXMS 根>\Data\Plugin\<PluginId>`，宿主按插件 id 自动生成，作者不能指定别的目录。
+
+**两种用法**
+
+- 实例：`ctx.Data`（宿主已按本插件 id 构造好，不建目录），或插件自己 `new PluginData(pluginId)`。非静态由插件自己 new，`Directory` 自动为 `Data\Plugin\<pluginId>` 的绝对路径。构造只算路径，不创建目录。
+- 静态：`PluginData.ReadText(pluginId, ...)` 等，首参是 `pluginId`，按该 id 定位同一个数据目录。每次调用新建一个内部实例，静态入口之间不共享状态，也没有 `OldLine` 可读。
+- `pluginId` 合法性：非空且不全空白；首尾没有空白；不是 `.` 或 `..`；不含路径非法文件名字符、`/`、`\`。实例构造（含 `new PluginLog`）遇到非法 id 抛 `ArgumentException`，消息含 `插件 ID 不能用作目录名。`；静态入口和 `ctx` 不会收到非法 id，静态入口若传入非法 id，返回错误值（字符串入口 `PathOutOfRange`，数组入口 `[PathOutOfRange]`，`bool` 入口 `false`），并在主日志记一条 Error `PathOutOfRange：插件 ID 不能用作目录名`。
+
+**路径参数**
+
+- `Name`：相对数据目录的文件名或相对路径。`Directory`：相对数据目录的子目录，默认 `/` 表示数据目录本身；前导 `/` 或 `\` 会被去掉，`logs` 与 `/logs` 等价。
+- `Name` 为空、两者以 `\\` 或 `//` 开头、任一段含 `:` 或文件名非法字符、Windows 下段以 `.` 或空格结尾（`.`、`..` 段本身除外）、解析结果不在本插件数据目录之下，都算越界，返回 `PathOutOfRange`。
+- 跨插件写别人的数据目录、写到 `Data\Plugin` 之外（例如用 `..` 上跳）：同类越界，返回 `PathOutOfRange`。
+
+**返回值约定**
+
+- 写入类方法（`Write*`）：成功返回 `"WriteSucceeded"`；失败返回错误码字符串。
+- 数组返回的读取方法（`ReadText` / `ReadMapGroup` / `ReadMapValue` / `ReadMapKey`）：成功返回业务数组；失败返回单元素数组 `[错误码]`。`ReadText` 成功返回全部文本行，空文件返回空数组。
+- `ReadTextLine`：成功返回该行文本；失败返回错误码字符串。
+- `CreateDat` / `CreateFolder`：新建成功 `true`；失败或目标已存在 `false`。
+- 路径、读写与语义失败写一条插件日志：默认 Error 级，`LineIsSpace`、`SearchTextNotFound` 为 Warn 级，`CreateDat`/`CreateFolder` 目标已存在为 Info 级；静态入口传非法 pluginId 时记主日志 Error；实例构造非法 id 抛 `ArgumentException`，不记日志。日志文本 `<错误码>：<Name><细节>`。插件日志写不进只告警，不改变返回值，也不抛给插件。
+
+**读取**
+
+| 方法 | 成功返回 | 规则 | 失败 |
+|---|---|---|---|
+| `ReadText(Name)` | 全部行 `string[]` | 全文件，按 `\r\n`、`\n`、`\r` 切行，返回的行不带换行符 | 文件不在 `[FileNotFound]`；父目录不在 `[DirectoryNotFound]`；读失败 `[ReadFailed]` |
+| `ReadTextLine(Name, Line)` | 该行文本 | 行号从 0 起 | 越界 `ValueOutOfRange`；文件不在 `FileNotFound`；父目录不在 `DirectoryNotFound`；读失败 `ReadFailed` |
+| `ReadMapGroup(Name, GroupName)` | `[0]` 是组头行 0 基行号，其后是组内原样行 | 只认整行以 `[` 开头、`]` 结尾的组头。组名取 `[ ]` 内两侧去空白，忽略大小写，严格全等；同名多组只取第一个。组内行到下一个组头或文件尾为止，不含下一个组头 | 全文没有任何组头 `[NoIsGroup]`；有组头但无此组 `[GroupNotFound]` |
+| `ReadMapValue(Name, Key)` | `[值, 行号]`，行号 0 基 | 只观察 `[..]` 组头与含 `=` 的行，其它行忽略。键是第一个 `=` 之前 `TrimEnd`，值是 `=` 之后 `TrimStart`，其余原样。按键严格全等匹配，区分大小写；重复行只取第一个 | 找不到 `[MapNotFound]` |
+| `ReadMapKey(Name, Value)` | `[键, 行号]` | 同上，按值严格全等匹配，区分大小写；只取第一个 | 找不到 `[MapNotFound]` |
+
+**写入**
+
+写操作先把整份文件按 UTF-8 读成行列表（严格解码，非法字节 → 读失败 `ReadFailed`），改完把全文件写回：UTF-8 无 BOM，每行后跟 `Environment.NewLine`，末尾带换行。读出来的行不带换行符，写回时统一成当前系统的换行。
+
+- `WriteTextLine(Name, Line, WriteText, Mode, ContentToReplace = null)`
+
+  | 项 | 规则 |
+  |---|---|
+  | `Line` | `"up"`、`"down"`（忽略大小写）或正整数（从 1 起）。其它值（`0`、负数、非数字）→ `ValueOutOfRange` |
+  | `Mode` | 只能是 `NewLine` / `Overwrite` / `Append` / `Prepend` / `Replace`；其它值 → `ValueOutOfRange`。`Replace` 且 `ContentToReplace` 为 null 或空 → `ContentToReplaceNotFound` |
+  | 空文件 | 0 行时不分模式，直接写入 `WriteText` 作为唯一一行 |
+  | 定位 | `up` → 第 1 行；`down` → 最后一行；数字 N 大于总行数 → 最后一行 |
+  | 空白目标行 | 空串或全空白的行：`Replace` 不改文件，返回 `LineIsSpace` 并记 Warn；其它模式都把该行整行换成 `WriteText` |
+  | 非空白目标行 | `NewLine` 插入新行：`up` 插在目标行之前，其余插在目标行之后；`Overwrite` 整行换成 `WriteText`；`Append` 行尾接 `WriteText`；`Prepend` 行首加 `WriteText`；`Replace` 把行内 `ContentToReplace` 的全部匹配换成 `WriteText`（区分大小写；行内没有匹配时不改该行，仍算成功） |
+
+- `WriteTextReplace(Name, SearchText, WriteText, Mode, ContentToReplace = null)`：按原文件快照从头到尾找含 `SearchText` 的行（区分大小写的子串），对每个命中行按上表非空白目标行的规则写入（`NewLine` 固定插在命中行之后）。`SearchText` 为 null 或没有任何行包含 → `SearchTextNotFound` 并记 Warn。命中空白行且模式是 `Replace` → `LineIsSpace`；其它模式整行换成 `WriteText`。
+- `WriteTextMultiline(Name, Line, WriteText[])`：`Line` 规则同上表（`up` 插在文件最前，`down` 追加到文件末尾，数字 N 大于总行数追加到文件末尾）。数字 N 指向的现有行是空白行 → 原位替换该行；否则在该行之后插入。`WriteText` 为 null 或空数组 → 无操作成功，返回 `WriteSucceeded`，`OldLine` 不变。数组元素原样写入，不解析其中的换行。
+- `WriteMap(Name, Map, Key, Value, Group = null)`
+
+  | 项 | 规则 |
+  |---|---|
+  | `Map` | 只认 `Map.Write` / `Map.Del`；其它值 → `ValueOutOfRange` |
+  | `Key` / `Value` | `Write` 要求两者都非 null，任一侧为 null → `InvalidKeyValue`；`Del` 要求至少一个非 null，两个都为 null → `InvalidKeyValue` |
+  | `Group` | `null` 表示整个文件。非 null 时在全文找组：组名去掉 `[ ]` 与两侧空白，忽略大小写，严格全等；找不到 → `GroupNotFound` |
+  | 范围 | 整文件：所有行；指定组：该组组头之后到下一个组头或文件尾，不含组头 |
+  | `Map.Del` | 在范围内从后往前删所有匹配行。`Key` 非 null 时要求键与 `Key` 严格全等；`Value` 非 null 时要求值与 `Value` 严格全等；两个都给要同时满足。区分大小写。一行都没删到 → `MapNotFound` |
+  | `Map.Write` | 在范围内把键与 `Key` 严格全等的所有键值对行改写为 `Key = Value`（等号两侧各一个空格，`Value` 原样写入）。一行都没匹配 → 在范围末尾插入一行 `Key = Value`：指定组时在组尾（下一个组头之前或文件尾），整文件时在文件末尾。区分大小写 |
+
+  键值对只认含 `=` 且不是组头的行；其它行在写和删时都忽略不动。重复的同名键行：`Write` 全部改写；`Del` 按匹配条件全部删除或全部保留。
+
+**OldLine**
+
+- 实例属性，从 1 起，表示物理行号。只有实例有；静态入口没有 `OldLine`。
+- 任意写方法成功（`WriteTextLine`、`WriteTextReplace`、`WriteTextMultiline`、`WriteMap`）都更新为本次写入、替换、插入或删除的最后一行；多行删除时取被删行里行号最大的一行。失败或无操作时保持原值；从未成功写过时为 0。
+- 多行元素里带原样换行时，物理行号按实际换行累加；`\r\n` 只算一次。
+
+**并发与编码**
+
+- 同一文件路径的所有操作（静态与实例、读、写、创建）在进程内排同一个 FIFO 队列，先来先到，一次只执行一个；不同文件互不阻塞。Windows 下路径比较忽略大小写。
+- 读取用严格 UTF-8 解码，非法字节返回读失败（`ReadFailed`，数组入口 `[ReadFailed]`，`ReadTextLine` 返回 `ReadFailed`）。写入一律 UTF-8 无 BOM，整份重写。
+
+### PluginLog 与 Logger 边界
+
+`PluginLog` 从 `Logger`（`ZincXManagerShared.Logging.Logger`）派生，`sealed`，只增加插件 id 的默认输出：目录、文件名前缀与行内标签都带插件 id。
+
+| 入口 | 写什么 | 说明 |
+|---|---|---|
+| `ctx.Log(msg)` | Info 级一行 | 宿主加 `[<id>]` 标签；标签与正文截到合计 500 字，超出再追加 `…`，标签与正文最多 501 字；`null` 记 `(null)` |
+| `ctx.Logger.Info / Warn / Error / Debug / Trace / Fatal(msg)`、`Write(level, msg)` | 指定等级一行 | 同一 `PluginLog` 实例；不截断正文 |
+| `new PluginLog(id)` | 同上的实例 API | 构造只绑定 id，不建目录；`FilePath` 在首次写入成功后才有值 |
+
+- 文件路径：`<ZXMS 根>\logs\plg\<PluginId>\<PluginId>-<yyyy-MM-dd_HH-mm-ss>.log`。时间取本进程首次为该插件 id 构造 `PluginLog` 的时刻。同一插件 id 的所有实例（含宿主为它建的、插件自己 new 的）写同一个文件。
+- 对照主日志：`<ZXMS 根>\logs\MLog\ZXMS<yyyy-MM-dd_HH-mm-ss>.log`（`ZXMS` 后直接接时间，没有连字符）。插件日志的文件名是把前缀换成 `<PluginId>-`，服务端主日志不带这个连字符。
+- 行格式：`[等级] [HH:mm:ss] [类名/线程] [PluginId] 正文`。等级名 `Debug`、`Trace`、`Info`、`Warn`、`Error`、`Fatal`；类名是调用方源文件名去扩展名（`ctx.Logger.Info` 在插件源文件里调用时类名取该插件源文件名，`ctx.Log` 经宿主 `PluginHost.cs` 写出，类名显示 `PluginHost`）；线程是线程名，线程没有名字时写 `T` 加托管线程 ID，主线程名为 `Main`；`[PluginId]` 固定在类名与正文之间。例：`[Info] [03:25:35] [HelloPlugin/Main] [hello] 插件已启动`。
+- 首次写入时才创建 `logs\plg\<PluginId>` 目录与文件，写入在按插件 id 共享的锁内以 UTF-8 无 BOM 追加，每行后跟换行。写入失败不抛给插件，`FilePath` 保持 null，首次失败向主日志记一条 Warn `[<PluginId>] 插件日志写入失败，检查目录权限：<消息>`。
+- 输出去向：插件日志只进 `logs\plg\<PluginId>\` 下的文件，同时照常输出到控制台，不进主日志。主日志里的 `[plugin] …` 与 `[plugin:{id}] …` 行由宿主写入：注册表、编译器、加载上下文、重载与命令、配置面、数据面旧入口。宿主在 `PluginHost` 里的进入、退出、强关、`Exit` / `Dispose` / 撤销资源抛异常这几类生命周期日志走 `PluginLog`，进插件日志。
+- `Logger` 类是 `public`，插件可以继承；但原版静态输出入口（`Logger.Log`、`OpenDefaultLogFile` 等）是 `internal`，只开放给 7 个友元程序集：`ZincXManagerServer`、`ZincXManagerClient`、`ZincXManagerChat`、`ZincXManagerTests`、`ZincXManagerLockProbe`、`ZincXManagerOServer`、`ZincXManagerLicTool`。插件程序集不在友元名单里，调不到这些入口，只能用自己的 `PluginLog` 实例。这是编译期的 API 边界，不是运行时沙箱。
 
 ### 四个标注特性
 
@@ -284,4 +439,25 @@ public sealed class PluginDependencyException : Exception
 - 不做插件侧的能力面：玩家、卡片、命令注册、网络发包、事件总线在 v1 都没有。
 - 不做限额、超时、禁用 API 扫描、包大小上限：全部删了，不进任何一道门。
 - 不做事件式回调：跨插件只有单向调用通道，事件在门 4 就被拒。
-- 不做 `stdout` 当服务：插件写自己的目录，通过 `Config` 与 `Data` 落地，不往宿主控制台抢输出。
+- 不做 `stdout` 当服务：插件数据通过 `Config` 与 `Data` 落地，日志只用 `PluginLog` / `ctx.Log` / `ctx.Logger`，不依赖宿主标准输入输出。
+
+## 八、PluginData 错误码
+
+| 值 | 等级 | 什么时候出 |
+|---|---|---|
+| `PathOutOfRange` | Error | 路径参数越界，或静态入口传入非法 pluginId |
+| `DirectoryNotFound` | Error | 父目录不存在 |
+| `FileNotFound` | Error | 读取的文件不存在 |
+| `ReadFailed` | Error | 读失败：IO、权限或非法 UTF-8 字节 |
+| `WriteFailed` | Error | 写失败或创建失败（`CreateDat` / `CreateFolder` 返回 `false`） |
+| `WriteSucceeded` | — | 写入类方法的成功返回值，不是错误，不写日志 |
+| `ValueOutOfRange` | Error | 行号不是正整数且不是 `up` / `down`；`ReadTextLine` 行号越界；`Mode` 或 `Map` 枚举值非法 |
+| `ContentToReplaceNotFound` | Error | `Mode` 为 `Replace` 但 `ContentToReplace` 为 null 或空 |
+| `LineIsSpace` | Warn | `Replace` 命中的目标行是空白行；文件不改 |
+| `SearchTextNotFound` | Warn | `WriteTextReplace` 的 `SearchText` 为 null 或没有任何行包含它 |
+| `NoIsGroup` | Error | `ReadMapGroup` 的文件里没有任何 `[..]` 组头 |
+| `GroupNotFound` | Error | 指定的组不存在 |
+| `MapNotFound` | Error | `ReadMapValue` / `ReadMapKey` 找不到匹配行；`Map.Del` 没删到任何行 |
+| `InvalidKeyValue` | Error | `Map.Write` 的 `Key` 或 `Value` 为 null；`Map.Del` 的 `Key` 与 `Value` 都为 null |
+
+「等级」列指写进插件日志的等级；静态入口传入非法 pluginId 时记主日志 Error，不写插件日志；实例构造非法 id 抛 `ArgumentException`，不写日志。创建时目标已存在不是错误码：`CreateDat` / `CreateFolder` 返回 `false`，写一条 Info 级插件日志 `目标已存在：<Name>`。

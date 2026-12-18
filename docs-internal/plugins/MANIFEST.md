@@ -49,8 +49,10 @@
 
 | 字段名 | 类型 | 必填 | 说明 | 填写格式 |
 |---|---|---|---|---|
-| `id` | string | 是 | 前置插件的 `id` | 必须在 `plugins/` 里真的存在；缺了本插件被临时禁用 |
+| `id` | string | 是 | 前置插件的 `id` | 必须在 `Plugin/` 里真的存在；缺了本插件被临时禁用 |
 | `version` | string | 是 | 要求前置的版本范围 | 可接受写法与 `zxm` 相同（`1.0.0` / `>=1.0.0` / `>=1.0.0 <2.0.0`）；比的是前置清单里的 `version`，不是接口版本。写错语法不会报「写法不认识」，会按版本不符拒收：`E112 前置 X 版本 V，要求 R` —— 看到这句先查自己这行的写法 |
+
+`id` 另外决定三处落点：插件包根目录 `Plugin/<id>/`、插件数据目录 `Data\Plugin\<id>`（`PluginData` 的 `Directory` 自动取此路径，作者不能改）、插件日志目录 `logs\plg\<id>\`。`id` 先满足清单格式校验（`PluginGate`：`^[a-z][a-z0-9_]{1,31}$`，不合法报 `E103`）；目录名合法性方面，静态方法（如 `PluginData.ReadText(pluginId, …)`）内部经 `private static` 的 `PluginData.ForPlugin` 校验，作者不能直接调；非法 id 时返回 `PathOutOfRange` 并在主日志记 Error `PathOutOfRange：插件 ID 不能用作目录名`；实例构造 `new PluginData(id)` / `new PluginLog(id)` 抛 `ArgumentException`。
 
 只许这两个键。`version` 漏写报「requires 缺少必填字段：version」。
 

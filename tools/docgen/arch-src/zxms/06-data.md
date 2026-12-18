@@ -14,12 +14,13 @@
 | `Data\SS-<服ID>\` | 分离后的每服数据目录 | `Zxms\SeparationMigration.cs:430` |
 | `Data\ZXMMC.dat` | ZXMM 连接表，9 段表头 | `Zxms\ZxmmRegistry.cs:58` |
 | `Data\chat\` | 聊天宿主数据目录 | `Chat\ChatStartup.cs:63` |
-| `Data\plugins\<id>\` | 插件私有数据 | `Plugins\PluginDataStore.cs:20`、`:29` |
-| `Config\<id>.ini` | 插件配置 | `Plugins\PluginDataStore.cs:24-25` |
-| `plugins\` | 插件包，`.dis` 为关闭态 | `Plugins\PluginRegistry.cs:26`、`:154` |
-| `plugins\.cache` | 插件编译产物 | `Plugins\PluginCompiler.cs:171` |
-| `plugins\.tools` | 契约程序集副本 | `Plugins\PluginCompiler.cs:885` |
-| `logs\MLog\` | 服务端日志 | `Program.cs:398` |
+| `Plugin\` | 插件包（zip 或目录），`.dis` 为关闭态；启动自动创建 | `Plugins\PluginRegistry.cs:26`、`:154`、`:165` |
+| `Data\Plugin\<id>\` | 插件私有数据；`Data\Plugin` 启动自动创建，`<id>` 子目录首次调用 `CreateDat` 或 `CreateFolder` 时创建 | `Plugins\PluginDataStore.cs:17-26`、`:171`、`Plugins\API\PluginData.cs:236-249` |
+| `Config\<id>.ini` | 插件配置 | `Plugins\PluginDataStore.cs:21-22` |
+| `Temp\.cache` | 插件编译产物 | `Plugins\PluginCompiler.cs:171`、`:878-879` |
+| `Temp\.tools` | 契约程序集副本；不可写时回落到宿主目录（`AppContext.BaseDirectory`）并在主日志记 Warning `[plugin] Temp/.tools 不可写，改用宿主目录：…`，两处都不可用报 `E130` | `Plugins\PluginCompiler.cs:888`、`:895-906` |
+| `logs\plg\<id>\` | 插件日志，文件名 `<id>-<yyyy-MM-dd_HH-mm-ss>.log` | `Plugins\API\PluginLog.cs:20` |
+| `logs\MLog\` | 服务端日志，文件名 `ZXMS<yyyy-MM-dd_HH-mm-ss>.log` | `Program.cs:404` |
 | `logs\CClient\` | 客户端接入日志 | `Program.cs:405` |
 | `logs\Cmd\` | 控制台命令日志 | `Program.cs:406` |
 

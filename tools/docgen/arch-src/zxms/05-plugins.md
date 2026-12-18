@@ -12,16 +12,16 @@
 [plugin] 插件系统未启用（模块 fn.plugin 关闭）
 ```
 
-这条文案在 `ZincXManagerServer\Plugins\PluginRegistry.cs:171`（常量为 `:44` 的 `DisabledNotice`）。
+这条文案在 `ZincXManagerServer\Plugins\PluginRegistry.cs:189`（常量为 `:44` 的 `DisabledNotice`）。
 
-列表入口只在服务端控制台。客户端协议里没有插件号段，`ZincXManagerShared\Network\Protocol.cs` 无插件相关常量。插件能力面只有四面，见 `ZincXManagerShared\Plugins\IZxmPlugin.cs:54-56` 的注释原话：「v1 能力面就这四面 —— Self（含 Track）、Log、Config、Data；Require / Service 是依赖取用通道，不另开面」。
+列表入口只在服务端控制台。客户端协议里没有插件号段，`ZincXManagerShared\Network\Protocol.cs` 无插件相关常量。插件能力面只有四面，见 `ZincXManagerShared\Plugins\IZxmPlugin.cs:53-56` 的注释原话：「能力面包括 Self（含 Track）、日志（Log 与 Logger）、Config 和 Data；Require / Service 用于取用依赖」。`ctx.Log(string)` 写一行文本，`ctx.Logger` 是绑定本插件的 `PluginLog` 实例，两者走同一条插件日志。
 
 ### 包形态
 
 | 形态 | 判据 | 说明 |
 |---|---|---|
-| 目录 | `plugins\<id>\plugin.json` | 与 zip 同名时目录优先 |
-| zip | `plugins\<id>.zip` | 包根必须有 `plugin.json` |
+| 目录 | `Plugin\<id>\plugin.json` | 与 zip 同名时目录优先 |
+| zip | `Plugin\<id>.zip` | 包根必须有 `plugin.json` |
 | 关闭态 | 后缀 `.dis` | 物理改名即关闭，`PluginRegistry.cs:35` |
 
 - 清单只认包根，包装目录不认：`PluginSource.cs:202-215`。
@@ -108,8 +108,8 @@
 
 | 位置 | 内容 | 写不进会怎样 |
 |---|---|---|
-| `plugins\.cache` | 编译产物，用于加速下次启动（`PluginCompiler.cs:171`） | 不影响本次结果（`:526`） |
-| `plugins\.tools` | 契约程序集副本，供编译期引用（`:885`） | 回落宿主目录（`:892` 记告警）；两处都失败才报「契约程序集不可用」（`:899`） |
+| `Temp\.cache` | 编译产物，用于加速下次启动（`PluginCompiler.cs:171`）；`Temp` 在 ZXMS 根目录，由 `ResolveTempDirectory` 取 `Plugin` 的上一级加 `Temp`（`:878-879`） | 不影响本次结果（`:526`） |
+| `Temp\.tools` | 契约程序集副本，供编译期引用（`:888`） | 回落宿主目录（`:895` 记告警）；两处都失败才报「契约程序集不可用」（`:902`） |
 
 启动时预编译并发 4 个：`PluginRegistry.cs:47`（`WarmupWorkers=4`）、`:270-311`。
 
@@ -125,7 +125,7 @@
 
 `lib\` 的名字表不区分大小写，同名取第一份：`:157-173`（同名取先 `:168-169`）。
 
-进入流程在 `PluginHost.cs:124-172`：建实例、找入口、调 `Enter(ctx)`。成功后状态 `Running`，并写一行 `[plugin:{id}] 已进入`。
+进入流程在 `PluginHost.cs:124-172`：建实例、找入口、调 `Enter(ctx)`。成功后状态 `Running`，插件日志写一行 `已进入`（`PluginHost.cs:171`，经 `_pluginLog`）；注册表另在主日志写一行 `[plugin] {id} 已进入（{毫秒} ms）`（`PluginRegistry.cs:2303`）。
 
 进入失败分两类：
 
@@ -147,15 +147,20 @@
 
 ## 5.5 插件接口面 {#s-5-5}
 
-对外只有五个类型，全在 `ZincXManagerShared\Plugins\IZxmPlugin.cs`。
+契约接口与标注特性在 `ZincXManagerShared\Plugins\`：`IZxmPlugin.cs`、`ZxmAttributes.cs`、`PluginIdentity.cs`、`Failures.cs`；`PluginData`、`PluginLog`、`Map`、`WriteMode` 在 `ZincXManagerServer\Plugins\API\`，后者整目录由 `ZincXManagerShared.csproj` 用 `Compile Include="..\ZincXManagerServer\Plugins\API\**\*.cs"` 链接进契约程序集 `ZincXManagerShared.dll`；同目录的 `PluginStorage` 是 `internal static class`，为内部 id 校验，不是公开 API。命名空间都是 `ZincXManager.PluginApi`。插件只引用契约程序集，不能引用 ZXMS 主程序集。
 
 | 类型 | 成员 | 用途 | 行 |
 |---|---|---|---|
-| `IZxmPlugin` | `Enter(IPluginContext)` / `Exit()` | 插件唯一入口，`Exit` 不许抛异常 | `:16`、`:21` |
-| `IPluginContext` | `Self` / `Require` / `Service<T>` / `Config` / `Data` / `Track` / `Log` | 宿主交给插件的全部能力 | `:59-98` |
-| `IPluginConfig` | `Get` / `Set` | 读写 `Config\<id>.ini` | `:30-41` |
-| `IPluginData` | `Directory` | 私有数据目录 | `:46-50` |
-| `IPluginService` | `PluginId` / `Invoke` | 调前置插件的方法 | `:104-116` |
+| `IZxmPlugin` | `Enter(IPluginContext)` / `Exit()` | 插件唯一入口，`Exit` 不许抛异常 | `:8-22` |
+| `IPluginContext` | `Self` / `Require` / `Service<T>` / `Config` / `Data` / `Logger` / `Track` / `Log` | 宿主交给插件的全部能力 | `:57-103` |
+| `IPluginConfig` | `Get` / `Set` | 读写 `Config\<id>.ini` | `:30-42` |
+| `IPluginData` | `Directory` | 旧的数据目录路径契约，`IPluginContext.Data` 现在给 `PluginData` | `:47-51` |
+| `IPluginService` | `PluginId` / `Invoke` | 调前置插件的方法 | `:108-120` |
+| `PluginData` | 实例方法 + 静态同名方法、`OldLine`、`Directory`、`PluginId` | 读写 `Data\Plugin\<id>\` 下的文本与映射文件；详见 [插件契约文档](../plugins/contract.md) | `Plugins\API\PluginData.cs:38` |
+| `PluginLog` | `Logger` 的派生类，`Debug` / `Trace` / `Info` / `Warn` / `Error` / `Fatal` / `Write` | 写插件自己的日志文件 | `Plugins\API\PluginLog.cs:12` |
+| `Map` / `WriteMode` | 枚举 | `PluginData.WriteMap` 的动作与越界行写入模式 | `Plugins\API\PluginData.cs:14`、`:23` |
+
+日志边界：`ZincXManagerShared\Logging\Logger.cs` 的 `Logger` 仍是 `public class`，但静态输出入口 `Log` 是 `internal`，实例入口 `Emit` / `Tag` / `WriteConsoleLine` / `WriteFileLine` 是 `private protected`，只对 7 个友元程序集开放（Server、Client、Chat、Tests、LockProbe、OServer、LicTool，见 `ZincXManagerShared.csproj` 的 `InternalsVisibleTo` 与 `Logger.cs:124-140`）。插件可以继承 `Logger`，但调用不了原版 `Logger.Log`，只能走 `ctx.Log`、注入的 `ctx.Logger`（`PluginLog` 实例）或自己 `new PluginLog(id)`。这是编译期 API 边界，不是运行时沙箱。
 
 生命周期三段：编译通过后进入一次；重载先 `Exit` 再重新进入；服务端停止时 `Exit` 一次。
 
@@ -201,17 +206,21 @@
 
 | 路径 | 内容 | 位置 |
 |---|---|---|
-| `plugins\` | 包（zip 或目录），`.dis` 为关闭态 | `PluginRegistry.cs:26`、`:154` |
-| `plugins\.cache` | 编译产物 | `PluginCompiler.cs:171` |
-| `plugins\.tools` | 契约程序集副本 | `PluginCompiler.cs:885` |
-| `Config\<id>.ini` | 插件配置，一行 `键=值` | `PluginDataStore.cs:24-25` |
-| `Data\plugins\<id>\` | 插件私有数据 | `PluginDataStore.cs:20`、`:29` |
+| `Plugin\` | 插件包（zip 或目录），`.dis` 为关闭态；启动自动创建 | `PluginRegistry.cs:26`、`:154`、`:164-165` |
+| `Data\Plugin\<id>\` | 插件私有数据，`PluginData.Directory` 自动取此路径 | `PluginDataStore.cs:17-26` |
+| `Config\<id>.ini` | 插件配置，一行 `键=值` | `PluginDataStore.cs:21-22` |
+| `Temp\.cache` | 编译产物 | `PluginCompiler.cs:171`、`:878-879` |
+| `Temp\.tools` | 契约程序集副本；不可写时回落到宿主目录（`AppContext.BaseDirectory`），两处都不可用报 `E130` | `PluginCompiler.cs:888`、`:895-906` |
+| `logs\plg\<id>\` | 插件日志，文件名 `<id>-<yyyy-MM-dd_HH-mm-ss>.log`，首次写日志时创建 | `PluginHost.cs:78`、`Plugins\API\PluginLog.cs:20` |
+
+启动顺序：`Program.cs` 的 `OpenLog()` 之后紧接 `PluginDataStore.EnsureRoots()`，检查并创建 `Plugin\` 与 `Data\Plugin\` 两个根目录（`PluginDataStore.cs:181-185`）。`Plugin\` 由 `PluginRegistry.TryEnsureRoot` 创建并记 `[plugin] 已创建插件目录：<路径>`（`PluginRegistry.cs:165`），`Data\Plugin` 由数据存储创建并记 `[plugin] 已创建插件数据目录 <路径>`（`PluginDataStore.cs:171`）。模块 `fn.plugin` 关闭时两个目录也创建；目录都在时不记创建日志。`Temp\` 不预建，首次编译写缓存或落工具链时创建；整个 `Temp\` 删掉安全。`Temp\.tools` 不可写时，宿主向主日志记一条 Warning `[plugin] Temp/.tools 不可写，改用宿主目录：…`，契约程序集副本回落到宿主目录（`AppContext.BaseDirectory`）仍可用；两处都不可用报 `E130`（`PluginCompiler.cs:878-900`）。`logs\plg\<id>\` 与 `Data\Plugin\<id>\` 不在启动时预建：前者在插件首次写日志时创建，后者在插件首次调用 `CreateDat` 或 `CreateFolder` 时创建（读写方法不建文件也不建目录）。
+
+插件 id 规则：id 先过清单格式校验（`PluginGate`，要求 `^[a-z][a-z0-9_]{1,31}$`，不过报 E103，见 5.2）。目录名方面，`PluginStorage`（`Plugins\API\PluginStorage.cs:8-20`，`internal static class`）校验 id 非空且不全空白、首尾无空白、不是 `.` 或 `..`、不含路径非法文件名字符、`/`、`\`（`:11-13`）；静态方法（如 `PluginData.ReadText(pluginId, …)`）内部经 `private static` 的 `PluginData.ForPlugin`（`Plugins\API\PluginData.cs:229-234`）校验，作者不能直接调；非法 id 时返回 `PathOutOfRange`（字符串入口 `PathOutOfRange`，数组入口 `[PathOutOfRange]`，`bool` 入口 `false`），并在主日志记一条 Error `PathOutOfRange：插件 ID 不能用作目录名`；实例构造 `new PluginData(id)` / `new PluginLog(id)` 调 `PluginStorage.ValidateId`（`PluginStorage.cs:16-20`）抛 `ArgumentException`，非法 id 连该插件的日志文件都建不出来。详见 [插件契约文档](../plugins/contract.md)。
 
 `Config\<id>.ini` 的读写规则：
 
 - 一行 `键=值`，值后可跟 ` &中文名`，只用于控制台表格显示；旧写法 ` #中文名` 仍兼容读取。
 - 文本原样存取，宿主不解析值：`IZxmPlugin.cs:25-28`。
-- 插件 id 先校验再拼路径，防止越界：`PluginDataStore.cs:37-66`。
 
 ## 5.8 运维命令 {#s-5-8}
 

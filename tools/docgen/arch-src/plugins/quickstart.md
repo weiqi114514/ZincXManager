@@ -1,6 +1,6 @@
 ---
 title: 快速上手
-description: 两个文件跑起第一个插件：装进 plugins、敲 plugins、改一行再看效果。
+description: 两个文件跑起第一个插件：装进 Plugin、敲 plugins、改一行再看效果。
 ---
 
 # 第一个插件
@@ -13,7 +13,7 @@ description: 两个文件跑起第一个插件：装进 plugins、敲 plugins、
 目录形态如下；zip 形态把整个目录压成 `hello.zip`，`plugin.json` 仍在最外层：
 
 ```text
-plugins/hello/
+Plugin/hello/
 ├─ plugin.json
 └─ src/HelloPlugin.cs
 ```
@@ -61,30 +61,37 @@ public sealed class HelloPlugin : IZxmPlugin
 
 ## 二、装进去 {#p-quickstart-2}
 
-1. 把 `hello` 整个目录放进 ZXMS 进程目录下的 `plugins/`，与可执行文件同级。
+1. 把 `hello` 整个目录放进 ZXMS 进程目录下的 `Plugin/`，与可执行文件同级。`Plugin/` 与 `Data/Plugin/` 启动时自动创建，没有就新建。
 2. 启动 ZXMS。
 3. 控制台敲 `plugins`。
 
 ## 三、应该看到什么 {#p-quickstart-3}
 
+控制台输出 `plugins` 后看到：
+
 ```
 [plugin] hello 1.0.0 运行中
 ```
 
-日志里还有两行：
+主日志 `logs\MLog\ZXMS<yyyy-MM-dd_HH-mm-ss>.log` 里有插件目录的登记行：
 
 ```
-[plugin] 插件目录：<ZXMS 目录>/plugins
-[plugin:hello] hello world
+[plugin] 插件目录：<ZXMS 目录>/Plugin
 ```
 
-退出 ZXMS 时会看到 `[plugin:hello] 已退出并卸载`。
+插件自己写的日志在插件日志 `logs\plg\hello\hello-<yyyy-MM-dd_HH-mm-ss>.log`，同时照常回显到控制台：
+
+```
+[Info] [03:25:35] [PluginHost/Main] [hello] hello world
+```
+
+行首依次是等级、时分秒、调用方类名/线程、`[hello]` 标签。类名取调用方源文件名：`ctx.Log` 经宿主 `PluginHost.cs` 写出，所以显示 `PluginHost`；改用 `ctx.Logger.Info`（在 `HelloPlugin.cs` 里调用）则显示 `HelloPlugin`。线程有名字显示名字（主线程为 `Main`），没有名字显示 `T` 加托管线程 ID。退出 ZXMS 时 `[hello] 已退出并卸载` 写进同一份插件日志，不进主日志。
 
 ## 四、改一行再看效果 {#p-quickstart-4}
 
 1. 把 `ctx.Log("hello world")` 改成 `ctx.Log("hello again")`。
 2. 控制台敲 `reload hello`。
-3. 日志出现 `[plugin:hello] hello again`，旧实例被卸载。
+3. 插件日志出现 `[hello] hello again`，旧实例被卸载；同一插件 id 的所有日志都在同一份 `logs\plg\hello\hello-<时间>.log` 里。
 
 `reload <id>`（如上面的 `reload hello`）要求清单里 `hotReload` 为 `true`；写成 `false` 的插件敲 `reload hello` 会被拒；改完这类插件要重启 ZXMS。裸 `reload` 全量重扫时也逐个检查 `hotReload`：为 `true` 的正常重载，为 `false` 的跳过不重载并输出一条 info，已运行的实例保持运行。
 
@@ -92,7 +99,7 @@ public sealed class HelloPlugin : IZxmPlugin
 
 1. `plugins` 那行状态：带码就看码，`-` 表示连清单都没过。
 2. `plugins errors`：最近 20 条失败记录，带文件名、行号、源码行。
-3. 日志里搜 `[plugin] hello`。
+3. 主日志里搜 `[plugin] hello` 与 `[plugin:hello]`；插件自己打的日志去 `logs\plg\hello\` 下找。
 
 三个最常见的码：`E101` 清单不在包根或文本带 BOM、`E102` 清单字段写错、`E130` 源码编译不过。全部错误码见 [CONTRACT.md](contract) 的错误码表。
 
@@ -100,6 +107,6 @@ public sealed class HelloPlugin : IZxmPlugin
 
 - 想让别的插件调用你：看 [AUTHOR.md](author) 的「对外提供服务」。
 - 想依赖别的插件：看「依赖别的插件」。
-- 想要一份配置文件和一块数据目录：看「配置与数据」。
+- 想要一份配置文件、一块数据目录和插件日志：看「配置与数据」与「日志：PluginLog」。
 
 <!-- generated from docs-internal/plugins/QUICKSTART.md；手改无效，重跑 prep_arch_md.py 覆盖 -->

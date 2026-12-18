@@ -170,50 +170,53 @@ Flags 只用位 0（`SessionCrypto.cs:55`）。其余位保留，加新位之前
 
 | 程序 | 命令 | 定义位置 |
 | --- | --- | --- |
-| ZXMS 子服务端 | zxmm connect | ZincXManagerServer/Command/ZxmsCommands.cs:96 |
-| ZXMS 子服务端 | zxmm status | ZincXManagerServer/Command/ZxmsCommands.cs:100 |
-| ZXMS 子服务端 | zxmm config | ZincXManagerServer/Command/ZxmsCommands.cs:107 |
-| ZXMS 子服务端 | net status | ZincXManagerServer/Command/ZxmsCommands.cs:111 |
-| ZXMS 子服务端 | net clients | ZincXManagerServer/Command/ZxmsCommands.cs:115 |
-| ZXMS 子服务端 | net reconnect | ZincXManagerServer/Command/ZxmsCommands.cs:119 |
-| ZXMS 子服务端 | net close | ZincXManagerServer/Command/ZxmsCommands.cs:128 |
-| ZXMS 子服务端 | user list | ZincXManagerServer/Command/ZxmsCommands.cs:133 |
-| ZXMS 子服务端 | user reg | ZincXManagerServer/Command/ZxmsCommands.cs:137 |
-| ZXMS 子服务端 | user del | ZincXManagerServer/Command/ZxmsCommands.cs:141 |
-| ZXMS 子服务端 | user rep | ZincXManagerServer/Command/ZxmsCommands.cs:145 |
-| ZXMS 子服务端 | user rel | ZincXManagerServer/Command/ZxmsCommands.cs:149 |
-| ZXMS 子服务端 | wl add | ZincXManagerServer/Command/ZxmsCommands.cs:156 |
-| ZXMS 子服务端 | wl rm | ZincXManagerServer/Command/ZxmsCommands.cs:160 |
-| ZXMS 子服务端 | wl on | ZincXManagerServer/Command/ZxmsCommands.cs:164 |
-| ZXMS 子服务端 | wl off | ZincXManagerServer/Command/ZxmsCommands.cs:168 |
-| ZXMS 子服务端 | wl | ZincXManagerServer/Command/ZxmsCommands.cs:172 |
-| ZXMS 子服务端 | bind list | ZincXManagerServer/Command/ZxmsCommands.cs:177 |
-| ZXMS 子服务端 | bind | ZincXManagerServer/Command/ZxmsCommands.cs:181 |
-| ZXMS 子服务端 | unbind | ZincXManagerServer/Command/ZxmsCommands.cs:185 |
-| ZXMS 子服务端 | info | ZincXManagerServer/Command/ZxmsCommands.cs:190 |
-| ZXMS 子服务端 | name | ZincXManagerServer/Command/ZxmsCommands.cs:194 |
-| ZXMS 子服务端 | osuser | ZincXManagerServer/Command/ZxmsCommands.cs:198 |
-| ZXMS 子服务端 | msgdays | ZincXManagerServer/Command/ZxmsCommands.cs:202 |
-| ZXMS 子服务端 | srvmsgdays | ZincXManagerServer/Command/ZxmsCommands.cs:214 |
-| ZXMS 子服务端 | msg notice | ZincXManagerServer/Command/ZxmsCommands.cs:229 |
-| ZXMS 子服务端 | msg push | ZincXManagerServer/Command/ZxmsCommands.cs:233 |
-| ZXMS 子服务端 | msg backget | ZincXManagerServer/Command/ZxmsCommands.cs:237 |
-| ZXMS 子服务端 | srv show | ZincXManagerServer/Command/ZxmsCommands.cs:265 |
-| ZXMS 子服务端 | config | ZincXManagerServer/Command/ZxmsCommands.cs:269 |
-| ZXMS 子服务端 | #list | ZincXManagerServer/Command/ZxmsCommands.cs:284 |
-| ZXMS 子服务端 | #help | ZincXManagerServer/Command/ZxmsCommands.cs:292 |
-| ZXMS 子服务端 | #grouplist | ZincXManagerServer/Command/ZxmsCommands.cs:303 |
-| ZXMS 子服务端 | module | ZincXManagerServer/Command/ZxmsCommands.cs:315 |
-| ZXMS 子服务端 | module list | ZincXManagerServer/Command/ZxmsCommands.cs:319 |
-| ZXMS 子服务端 | module on | ZincXManagerServer/Command/ZxmsCommands.cs:323 |
-| ZXMS 子服务端 | module full | ZincXManagerServer/Command/ZxmsCommands.cs:327 |
-| ZXMS 子服务端 | module half | ZincXManagerServer/Command/ZxmsCommands.cs:331 |
-| ZXMS 子服务端 | module off | ZincXManagerServer/Command/ZxmsCommands.cs:335 |
-| ZXMS 子服务端 | ban add | ZincXManagerServer/Command/ZxmsCommands.cs:1063 |
-| ZXMS 子服务端 | ban user | ZincXManagerServer/Command/ZxmsCommands.cs:1067 |
-| ZXMS 子服务端 | ban del | ZincXManagerServer/Command/ZxmsCommands.cs:1071 |
-| ZXMS 子服务端 | ban purge | ZincXManagerServer/Command/ZxmsCommands.cs:1075 |
-| ZXMS 子服务端 | ban list | ZincXManagerServer/Command/ZxmsCommands.cs:1079 |
+| ZXMS 子服务端 | zxmm connect | ZincXManagerServer/Command/ZxmsCommands.cs:100 |
+| ZXMS 子服务端 | zxmm status | ZincXManagerServer/Command/ZxmsCommands.cs:104 |
+| ZXMS 子服务端 | zxmm config | ZincXManagerServer/Command/ZxmsCommands.cs:111 |
+| ZXMS 子服务端 | net status | ZincXManagerServer/Command/ZxmsCommands.cs:115 |
+| ZXMS 子服务端 | net clients | ZincXManagerServer/Command/ZxmsCommands.cs:119 |
+| ZXMS 子服务端 | net reconnect | ZincXManagerServer/Command/ZxmsCommands.cs:123 |
+| ZXMS 子服务端 | net close | ZincXManagerServer/Command/ZxmsCommands.cs:132 |
+| ZXMS 子服务端 | net blacklist list | ZincXManagerServer/Command/ZxmsCommands.cs:136 |
+| ZXMS 子服务端 | net blacklist add | ZincXManagerServer/Command/ZxmsCommands.cs:138 |
+| ZXMS 子服务端 | net blacklist remove | ZincXManagerServer/Command/ZxmsCommands.cs:141 |
+| ZXMS 子服务端 | user list | ZincXManagerServer/Command/ZxmsCommands.cs:145 |
+| ZXMS 子服务端 | user reg | ZincXManagerServer/Command/ZxmsCommands.cs:149 |
+| ZXMS 子服务端 | user del | ZincXManagerServer/Command/ZxmsCommands.cs:153 |
+| ZXMS 子服务端 | user rep | ZincXManagerServer/Command/ZxmsCommands.cs:157 |
+| ZXMS 子服务端 | user rel | ZincXManagerServer/Command/ZxmsCommands.cs:161 |
+| ZXMS 子服务端 | wl add | ZincXManagerServer/Command/ZxmsCommands.cs:168 |
+| ZXMS 子服务端 | wl rm | ZincXManagerServer/Command/ZxmsCommands.cs:172 |
+| ZXMS 子服务端 | wl on | ZincXManagerServer/Command/ZxmsCommands.cs:176 |
+| ZXMS 子服务端 | wl off | ZincXManagerServer/Command/ZxmsCommands.cs:180 |
+| ZXMS 子服务端 | wl | ZincXManagerServer/Command/ZxmsCommands.cs:184 |
+| ZXMS 子服务端 | bind list | ZincXManagerServer/Command/ZxmsCommands.cs:189 |
+| ZXMS 子服务端 | bind | ZincXManagerServer/Command/ZxmsCommands.cs:193 |
+| ZXMS 子服务端 | unbind | ZincXManagerServer/Command/ZxmsCommands.cs:197 |
+| ZXMS 子服务端 | info | ZincXManagerServer/Command/ZxmsCommands.cs:202 |
+| ZXMS 子服务端 | name | ZincXManagerServer/Command/ZxmsCommands.cs:206 |
+| ZXMS 子服务端 | osuser | ZincXManagerServer/Command/ZxmsCommands.cs:210 |
+| ZXMS 子服务端 | msgdays | ZincXManagerServer/Command/ZxmsCommands.cs:214 |
+| ZXMS 子服务端 | srvmsgdays | ZincXManagerServer/Command/ZxmsCommands.cs:226 |
+| ZXMS 子服务端 | msg notice | ZincXManagerServer/Command/ZxmsCommands.cs:241 |
+| ZXMS 子服务端 | msg push | ZincXManagerServer/Command/ZxmsCommands.cs:245 |
+| ZXMS 子服务端 | msg backget | ZincXManagerServer/Command/ZxmsCommands.cs:249 |
+| ZXMS 子服务端 | srv show | ZincXManagerServer/Command/ZxmsCommands.cs:277 |
+| ZXMS 子服务端 | config | ZincXManagerServer/Command/ZxmsCommands.cs:281 |
+| ZXMS 子服务端 | #list | ZincXManagerServer/Command/ZxmsCommands.cs:296 |
+| ZXMS 子服务端 | #help | ZincXManagerServer/Command/ZxmsCommands.cs:304 |
+| ZXMS 子服务端 | #grouplist | ZincXManagerServer/Command/ZxmsCommands.cs:315 |
+| ZXMS 子服务端 | module | ZincXManagerServer/Command/ZxmsCommands.cs:327 |
+| ZXMS 子服务端 | module list | ZincXManagerServer/Command/ZxmsCommands.cs:331 |
+| ZXMS 子服务端 | module on | ZincXManagerServer/Command/ZxmsCommands.cs:335 |
+| ZXMS 子服务端 | module full | ZincXManagerServer/Command/ZxmsCommands.cs:339 |
+| ZXMS 子服务端 | module half | ZincXManagerServer/Command/ZxmsCommands.cs:343 |
+| ZXMS 子服务端 | module off | ZincXManagerServer/Command/ZxmsCommands.cs:347 |
+| ZXMS 子服务端 | ban add | ZincXManagerServer/Command/ZxmsCommands.cs:1075 |
+| ZXMS 子服务端 | ban user | ZincXManagerServer/Command/ZxmsCommands.cs:1079 |
+| ZXMS 子服务端 | ban del | ZincXManagerServer/Command/ZxmsCommands.cs:1083 |
+| ZXMS 子服务端 | ban purge | ZincXManagerServer/Command/ZxmsCommands.cs:1087 |
+| ZXMS 子服务端 | ban list | ZincXManagerServer/Command/ZxmsCommands.cs:1091 |
 | ZXMOS 官方服务端 | #list | ZincXManagerOServer/Command/ZxmosCommands.cs:80 |
 | ZXMOS 官方服务端 | ban add | ZincXManagerOServer/Command/ZxmosCommands.cs:100 |
 | ZXMOS 官方服务端 | ban user | ZincXManagerOServer/Command/ZxmosCommands.cs:120 |

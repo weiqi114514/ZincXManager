@@ -64,26 +64,27 @@ public sealed class HelloPlugin : IZxmPlugin
 
 ## 二、上下文能做什么 {#p-author-2}
 
-`IPluginContext` 一共七个成员：
+`IPluginContext` 一共八个成员：
 
 | 成员 | 用途 |
 |---|---|
 | `Self` | 读本插件身份 `PluginIdentity`，属性 `Id` 与 `DisplayName` |
-| `Log(message)` | 写一行日志，宿主加 `[plugin:<id>]` 前缀并截断到 500 字 |
+| `Log(message)` | 写一行 Info 日志到插件专用日志，宿主加 `[<id>]` 标签；标签与正文截到合计 500 字，超出再追加 `…`，标签与正文最多 501 字 |
+| `Logger` | `PluginLog` 实例，绑定本插件 id，可调 `Info` / `Warn` / `Error` / `Debug` / `Trace` / `Fatal` / `Write`，写同一份插件日志 |
 | `Config` | 本插件配置 `Get(key)` / `Set(key, value)`，落在 `Config/<id>.ini` |
-| `Data` | 本插件数据目录 `Directory`，给绝对路径，第一次取时创建 |
+| `Data` | `PluginData` 实例，`Directory` 是本插件数据目录 `Data\Plugin\<id>` 的绝对路径；读写方法见第三节 |
 | `Require(id)` | 取前置的原始服务 `IPluginService`，未声明或不可用抛异常，永不返回 null |
 | `Service<T>(id)` | 取前置的强类型代理，调用方类上必须有 `[ZxmProxy(id)]` |
 | `Track(resource)` | 登记可撤销副作用，退出时逆序 `Dispose` |
 
-`ctx` 只在 `Enter` 里给一次，没有第二个入口能拿到。`Self`、`Log`、`Config`、`Data` 是能力面，`Require` / `Service<T>` 是依赖取用通道、不另开一面。
+`ctx` 只在 `Enter` 里给一次，没有第二个入口能拿到。`Self`、`Log`、`Logger`、`Config`、`Data` 是能力面，`Require` / `Service<T>` 是依赖取用通道、不另开一面。
 
 v1 没有玩家、卡片、命令注册、网络发包、事件总线这些接口。
 
 ## 三、配置与数据 {#p-author-3}
 
 ```csharp
-using ZincXManager.PluginApi; // IZxmPlugin、IPluginContext、IPluginConfig
+using ZincXManager.PluginApi; // IZxmPlugin、IPluginContext、IPluginConfig、PluginData、PluginLog、WriteMode、Map
 
 namespace HelloApp;
 
@@ -96,8 +97,27 @@ public sealed class HelloPlugin : IZxmPlugin
         _config = ctx.Config;
         string? greeting = _config.Get("greeting");  // 键不存在返回 null
         _config.Set("greeting", "你好");              // 值是原样文本，不转义
-        ctx.Log("旧值：" + (greeting ?? "还没有"));
-        ctx.Log("数据目录：" + ctx.Data.Directory);   // <ZXMS 目录>/Data/plugins/<id>/
+        ctx.Log("旧值：" + (greeting ?? "还没有"));   // 进 logs\plg\hello\hello-*.log
+        ctx.Logger.Warn("配置已改写");                 // 同一份插件日志，Warn 级
+
+        // ctx.Data 是 PluginData 实例，目录由宿主按插件 id 自动生成
+        ctx.Data.CreateFolder("logs");                // Data\Plugin\hello\logs
+        ctx.Data.CreateDat("notes.txt");              // Data\Plugin\hello\notes.txt
+        string[] notes = ctx.Data.ReadText("notes.txt");
+        ctx.Data.WriteTextLine("notes.txt", "down", "hello", WriteMode.NewLine);
+        int line = ctx.Data.OldLine;                  // 刚写入的行号，从 1 起
+
+        // 非静态：插件自己 new，目录仍按插件 id 自动生成
+        var data = new PluginData("hello");           // Directory = <ZXMS 根>\Data\Plugin\hello
+        data.CreateDat("settings.txt");
+        data.WriteMap("settings.txt", Map.Write, "lang", "zh");
+
+        // 静态入口：首参是插件 id，没有 OldLine
+        string[] lines = PluginData.ReadText("hello", "notes.txt");
+
+        // 插件日志器：与 ctx.Logger 绑同一个 id，写同一份文件
+        var log = new PluginLog("hello");
+        log.Info("已启动");
         return null;
     }
 
@@ -114,7 +134,33 @@ public sealed class HelloPlugin : IZxmPlugin
 5. 值会被当成元数据的写法一律不收：以 `&` 或 `%` 开头、含「空格 + `&`」、含「空格 + `%`」、含「空白 + `#` + 汉字」——记一条 Warn 后丢弃，不抛、不截断、不落盘。键名另有一道守卫：含 `=`、首尾是空白、以 `#` 或 `;` 开头都拒写。
 6. 读不懂的行跳过并记 Warn，空行与 `#` / `;` 开头的注释行不算配置项，同一个键写多次按最后一行算。文件坏了不挡启动。旧写法 `键=值 #中文名` 仍能读回中文名。
 
-`ctx.Data.Directory` 是数据目录的绝对路径，宿主保证已创建，数据库文件、缓存、导出物都放这里。
+### 数据：PluginData
+
+- 目录：`<ZXMS 根>\Data\Plugin\<id>`，由插件 id 自动生成，作者不能设定。插件包放 `<ZXMS 根>\Plugin\<id>`，插件数据放 `<ZXMS 根>\Data\Plugin\<id>`，两处分开。
+- 启动时宿主只保证 `Data\Plugin` 根目录存在；`Data\Plugin\<id>` 由插件自己在第一次 `CreateDat` 或 `CreateFolder` 时创建。构造 `PluginData` 只算路径，不建目录。
+- 两种用法：`ctx.Data` 或 `new PluginData("hello")`；静态入口形如 `PluginData.ReadText("hello", "notes.txt")`，首参是 pluginId。静态入口没有 `OldLine`。
+- 读写都要求文件已存在：读取缺文件返回 `FileNotFound`，父目录不存在返回 `DirectoryNotFound`；写方法不会顺手建文件，先 `CreateDat`。`CreateDat` 返回 `true` 表示新建成功，目标已存在返回 `false`。
+- 返回约定：`Write*` 成功返回 `"WriteSucceeded"`，失败返回错误码；数组返回接口失败时是单元素数组 `[错误码]`；`ReadTextLine` 失败返回错误码字符串；`Create*` 返回 `bool`。
+- 常用方法：`ReadText(Name)` 读全部行；`ReadTextLine(Name, Line)` 按 0 基行号读一行；`WriteTextLine(Name, Line, WriteText, Mode[, ContentToReplace])` 按 `up` / `down` / 正整数行号写一行，五种模式 `NewLine`、`Overwrite`、`Append`、`Prepend`、`Replace`；`WriteTextReplace` 按子串改全部命中行；`WriteTextMultiline` 插多行；`ReadMapGroup` / `ReadMapValue` / `ReadMapKey` / `WriteMap` 处理 `[组]` 与 `键=值` 文件。完整规则、错误码与 `OldLine` 语义见 [CONTRACT.md](contract) 的「PluginData」与「PluginData 错误码」。
+- 同一文件的所有操作按调用先后排队，先来先到；不同文件互不阻塞。读写用严格 UTF-8：读到非法字节返回 `ReadFailed`，写入一律 UTF-8 无 BOM。
+
+```csharp
+ctx.Data.CreateDat("settings.txt");
+ctx.Data.WriteMap("settings.txt", Map.Write, "lang", "zh");   // 成功 "WriteSucceeded"
+string[] hit = ctx.Data.ReadMapValue("settings.txt", "lang"); // ["zh", "0"]：值 + 0 基行号
+string[] miss = ctx.Data.ReadMapValue("settings.txt", "nope"); // ["MapNotFound"]
+ctx.Data.WriteMap("settings.txt", Map.Del, "lang", null);      // 按键删；没删到返回 "MapNotFound"
+```
+
+### 日志：PluginLog
+
+- 插件日志固定写 `<ZXMS 根>\logs\plg\<PluginId>\<PluginId>-<yyyy-MM-dd_HH-mm-ss>.log`。命名规则与服务端主日志 `logs\MLog\ZXMS<yyyy-MM-dd_HH-mm-ss>.log` 一样：把前缀换成 `<PluginId>-`；主日志的 `ZXMS` 后面没有连字符，插件日志的 `<PluginId>` 后面有连字符。
+- 一个插件 id 一份文件：同一进程里该 id 的所有 `PluginLog` 实例、`ctx.Logger`、`ctx.Log` 与 `PluginData` 内部错误日志都写同一个文件。时间戳取本进程首次构造该 id 的日志器时刻；首次写入时才建目录和文件。
+- 行格式：`[Info] [03:25:35] [HelloPlugin/Main] [hello] 已启动`。顺序是等级、时分秒、调用方类名/线程、插件标签、正文。等级名 `Debug`、`Trace`、`Info`、`Warn`、`Error`、`Fatal`。类名取调用方源文件名去扩展名：插件源文件里调 `ctx.Logger.Info` 显示该源文件名；`ctx.Log` 经宿主 `PluginHost.cs` 写出，类名显示 `PluginHost`。线程有名字显示名字（主线程为 `Main`），没有名字显示 `T` 加托管线程 ID。
+- `ctx.Log(msg)` 写 Info 级，带 `[<id>]` 标签；标签与正文截到合计 500 字，超出再追加 `…`，标签与正文最多 501 字；`ctx.Logger.Info/Warn/Error/Debug/Trace/Fatal/Write` 写同一文件，不截断。
+- `PluginLog` 派生自 `Logger`，只增加插件 id 这一层默认输出：目录、文件名前缀、行内标签都带 id。原版 `Logger.Log`、`Logger.OpenDefaultLogFile` 等静态输出入口是 `internal`，只开放给宿主自己的 7 个程序集，插件代码调不到；插件要写日志用 `ctx.Logger`、`ctx.Log` 或 `new PluginLog(id)`。
+- 插件日志不进主日志 `logs\MLog\ZXMS*.log`。主日志里的 `[plugin] …`、`[plugin:<id>] …` 行是宿主注册表、编译器、命令与配置面写的。
+- 写日志不抛异常：目录建不了或文件写不进时，这一行丢弃，首次失败在主日志记一条 Warn。
 
 ## 四、对外提供服务 {#p-author-4}
 
@@ -248,18 +294,19 @@ public sealed class WelcomePlugin : IZxmPlugin
 - 不要自己起不受 `Track` 管的线程或定时器，卸载时收不住就是残留（`E164`）。
 - 不要取玩家、卡片、命令、网络、事件——v1 没有这些能力面。
 
-引用集是运行时全量程序集减去宿主与契约那五个名字，`System.IO`、`System.Text.Json` 等 BCL 都能直接用。第三方库走包内 `lib/`（见下一节）。
+引用集是运行时全量程序集减去宿主与契约这些名字：`ZincXManagerServer`、`ZincXManagerOServer`、`ZincXManagerClient`、`ZincXManagerChat`、`ZincXManagerTests`、`ZincXManagerLockProbe`、`ZincXManagerLicTool`、`ZincXManagerShared`（契约程序集），以及旧契约名 `ZincXManager.PluginApi`。`System.IO`、`System.Text.Json` 等 BCL 都能直接用。第三方库走包内 `lib/`（见下一节）。`ZFile` 可用（`ZincXManagerShared.FileIO.ZFile`），能读写任意路径，宿主不拦。
 
 ## 七、打包、开关与分发 {#p-author-7}
 
 1. zip 形态：`plugin.json` 在压缩包最外层，不许套目录，扩展名必须是 `.zip`。
 2. 目录形态：目录名随意，`plugin.json` 在目录里。开发期用这个形态，改完源码敲 `reload <id>`。
 3. 自带库：`.dll` 放包内 `lib/`，源码可以直接 `using`，运行期按包内那份字节载入。zip 与目录两种形态都支持。
-4. `lib/` 里与宿主同名的 dll 不生效（宿主优先）：`ZincXManagerServer`、`ZincXManagerOServer`、`ZincXManagerClient`、`ZincXManagerShared`，以及旧契约名 `ZincXManager.PluginApi`（只用来挡旧包，新插件不要再用）。
+4. `lib/` 里与宿主同名的 dll 不生效（宿主优先）：`ZincXManagerServer`、`ZincXManagerOServer`、`ZincXManagerClient`、`ZincXManagerChat`、`ZincXManagerTests`、`ZincXManagerLockProbe`、`ZincXManagerLicTool`、`ZincXManagerShared` 契约程序集与旧契约名 `ZincXManager.PluginApi`（只用来挡旧包，新插件不要再用）。插件只能引用契约程序集 `ZincXManagerShared.dll`，它由 `ZincXManagerServer\Plugins\API\` 下的源码链接编入。
 5. 把 `.dll` 写进 `files[]` 报 `E144`：源码走 `files[]`，程序集走 `lib/`，两条通道不混用。
-6. 同 id 多份一律全拒（`E103` 并点名每一份），不管 zip 还是目录。备份包别长期和正式包并排放在 `plugins/`。
+6. 同 id 多份一律全拒（`E103` 并点名每一份），不管 zip 还是目录。备份包别长期和正式包并排放在 `Plugin/`。
 7. 关闭用 `plugins disable <id>`：zip 改名为 `<原名>.dis` 并当场停掉；目录形态改不了名，只记内存态，重启后恢复。手写改后缀不是开关，只会让包不被发现。
 8. 其它扩展名（`.bak`、`~$`）当不存在；`plugin.json` 与 `.cs` 之外的文件不参与编译。
-9. 编译缓存落在 `plugins/.cache/<id>-<源码哈希前8位>.dll`，整个目录删掉是安全的，代价是下次启动重编。
+9. 编译缓存落在 `<ZXMS 根>\Temp\.cache\<id>-<源码哈希前8位>.dll`，契约引用工具链落在 `<ZXMS 根>\Temp\.tools\`；两者不在插件包根 `Plugin\` 里，删掉 `Temp\` 整个目录是安全的，代价是下次启动重编。`Temp\.tools\` 不可写时，宿主向主日志记一条 Warning `[plugin] Temp/.tools 不可写，改用宿主目录：…`，契约程序集副本回落到宿主目录（`AppContext.BaseDirectory`）仍可用；两处都不可用报 `E130`。
+10. 所在目录一览（相对 ZXMS 根）：`Plugin\` 放插件包，启动自动创建；`Data\Plugin\` 放插件数据，启动自动创建；`Config\<id>.ini` 放插件配置；`logs\plg\<id>\<id>-<时间>.log` 放插件日志；`Temp\.cache`、`Temp\.tools` 是宿主编译缓存与工具链。
 
 <!-- generated from docs-internal/plugins/AUTHOR.md；手改无效，重跑 prep_arch_md.py 覆盖 -->

@@ -1,6 +1,6 @@
 # ZXM 全量测试（ZincXManagerTests）
 
-> C# 写的命令行回归，共 49 个套件。通过 ProjectReference 引用同仓 Shared / Server / Generator，按需起真实 ZXMS、ZXMOS、ZXMC 进程，走真实协议。
+> C# 写的命令行回归，共 51 个套件。通过 ProjectReference 引用同仓 Shared / Server / Generator，按需起真实 ZXMS、ZXMOS、ZXMC 进程，走真实协议。
 
 ## 怎么跑
 
@@ -10,13 +10,13 @@
 4. 单套件：`dotnet run -c Debug --no-build -- --only 46`；子集：`dotnet run -c Debug --no-build -- --only 45,46,47`。
 5. 看总表末行「合计:通过 N / 失败 M　套件 K」。
 
-退出码（`Program.cs:21`、`:1402`）：
+退出码（`Program.cs:21`、`:1412`）：
 
 | 码 | 含义 |
 |---|---|
 | 0 | 全部通过 |
 | 1 | 至少一条失败（Fatal 也计一条） |
-| 2 | `--only` 参数缺失或套件号越界（`Program.cs:1430-1434`、`:1450-1461`） |
+| 2 | `--only` 参数缺失或套件号越界（`Program.cs:1440-1444`、`:1460-1471`） |
 
 前置条件：
 
@@ -28,10 +28,10 @@
 ## 套件注册约定
 
 - 套件号 = `Program.cs` 里 `if (SuiteFilter.Want())` 块的出现顺序，每块产出一条 `SuiteResult`。
-- `Want()` 不管执行与否都推进序号，子集编号不会串位（`Program.cs:1469-1473`）。
-- 新增套件块必须同步 `SuiteFilter.TotalSuites`（当前 49，`Program.cs:1410`）。漏改后果：`--only` 把它判成越界（`Program.cs:1450-1454`）。
+- `Want()` 不管执行与否都推进序号，子集编号不会串位（`Program.cs:1479-1483`）。
+- 新增套件块必须同步 `SuiteFilter.TotalSuites`（当前 51，`Program.cs:1420`）。漏改后果：`--only` 把它判成越界（`Program.cs:1460-1464`）。
 - 套件显示名带编号前缀，便于总表和 `--only` 对照。
-- 子集运行会在总表前打印「（子集：第 N 套件）」（`Program.cs:1390`、`:1419`）。
+- 子集运行会在总表前打印「（子集：第 N 套件）」（`Program.cs:1400`、`:1429`）。
 
 ## 套件清单
 
@@ -86,6 +86,8 @@
 | 47 | ZFile 锁探针 | 真 4 进程并发写、写读撕裂、外部进程持锁；20 条，进程外 exe |
 | 48 | ZFile 写入语义 | 段位边界、替换保真、编码、拒写；40 条，纯进程内 |
 | 49 | config 模式专属指令 | #help 列配置模式专属指令、#grouplist 逐行「组名 N个配置项」与 #list 一致、异常参数与退出；29 条，真起 ZXMS |
+| 50 | 网络安全 NetGuard | 黑白名单 / 地区 / 限额 / 聊天策略 / 控制口；真起进程 + 真 Socket，纯逻辑进程内 |
+| 51 | 插件数据与日志 | PluginLog / PluginData、API 边界、路径越界、并发、启动目录；159 条，纯进程内 + 真起 ZXMS |
 
 ## 基础设施（Infra.cs）
 
@@ -125,6 +127,22 @@
 - 29 条构成：默认进程 23 条 + 关模块+半加载进程 6 条。返工新增 3 条独立锚点断言（zxms 排序、config.ini 段序、`#list zxms`），删去 3 条重复断言（合计相等、掩码单独计数、默认含 msg / 关后不含），总数不变。
 - 未覆盖：无可见组时回「没有配置项」仅静态确认（`ConfigMode.cs:310`）；全程控制台指令，无 GUI 操作步骤。
 
+## 套件 51
+
+- 51 `PluginDataSuite`：验插件 API 的数据与日志面、启动目录。日志、API 边界、ctx 日志、PluginData 读写接口、路径边界与并发为纯进程内；启动目录由真起 ZXMS 的进程用例覆盖。159 条断言（Windows 运行期记录数；非 Windows 跳过尾点别名一条，为 158 条），文件 1059 行（`PluginDataSuite.cs`）。
+- 日志（`RunLogCases`）：`PluginLog` 写 `logs\plg\<id>\<id>-yyyy-MM-dd_HH-mm-ss.log`；构造不建目录、不提前给文件路径；首次写入后 `FilePath` 指向真实文件；行格式 `[等级] [时分秒] [类/线程] [<id>] 消息`（日志等级 Debug / Trace / Info / Warn / Error / Fatal，`Write` 的 Warning 记为 Warn）；同 id 多实例共用一个文件并追加；与主日志分写互不串；不同 id 分目录。
+- API 边界（`RunApiBoundaryCases`）：外部动态程序集调 `Logger.Log`、`Logger.EchoToConsole`、`PluginLog.Log` 必须编译失败，派生 `Logger` 调 `Emit` 报 CS0122；`PluginLog` 与 `PluginData` 的实例入口可用；`PluginLoadContext.IsHostAssembly` 与 `BuildLibMap` 排除 9 个宿主 / 契约程序集名（7 个友元 + 现行契约 + 旧契约名 `ZincXManager.PluginApi`），保留正常自定义库，含冒名 dll 的目录包可打开。
+- ctx 日志（`RunHostCtxLogCase`）：`PluginHost.TryEnter` 注入的 `ctx.Logger.Info` 与 `ctx.Log` 写同一份插件日志（行内类名分别为插件类与 `PluginHost`）；`ctx.Log(null)` 记 `(null)`；超长行按 `PluginHost.LogMaxChars` 截断并以省略号结尾；与直接 `new PluginLog(id)` 共享文件内容。
+- 数据基础（`RunDataBasicsCase`）：静态与实例入口并存且同用 `Data\Plugin\<id>`；`Directory` 为绝对路径；新实例 `OldLine` 为 0；`CreateDat` / `CreateFolder` 的新建、已存在与嵌套；空文件、缺失文件、缺失目录与非法 UTF-8 的错误码；CRLF 与 LF 混合读出三行且行内不带 `\r`，写回 UTF-8 无 BOM、行尾统一 `Environment.NewLine`；非法 UTF-8 写入前读取失败返回 `ReadFailed` 且字节不变；失败路径写插件日志（`ReadFailed` 为 Error）。
+- `WriteTextLine`（`RunWriteTextLineCase`）：五种模式（NewLine / Overwrite / Append / Prepend / Replace）在空白行、非空白行、空文件上的落位与 `OldLine`；数字行号越界按末行写；`UP` / `DOWN` 大小写不敏感；行号 `0` / 负数 / 空串 / 非数字、非法 `WriteMode`、`Replace` 缺 `ContentToReplace` 的返回码且文件与 `OldLine` 不变；空白行 `Replace` 返回 `LineIsSpace` 并记 Warn。
+- `WriteTextMultiline`（`RunMultilineCase`）：空白目标行原位替换、非空白行后插、`up` / `down`、越界数字追加到末行后、空文件；空数组与 `null` 返回 `WriteSucceeded` 且不写文件；行号 `0` 与负数报 `ValueOutOfRange`。
+- `WriteTextReplace`（`RunReplaceCase`）：全文件所有匹配行按模式替换，`OldLine` 为最后写入的物理行；`NewLine` 在原始匹配行后插入且插入行不再参与匹配；`SearchTextNotFound`、`ContentToReplaceNotFound`、匹配空白行 `LineIsSpace`（整次失败，文件不变）、文件不存在 `FileNotFound` 的返回值与日志。
+- 键值 Map（`RunMapCase`）：`ReadMapGroup` 组名 Trim 忽略大小写，返回 0 基组头行号与原始行；`ReadMapValue` / `ReadMapKey` 严格 Ordinal，重复键取首行，右侧只裁前导空白；`WriteMap` 的 Write / Del 覆盖全文、指定组、同名多组只动首组、按键值双匹配、只给值、缺键缺值与非法 `Map` 的返回值、落位与 `OldLine`。
+- 路径边界（`RunPathBoundaryCase`）：`..`、反斜杠 `..\`、绝对路径 / 盘符、UNC、盘符相对、Windows 尾点别名、`Directory` 越界、静态非法 pluginId 均返回 `PathOutOfRange` 或 `false`；越界不落盘，实例越界写 `[Error]` 插件日志。非 Windows 跳过尾点别名一条并记环境备注。
+- 并发（`RunConcurrencyCaseAsync`）：6 线程经两个实例向同一文件追加 180 行，无丢行、无重复、无损坏，并发读取只见完整快照；4 线程写 4 个不同文件各 20 行无串写；同文件两实例共享路径队列，按进入票据先后落盘（`BASE` / `A` / `B`）。
+- 根目录与启动（`RunRootLayoutCase`、`RunStartupProcessCases`）：`PluginDataStore.EnsureRoots` 建出 `Plugin\` 与 `Data\Plugin\`；插件配置路径仍为 `Config\<id>.ini`；真起 ZXMS 两次——模块开（端口 21960）与模块关（`modules=nav.friends,wd.bind,msg`，端口 21961）——均监听端口并输出「启动成功」，自动创建 `Plugin\` 与 `Data\Plugin\`。
+- 未覆盖：`Temp\.cache` 与 `Temp\.tools` 的实际落盘、不可写回退与告警由套件 35 覆盖，本套件不重复。
+
 ## 回归基线
 
 2026-12-18 23:06 全量（返工后测试二进制）：通过 2274 / 失败 0 / 套件 49 / EXIT 0 / 约 9 分 25 秒。
@@ -139,7 +157,7 @@
 2026-12-11 21:29 全量：通过 2061 / 失败 0 / 套件 45 / EXIT 0 / 461.2 秒。
 
 以后以最近一次真实全量回归为准，别照抄旧数字。
-2233/48 为旧基线，本轮旧套件合计 2245，以最新全量 2274 为准。
+2233/48 为旧基线，2274/49 是接入套件 50 / 51 之前的最后一轮全量；并入后的全量数字以实跑为准。
 
 ## 踩过的坑（别重复）
 
