@@ -207,7 +207,7 @@
 | 路径 | 内容 | 位置 |
 |---|---|---|
 | `Plugin\` | 插件包（zip 或目录），`.dis` 为关闭态；启动自动创建 | `PluginRegistry.cs:26`、`:154`、`:164-165` |
-| `Data\Plugin\<id>\` | 插件私有数据，`PluginData.Directory` 自动取此路径 | `PluginDataStore.cs:17-26` |
+| `Data\Plugin\<id>\` | 插件数据目录，按传入的插件 id 定位（API 不校验调用方身份，不提供跨插件隔离）；`PluginData.Directory` 自动取此路径 | `PluginDataStore.cs:17-26` |
 | `Config\<id>.ini` | 插件配置，一行 `键=值` | `PluginDataStore.cs:21-22` |
 | `Temp\.cache` | 编译产物 | `PluginCompiler.cs:171`、`:878-879` |
 | `Temp\.tools` | 契约程序集副本；不可写时回落到宿主目录（`AppContext.BaseDirectory`），两处都不可用报 `E130` | `PluginCompiler.cs:888`、`:895-906` |

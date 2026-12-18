@@ -15,7 +15,7 @@
 | `Data\ZXMMC.dat` | ZXMM 连接表，9 段表头 | `Zxms\ZxmmRegistry.cs:58` |
 | `Data\chat\` | 聊天宿主数据目录 | `Chat\ChatStartup.cs:63` |
 | `Plugin\` | 插件包（zip 或目录），`.dis` 为关闭态；启动自动创建 | `Plugins\PluginRegistry.cs:26`、`:154`、`:165` |
-| `Data\Plugin\<id>\` | 插件私有数据；`Data\Plugin` 启动自动创建，`<id>` 子目录首次调用 `CreateDat` 或 `CreateFolder` 时创建 | `Plugins\PluginDataStore.cs:17-26`、`:171`、`Plugins\API\PluginData.cs:236-249` |
+| `Data\Plugin\<id>\` | 插件数据目录，按传入的插件 id 定位（API 不校验调用方身份，不提供跨插件隔离）；`Data\Plugin` 启动自动创建，`<id>` 子目录首次调用 `CreateDat` 或 `CreateFolder` 时创建 | `Plugins\PluginDataStore.cs:17-26`、`:171`、`Plugins\API\PluginData.cs:236-249` |
 | `Config\<id>.ini` | 插件配置 | `Plugins\PluginDataStore.cs:21-22` |
 | `Temp\.cache` | 插件编译产物 | `Plugins\PluginCompiler.cs:171`、`:878-879` |
 | `Temp\.tools` | 契约程序集副本；不可写时回落到宿主目录（`AppContext.BaseDirectory`）并在主日志记 Warning `[plugin] Temp/.tools 不可写，改用宿主目录：…`，两处都不可用报 `E130` | `Plugins\PluginCompiler.cs:888`、`:895-906` |

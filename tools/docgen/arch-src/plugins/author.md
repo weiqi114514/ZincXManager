@@ -139,6 +139,7 @@ public sealed class HelloPlugin : IZxmPlugin
 - 目录：`<ZXMS 根>\Data\Plugin\<id>`，由插件 id 自动生成，作者不能设定。插件包放 `<ZXMS 根>\Plugin\<id>`，插件数据放 `<ZXMS 根>\Data\Plugin\<id>`，两处分开。
 - 启动时宿主只保证 `Data\Plugin` 根目录存在；`Data\Plugin\<id>` 由插件自己在第一次 `CreateDat` 或 `CreateFolder` 时创建。构造 `PluginData` 只算路径，不建目录。
 - 两种用法：`ctx.Data` 或 `new PluginData("hello")`；静态入口形如 `PluginData.ReadText("hello", "notes.txt")`，首参是 pluginId。静态入口没有 `OldLine`。
+- 数据目录只按传入的 `pluginId` 定位，API 不校验调用方身份，也不提供跨插件隔离：`new PluginData("other_plugin")` 或静态入口传别的合法 id，都会直接定位到该 id 的数据目录。插件本身是受信任的可执行代码，不要依赖数据 API 作安全边界；`ctx.Data` 由宿主按本插件 id 构造。
 - 读写都要求文件已存在：读取缺文件返回 `FileNotFound`，父目录不存在返回 `DirectoryNotFound`；写方法不会顺手建文件，先 `CreateDat`。`CreateDat` 返回 `true` 表示新建成功，目标已存在返回 `false`。
 - 返回约定：`Write*` 成功返回 `"WriteSucceeded"`，失败返回错误码；数组返回接口失败时是单元素数组 `[错误码]`；`ReadTextLine` 失败返回错误码字符串；`Create*` 返回 `bool`。
 - 常用方法：`ReadText(Name)` 读全部行；`ReadTextLine(Name, Line)` 按 0 基行号读一行；`WriteTextLine(Name, Line, WriteText, Mode[, ContentToReplace])` 按 `up` / `down` / 正整数行号写一行，五种模式 `NewLine`、`Overwrite`、`Append`、`Prepend`、`Replace`；`WriteTextReplace` 按子串改全部命中行；`WriteTextMultiline` 插多行；`ReadMapGroup` / `ReadMapValue` / `ReadMapKey` / `WriteMap` 处理 `[组]` 与 `键=值` 文件。完整规则、错误码与 `OldLine` 语义见 [CONTRACT.md](contract) 的「PluginData」与「PluginData 错误码」。

@@ -213,7 +213,7 @@ public sealed class PluginDependencyException : Exception
 
 ### PluginData
 
-`PluginData` 在契约程序集里，命名空间 `ZincXManager.PluginApi`。每个插件的数据目录是 `<ZXMS 根>\Data\Plugin\<PluginId>`，宿主按插件 id 自动生成，作者不能指定别的目录。
+`PluginData` 在契约程序集里，命名空间 `ZincXManager.PluginApi`。每个插件的数据目录是 `<ZXMS 根>\Data\Plugin\<PluginId>`，由插件 id 决定，`Directory` 只读，作者不能指定任意路径。
 
 **两种用法**
 
@@ -224,8 +224,8 @@ public sealed class PluginDependencyException : Exception
 **路径参数**
 
 - `Name`：相对数据目录的文件名或相对路径。`Directory`：相对数据目录的子目录，默认 `/` 表示数据目录本身；前导 `/` 或 `\` 会被去掉，`logs` 与 `/logs` 等价。
-- `Name` 为空、两者以 `\\` 或 `//` 开头、任一段含 `:` 或文件名非法字符、Windows 下段以 `.` 或空格结尾（`.`、`..` 段本身除外）、解析结果不在本插件数据目录之下，都算越界，返回 `PathOutOfRange`。
-- 跨插件写别人的数据目录、写到 `Data\Plugin` 之外（例如用 `..` 上跳）：同类越界，返回 `PathOutOfRange`。
+- `Name` 为空、两者以 `\\` 或 `//` 开头、任一段含 `:` 或文件名非法字符、Windows 下段以 `.` 或空格结尾（`.`、`..` 段本身除外）、解析结果不在传入 `pluginId` 对应的数据目录之下，都算越界，返回 `PathOutOfRange`。
+- 写到传入 `pluginId` 对应的数据目录之外（例如用 `..` 上跳）：越界，返回 `PathOutOfRange`。数据目录只按传入的 `pluginId` 定位，API 不校验调用方身份，也不提供跨插件隔离；插件本身是受信任的可执行代码，不要依赖数据 API 作安全边界。
 
 **返回值约定**
 
