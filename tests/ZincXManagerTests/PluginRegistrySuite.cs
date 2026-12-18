@@ -1274,7 +1274,7 @@ public static class PluginRegistrySuite
     /// <param name="r">本套件结果。</param>
     /// <param name="root">本轮临时根目录。</param>
     /// <remarks>
-    /// 这五项都不需要真机：缓存文件落在插件根上一级的 Temp\.cache（插件方面.md:3），存储面读的是 Config/ 与 Data/plugins，
+    /// 这五项都不需要真机：缓存文件落在插件根上一级的 Temp\.cache（插件方面.md:3），存储面读的是 Config/ 与 Data/Plugin/&lt;id&gt;，
     /// 路径口径由 PluginPaths 一处定义，测试直接对着这三个位置核。
     /// </remarks>
     private static void WarmupCacheAndStorage(SuiteResult r, string root)
@@ -1385,9 +1385,9 @@ public static class PluginRegistrySuite
             fullErrors.Contains("这里只列最近 20 次", StringComparison.Ordinal), Tail(fullErrors));
         PluginRegistry.Stop();
 
-        // T12c 数据面：路径口径 Data/plugins/<id>
+        // T12c 数据面：路径口径 Data/Plugin/<id>
         PluginDataStore dataStore = PluginDataStore.For("qqbot");
-        r.Add("数据面：Directory 等于 Data/plugins/<id>",
+        r.Add("数据面：Directory 等于 Data/Plugin/<id>",
             string.Equals(dataStore.Directory, PluginPaths.DataDirectory("qqbot"), StringComparison.Ordinal),
             dataStore.Directory);
         PluginDataStore badData = PluginDataStore.For("..");

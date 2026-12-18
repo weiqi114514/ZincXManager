@@ -104,6 +104,7 @@ public sealed class Svc : IDisposable
             File.Copy(f, dst, true);
         }
 
+        // 这是测试夹具的临时插件根，缓存单独放在 Temp。
         var plugins = Path.Combine(targetDir, "plugins");
         Directory.CreateDirectory(plugins);
         AdoptCache(Path.Combine(keepRoot, ".tools"), Path.Combine(keepRoot, ".cache"), Path.Combine(targetDir, "Temp"), contractHash);

@@ -19,7 +19,7 @@ using ZincXManagerShared.Logging;
 namespace ZincXManagerTests;
 
 /// <summary>
-/// 套件 50：插件数据与日志（PluginLog / PluginData / 插件 API 边界 / 启动目录）。
+/// 套件 51：插件数据与日志（PluginLog / PluginData / 插件 API 边界 / 启动目录）。
 /// <para>正常使用：五类写模式、多行、键值分组、UTF-8 与并发；异常使用：越界、坏字节、路径逃逸、缺失文件；
 /// 启动目录与模块开关由真进程用例覆盖。</para>
 /// </summary>
@@ -29,7 +29,7 @@ public static class PluginDataSuite
 
     public static async Task RunAsync(List<SuiteResult> results, string ws, string debugMs)
     {
-var r = new SuiteResult { Name = "套件 50:插件数据与日志" };
+var r = new SuiteResult { Name = "套件 51:插件数据与日志" };
         string tempRoot = Path.Combine(Path.GetTempPath(), "zxm-suite50-" + Guid.NewGuid().ToString("N")[..8]);
         var dataIds = new List<string>();
         var logIds = new List<string>();
@@ -51,7 +51,7 @@ var r = new SuiteResult { Name = "套件 50:插件数据与日志" };
         }
         catch (Exception ex)
         {
-        r.Add("套件 50 未抛未处理异常", false, ex.GetType().Name + ": " + ex.Message);
+        r.Add("套件 51 未抛未处理异常", false, ex.GetType().Name + ": " + ex.Message);
         }
         finally
         {
