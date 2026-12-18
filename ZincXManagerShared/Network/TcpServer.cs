@@ -4,6 +4,7 @@ using System.Net.Sockets;  // TCP 套接字
 using ZincXManagerShared.Logging;  // 共享库
 
 using ZincXManagerShared.Security;  // 共享库
+using ZincXManagerShared.Security.NetGuard;  // NetGuardService、IpAddressUtil、NetGuardLimits
 
 namespace ZincXManagerShared.Network;
 
@@ -42,16 +43,20 @@ public class TcpServer : IServer
 
     /// <summary>握手超时:连上后这么久还没报身份就断开;<see cref="TimeSpan.Zero"/> = 不限。</summary>
     private readonly TimeSpan _handshakeTimeout;
+    private readonly NetGuardService? _netGuard;
 
+    /// <summary>创建 TCP 服务端，可选启用网络守卫。</summary>
     /// <param name="ipAddress">监听地址。</param>
     /// <param name="port">监听端口。</param>
     /// <param name="handshakeTimeout">握手超时,默认不限。</param>
-    public TcpServer(IPAddress ipAddress, ushort port, TimeSpan handshakeTimeout = default)
+    /// <param name="netGuard">网络守卫；为空时不限制来源地址。</param>
+    public TcpServer(IPAddress ipAddress, ushort port, TimeSpan handshakeTimeout = default, NetGuardService? netGuard = null)
     {
         _ipAddress = ipAddress;
         _port = port;
         _listener = new TcpListener(_ipAddress, port);
         _handshakeTimeout = handshakeTimeout;
+        _netGuard = netGuard;
     }
 
     /// <summary>客户端接入时触发。</summary>
@@ -142,12 +147,38 @@ public class TcpServer : IServer
                 continue;
             }
 
-            var connection = new TcpConnection(socket);
+            IPAddress? remote;
+            TcpConnection connection;
+            try
+            {
+                remote = IpAddressUtil.Normalize((socket.Client.RemoteEndPoint as IPEndPoint)?.Address);
+                if (!IsRemoteAllowed(remote))
+                {
+                    socket.Dispose();
+                    continue;
+                }
+                connection = new TcpConnection(socket);
+            }
+            catch (Exception ex) when (ex is SocketException or IOException or InvalidOperationException)
+            {
+                socket.Dispose();
+                Logger.Log(LogLevel.Warning, $"[网络] 读取远端连接失败：{ex.Message}");
+                continue;
+            }
             _connections[connection.Id] = connection;
 
             // 先登记,再启动接收循环 —— 否则客户端如果立刻发来包,handler 里的 SetRole
             // 会作用在"还没登记"的条目上,随后 Add 又把身份覆盖成"未识别"
             Registry.Add(connection);
+
+            // 封禁若发生在首次判定后，新连接可能不在断开快照里。
+            if (!IsRemoteAllowed(remote) || connection.IsClosed)
+            {
+                _connections.TryRemove(connection.Id, out _);
+                Registry.Remove(connection.Id);
+                await connection.DisposeAsync();
+                continue;
+            }
 
             // 每条连接自己的收包队列:一个慢 handler(查文件、等中转)只堵这条连接,
             // 不会让全服所有人排在它后面
@@ -155,7 +186,9 @@ public class TcpServer : IServer
             dispatcher.AddHandler(InvokeHandlersAsync);
             _dispatchers[connection.Id] = dispatcher;
 
-            _clientTasks[connection.Id] = HandleClientAsync(connection);
+            // 先登记任务并通知接入，避免立即断开的连接先通知断开。
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _clientTasks[connection.Id] = HandleClientAsync(connection, ready.Task);
 
             // 连上来一句话不说也是占着连接:起个看门狗,到点还没报身份就断开
             if (_handshakeTimeout > TimeSpan.Zero)
@@ -164,8 +197,19 @@ public class TcpServer : IServer
             }
 
             Logger.Log(LogLevel.Info, $"[Network] 客户端接入 {Where(connection)} (id={connection.Id})");
+            // 接入回调的同步段返回后才读包，回调不能同步等待收包。
             SafeInvoke(Connected, connection);
+            ready.SetResult();
         }
+    }
+
+    private bool IsRemoteAllowed(IPAddress? address)
+    {
+        if (_netGuard is null) return true;
+        var decision = _netGuard.Evaluate(address);
+        if (decision.Allowed) return true;
+        Logger.Log(LogLevel.Warning, $"[网络] 拒绝 {address?.ToString() ?? "未知 IP"} 接入：{decision.Reason}。");
+        return false;
     }
 
     /// <summary>握手超时看门狗:连上后 <see cref="_handshakeTimeout"/> 内没报身份就断开这条连接。</summary>
@@ -203,8 +247,9 @@ public class TcpServer : IServer
     }
 
     /// <summary>单条连接的接收循环:解析包 → 包成带连接的 ServerboundPacket 入队;结束时清理并通知断开。</summary>
-    private async Task HandleClientAsync(TcpConnection connection)
+    private async Task HandleClientAsync(TcpConnection connection, Task ready)
     {
+        await ready;
         try
         {
             while (!_cts.Token.IsCancellationRequested)
@@ -243,6 +288,21 @@ public class TcpServer : IServer
         catch (EndOfStreamException)
         {
             // 客户端断开,正常退出
+        }
+        catch (PacketPayloadTooLargeException ex)
+        {
+            var remote = IpAddressUtil.Normalize(connection.RemoteEndPoint?.Address);
+            if (_netGuard is not null && remote is not null
+                && NetGuardLimits.Classify(ex.DeclaredLength) == OversizeDisposition.AutoBan)
+            {
+                _netGuard.BanOversize(remote, ex.DeclaredLength);
+                await CloseConnectionsByIpAsync(remote, exceptConnectionId: connection.Id, reason: "大包自动封禁");
+            }
+            else
+            {
+                Logger.Log(LogLevel.Warning, $"[网络] 连接 {Where(connection)} 声明负载 {ex.DeclaredLength} 字节，超过上限，已断开。");
+            }
+            await connection.DisposeAsync();
         }
         catch (IOException ex)
         {
@@ -357,6 +417,24 @@ public class TcpServer : IServer
         Logger.Log(LogLevel.Warning, $"[Network] 手动断开 {live.RemoteEndPoint}(id={live.Id.ToString()[..8]})");
         await live.DisposeAsync();
         return true;
+    }
+
+    /// <summary>断开来源 IP 匹配的连接，并返回关闭条数。</summary>
+    public async Task<int> CloseConnectionsByIpAsync(IPAddress ip, Guid? exceptConnectionId = null, string reason = "黑名单")
+    {
+        var address = IpAddressUtil.Normalize(ip);
+        if (address is null) return 0;
+
+        var closed = 0;
+        foreach (var connection in _connections.Values.ToArray())
+        {
+            if (connection.Id == exceptConnectionId || connection.IsClosed
+                || !address.Equals(IpAddressUtil.Normalize(connection.RemoteEndPoint?.Address))) continue;
+            await connection.DisposeAsync();
+            closed++;
+        }
+        Logger.Log(LogLevel.Info, $"[网络] {reason}：断开 {address} 的 {closed} 条连接。");
+        return closed;
     }
 
     /// <summary>停止监听、关闭所有连接、释放资源;幂等。</summary>

@@ -1,5 +1,6 @@
 using System;  // 基础类型 / 常用静态方法
 using System.Collections.Generic;  // 插件配置模式的键值列表
+using System.Net;  // IPAddress
 using System.Text;  // StringBuilder 拼多行块
 using System.Text.Json;  // JsonException:值规范化失败时按字符串处理
 using System.Text.Json.Nodes;  // JsonNode:把配置值还原成人看的文本
@@ -12,6 +13,7 @@ using ZincXManagerShared.History;  // megback 查询
 using ZincXManagerShared.Login;  // 绑定关系(手动 bind / unbind 用)
 using ZincXManagerShared.Network;  // 共享库
 using ZincXManagerShared.Modules;  // ModuleMode:开 / 半加载 / 关 三态
+using ZincXManagerShared.Security.NetGuard;  // NetGuardService、NetConnectStatus
 using ZincXManagerServer.Modules;  // ModuleRegistry:模块开关(module 命令)
 using ZincXManagerServer.Plugins;  // PluginRegistry:插件清单; PluginConfigStore:插件配置文件
 
@@ -84,7 +86,9 @@ public static class ZxmsCommands
         Func<string> serverAccountNameProvider,
         Action enterConfig,
         Func<Zxmm.ZxmmApi?>? zxmmProvider = null,
-        Func<TcpServer?>? serverProvider = null)
+        Func<TcpServer?>? serverProvider = null,
+        Func<NetGuardService?>? netGuardProvider = null,
+        Action? refreshChatNetPolicy = null)
     {
         // 记住本端的服务端账号名:用户账号不能和它重名(和 config 里的 osuser 同步)
         _serverAccountName = serverAccountNameProvider();
@@ -128,6 +132,14 @@ public static class ZxmsCommands
         cmd.Register("net close", args => CmdNetClose(serverProvider?.Invoke(), args),
             "手动断开指定连接:<连接id前8位|IP|IP:端口>",
             "net close 1a2b3c4d");
+
+        cmd.Register("net blacklist list", args => CmdBlacklistList(netGuardProvider?.Invoke(), args),
+            "列出网络黑名单", "net blacklist list");
+        cmd.Register("net blacklist add", args => CmdBlacklistChange(netGuardProvider?.Invoke(), args,
+                remove: false, serverProvider, refreshChatNetPolicy),
+            "封禁 IP 并断开旧连接", "net blacklist add <ip>");
+        cmd.Register("net blacklist remove", args => CmdBlacklistChange(netGuardProvider?.Invoke(), args, remove: true),
+            "将 IP 移出网络黑名单", "net blacklist remove <ip>");
 
         // ---- 账号管理(和 ZXMOS 同结构:user 是命令类型) ----
         cmd.Register("user list", _ => CmdUserList(accountProvider()),
@@ -1203,6 +1215,90 @@ public static class ZxmsCommands
 
     /// <summary>多行信息整块输出:第一行只放日志信息,内容从第二行开始。</summary>
     private static void LogBlock(string text) => Logger.Log(LogLevel.Info, text, LogLayout.NewLine);
+
+    private static void CmdBlacklistList(NetGuardService? guard, string[] args)
+    {
+        if (args.Length != 0)
+        {
+            Logger.Log(LogLevel.Warning, "[网络] 用法：net blacklist list");
+            return;
+        }
+
+        if (guard is null)
+        {
+            Logger.Log(LogLevel.Warning, "[网络] 网络守卫未启动，启动后重试");
+            return;
+        }
+
+        var blacklist = guard.ListBlacklist();
+        if (blacklist.Count == 0)
+            Logger.Log(LogLevel.Info, "[网络] 网络黑名单为空");
+        else
+            LogBlock("[网络] 网络黑名单\n" + string.Join('\n', blacklist));
+    }
+
+    private static void CmdBlacklistChange(NetGuardService? guard, string[] args, bool remove,
+        Func<TcpServer?>? serverProvider = null, Action? refreshChatNetPolicy = null)
+    {
+        if (args.Length != 1)
+        {
+            var verb = remove ? "remove" : "add";
+            Logger.Log(LogLevel.Warning, $"[网络] 用法：net blacklist {verb} <ip>");
+            return;
+        }
+
+        if (guard is null)
+        {
+            Logger.Log(LogLevel.Warning, "[网络] 网络守卫未启动，启动后重试");
+            return;
+        }
+
+        var result = remove ? guard.RemoveManual(args[0]) : guard.AddManual(args[0]);
+        var level = LogLevel.Info;
+        string message;
+        switch (result.Status)
+        {
+            case NetConnectStatus.Added:
+            case NetConnectStatus.AlreadyExists:
+                message = result.Status == NetConnectStatus.Added
+                    ? $"已加入网络黑名单：{result.Address}"
+                    : $"网络黑名单已有该 IP：{result.Address}";
+                if (serverProvider?.Invoke() is { } server && IPAddress.TryParse(result.Address, out var address))
+                    _ = Task.Run(() => DisconnectBlacklistedIpAsync(server, address));
+
+                // 新增已由守卫通知；重复封禁仍要让聊天宿主重新断开连接。
+                if (result.Status == NetConnectStatus.AlreadyExists) refreshChatNetPolicy?.Invoke();
+                break;
+            case NetConnectStatus.Removed:
+                message = $"已移出网络黑名单：{result.Address}";
+                break;
+            case NetConnectStatus.NotFound:
+                message = $"网络黑名单没有该 IP：{result.Address}";
+                break;
+            case NetConnectStatus.InvalidAddress:
+                level = LogLevel.Warning;
+                message = "IP 无效，请填写 IPv4 或 IPv6 地址";
+                break;
+            default:
+                level = LogLevel.Error;
+                message = "保存 NetConnect.dat 失败，请检查写入权限";
+                break;
+        }
+
+        Logger.Log(level, $"[网络] {message}");
+    }
+
+    private static async Task DisconnectBlacklistedIpAsync(TcpServer server, IPAddress address)
+    {
+        try
+        {
+            await server.CloseConnectionsByIpAsync(address, null, "网络黑名单");
+        }
+        catch (Exception ex)
+        {
+            Logger.Log(LogLevel.Error, $"[网络] 断开黑名单连接失败：{address}，{ex.Message}");
+        }
+    }
 
     /// <summary>net clients:打印连接登记表(表格格式由共享库统一生成)</summary>
     private static void CmdClients(ClientRegistry? registry)

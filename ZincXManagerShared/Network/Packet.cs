@@ -1,5 +1,7 @@
 using System.Buffers.Binary;  // 大端读写(BinaryPrimitives)
 
+using ZincXManagerShared.Security.NetGuard;  // NetGuardLimits
+
 namespace ZincXManagerShared.Network;
 
 /// <summary>
@@ -21,8 +23,8 @@ public class Packet
     /// <summary>包头固定长度。</summary>
     public const int HeaderSize = 16;
 
-    /// <summary>负载上限(8 MB),超过就当非法包断开连接,防止对端报个超大长度把内存吃光。</summary>
-    public const int MaxPayloadLength = 8 * 1024 * 1024;
+    /// <summary>负载上限为 10 MiB；在分配缓冲前拒绝超限包。</summary>
+    public const int MaxPayloadLength = (int)NetGuardLimits.NormalPayloadLimit;
 
     private readonly ulong _id;      // 64-bit message id
     private readonly ushort _type;   // 16-bit message type
@@ -82,7 +84,7 @@ public class Packet
     /// 用 <c>ReadExactlyAsync</c> 攒够才返回,所以网络分片到达也没关系。
     /// </summary>
     /// <exception cref="EndOfStreamException">对端关闭(还没读满就到流末尾)</exception>
-    /// <exception cref="InvalidDataException">负载长度超过 <see cref="MaxPayloadLength"/></exception>
+    /// <exception cref="PacketPayloadTooLargeException">负载长度超过 <see cref="MaxPayloadLength"/>。</exception>
     public static async Task<Packet> ReadAsync(Stream stream, CancellationToken cancellationToken = default)
     {
         var header = new byte[HeaderSize];
@@ -95,7 +97,7 @@ public class Packet
 
         if (length > MaxPayloadLength)
         {
-            throw new InvalidDataException($"包负载长度非法:{length} 字节(上限 {MaxPayloadLength} 字节)");
+            throw new PacketPayloadTooLargeException(length);
         }
 
         var data = new byte[length];

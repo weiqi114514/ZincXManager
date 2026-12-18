@@ -15,6 +15,7 @@ using ZincXManagerShared.Logging;  // 共享库
 using ZincXManagerShared.Modules;  // ModuleIds / ModuleRules:模块编号与包归属规则
 using ZincXManagerShared.Network;  // 共享库
 using ZincXManagerShared.Security;  // 共享库
+using ZincXManagerShared.Security.NetGuard;  // AreaList、NetGuardService、NetConnectStore、IpCountryDb、NetPolicySnapshot
 using ZincXManagerShared.Update;  // 版本号比较(强制更新)
 using ZincXManagerShared.Verify;  // 共享库
 using ZincXManagerServer.Command;  // 子服自身
@@ -276,6 +277,10 @@ internal static partial class Program
     /// <summary>配置项在 config.ini 中的初始分组、中文名、范围、说明与默认值。</summary>
     private sealed record ConfigSpec(string Key, string Group, string Cn, string Range, string Note, string DefaultValue);
 
+    private const string KeyNetConnectArea = "netconnectarea";
+    private const string NetConnectFile = "NetConnect.dat";
+    private static NetGuardService? _netGuard;
+
     private static readonly ConfigSpec[] ConfigSpecs =
     {
         new(KeyName, "zxms", "服务端名称", "%string/32c", "玩家看到的名称", ""),
@@ -294,6 +299,7 @@ internal static partial class Program
         new(KeyMsgDays, "msg", "消息保留天数", "%1~365", "下发给客户端", DefaultMsgDays.ToString()),
         new(KeySrvMsgDays, "msg", "存档保留天数", "%1~365", "本服存档留多久", DefaultSrvMsgDays.ToString()),
         new(KeyBackget, "msg", "返回查询条数", "%1~1000", "msg backget 上限", DefaultBackgetCount.ToString()),
+        new(KeyNetConnectArea, "net", "连接地区", "%string", "ISO 3166-1 Alpha-2 二字母代码，逗号分隔", AreaList.DefaultCode),
         new(KeyPacketRate, "guard", "包速率上限", "%0~10000", "0 = 不限", DefaultPacketRate.ToString()),
         new(KeyLoginRate, "guard", "登录失败上限", "%0~10000", "0 = 不限", DefaultLoginRate.ToString()),
         new(KeyOfficialCheck, "guard", "对端校验", "%0~1", "1 = 非官方断开", "1"),
@@ -632,7 +638,7 @@ internal static partial class Program
     /// <summary>
     /// 把一段客户端来的文本截到 <paramref name="max"/> 个字符以内,超了就在末尾标上原长度。
     ///
-    /// <para>只给日志用:未登录连接也能发包、单包负载上限 8 MB,原样往日志里写会被刷成大文件。</para>
+    /// <para>只给日志用：未登录连接也能发包，单包负载上限 10 MiB，原样写入会撑大日志。</para>
     /// </summary>
     private static string Shorten(string text, int max)
         => text.Length <= max ? text : text[..max] + $"…(共 {text.Length} 字符)";
@@ -1485,7 +1491,7 @@ internal static partial class Program
                 var reportText = Encoding.UTF8.GetString(packet.Data).Trim();   //包内容
                 var reporter = server.Registry.Find(packet.Connection.Id);   //这条连接登记信息
 
-                // 写进日志的文本先截断:这个包未登录也能发,负载上限 8 MB,原样落日志就是个日志炸弹
+                // 未登录连接也能发送此包，负载上限 10 MiB，原样写入会撑大日志。
                 var reportForLog = Shorten(reportText, 64);
 
                 // 没登录就不知道是谁报的:丢弃(账号名是这条缓存的键,没有键就存不了)
@@ -1589,7 +1595,7 @@ internal static partial class Program
         => ConfigSpecs.FirstOrDefault(item => item.Key.Equals(key, StringComparison.OrdinalIgnoreCase))?.DefaultValue ?? "";
 
     /// <summary>按配置规格写入值，保留已有元数据并补齐缺项。</summary>
-    internal static bool WriteConfigEntry(ZFile config, string key, string value)
+    internal static bool WriteConfigEntry(ZFile config, string key, string value, LogLevel failureLevel = LogLevel.Error)
     {
         var spec = ConfigSpecs.FirstOrDefault(item => item.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
         var written = spec is null
@@ -1597,21 +1603,22 @@ internal static partial class Program
             : config.ZXMWriteFileMap(key, value, spec.Cn, spec.Range, spec.Note, ZxmMetaPolicy.Fill, spec.Group);
         if (!written)
         {
-            Logger.Log(LogLevel.Error, $"[配置] 写入失败，键 {key}");
+            Logger.Log(failureLevel, $"[配置] 写入失败，键 {key}");
         }
 
         return written;
     }
 
-    /// <summary>启动时拒绝重复键：同一个键写了两次的配置文件一律不加载。</summary>
+    /// <summary>拒绝通用配置的重复键；连接地区由分组解析器判定。</summary>
     /// <remarks>
     /// 写侧(<c>ZFile.WriteMapCore</c>)本来就拒写重复键,但读侧一直静默「后者覆盖前者」——
     /// 手改出来的重复键会让程序按一个看不见的值运行,所以启动时必须显式拒。
     /// </remarks>
     private static void RejectDuplicateKeys(ZFile config)
     {
-        var duplicates = config.FindDuplicateKeys();
-        if (duplicates.Count == 0)
+        var duplicates = config.FindDuplicateKeys()
+            .Where(item => !item.Key.Equals(KeyNetConnectArea, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (duplicates.Length == 0)
         {
             return;
         }
@@ -1721,8 +1728,11 @@ internal static partial class Program
     private static void NormalizeConfig(
         ZFile config, IReadOnlyList<ZxmConfigEntry> entries, IReadOnlyList<string> lines)
     {
+        var validNetArea = NetPolicyBootstrap.Load(config.CurrentFile).IsValid;
         foreach (var spec in ConfigSpecs)
         {
+            // 无效地区配置保留原行，由网络守卫拒绝外网连接。
+            if (spec.Key == KeyNetConnectArea && !validNetArea) continue;
             var entry = entries.LastOrDefault(item => item.Key.Equals(spec.Key, StringComparison.OrdinalIgnoreCase));
             if (entry is null) continue;
             if (!config.ZXMWriteFileMap(spec.Key, entry.Value, spec.Cn, spec.Range, spec.Note))
@@ -1738,6 +1748,7 @@ internal static partial class Program
         ZFile config, IReadOnlyList<ZxmConfigEntry> entries, IReadOnlyList<string> lines, string? backupPath)
     {
         var path = Path.GetFullPath(config.CurrentFile);
+        var legacyUpgrade = backupPath is not null;
         var backup = backupPath;
         try
         {
@@ -1751,17 +1762,20 @@ internal static partial class Program
             var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var entry in entries) values[entry.Key] = entry.Value;
             var known = new HashSet<string>(ConfigSpecs.Select(item => item.Key), StringComparer.OrdinalIgnoreCase);
+            // 旧文件没有分组；迁移不能把组外的地区名单变成允许名单。
+            if (legacyUpgrade) known.Remove(KeyNetConnectArea);
             var leading = lines.Where(IsConfigCommentOrBlank).ToList();
             var extras = new List<string>();
             foreach (var line in lines)
             {
                 if (IsConfigCommentOrBlank(line) || IsConfigGroupLine(line)) continue;
-                if (TryGetConfigKey(line, out var key) && known.Contains(key)) continue;
+                if (TryGetConfigKey(line, out var key) && (known.Contains(key) ||
+                    (legacyUpgrade && key.Equals(KeyNetConnectArea, StringComparison.OrdinalIgnoreCase)))) continue;
                 extras.Add(line);
             }
 
             var output = new List<string>(leading);
-            foreach (var group in ConfigSpecs.GroupBy(item => item.Group, StringComparer.OrdinalIgnoreCase))
+            foreach (var group in ConfigSpecs.Where(item => known.Contains(item.Key)).GroupBy(item => item.Group, StringComparer.OrdinalIgnoreCase))
             {
                 output.Add($"[{group.Key}]");
                 foreach (var spec in group)
@@ -1772,6 +1786,14 @@ internal static partial class Program
                 }
 
                 if (group.Key.Equals("zxms", StringComparison.OrdinalIgnoreCase)) output.AddRange(extras);
+            }
+
+            if (legacyUpgrade)
+            {
+                // 空占位保留配置入口，不把旧扁平值当成允许名单。
+                var netSpec = ConfigSpecs.First(item => item.Key == KeyNetConnectArea);
+                output.Add($"[{netSpec.Group}]");
+                output.Add(ZxmConfigSyntax.BuildLine(netSpec.Key, "", netSpec.Cn, netSpec.Range, netSpec.Note));
             }
 
             if (!config.WriteFileTxt(string.Join(Environment.NewLine, output), newline: true, endline: 1))
@@ -1809,8 +1831,10 @@ internal static partial class Program
             var section = $"[{group.Key}]";
             var start = output.FindIndex(line => IsConfigGroupLine(line) &&
                                                 line.Trim()[1..^1].Trim().Equals(group.Key, StringComparison.OrdinalIgnoreCase));
+            // 升级缺少地区配置时补空占位，保留配置入口，不放行公网。
             var additions = group.Select(item => ZxmConfigSyntax.BuildLine(
-                item.Key, item.DefaultValue, item.Cn, item.Range, item.Note)).ToList();
+                item.Key, item.Key == KeyNetConnectArea ? "" : item.DefaultValue,
+                item.Cn, item.Range, item.Note)).ToList();
             if (start < 0)
             {
                 output.Add(section);
@@ -1830,6 +1854,42 @@ internal static partial class Program
                 Logger.Log(LogLevel.Error, $"[配置] 新增配置项失败，键 {item.Key}");
             }
         }
+    }
+
+    private static NetGuardService InitializeNetGuard(ZFile config)
+    {
+        var areaConfig = NetPolicyBootstrap.Load(Path.GetFullPath("config.ini"));
+        var areas = areaConfig.Areas;
+        var normalized = string.Join(',', areas);
+        if (!areaConfig.IsValid)
+        {
+            Logger.Log(LogLevel.Error, $"[网络] 连接地区配置无效：{areaConfig.Error} 已拒绝外网连接，请修正 config.ini 的 [net] netconnectarea 后重启。");
+        }
+        else if (!string.Equals(areaConfig.RawValue, normalized, StringComparison.Ordinal))
+        {
+            WriteConfigEntry(config, KeyNetConnectArea, normalized, LogLevel.Warning);
+        }
+
+        var countryDb = new IpCountryDb();
+        if (!countryDb.IsAvailable)
+        {
+            Logger.Log(LogLevel.Error, $"[网络] 国家库不可用，拒绝公网连接：{IpCountryDb.DefaultDatabasePath}");
+        }
+
+        var guard = new NetGuardService(new NetConnectStore(Path.GetFullPath(NetConnectFile)), countryDb, areas);
+        guard.PolicyChanged += PushChatNetPolicy;
+        var areaStatus = areaConfig.IsValid ? normalized : "无效（拒绝外网）";
+        Logger.Log(LogLevel.Info, $"[网络] 守卫已加载：连接地区 {areaStatus}，黑名单 {guard.ListBlacklist().Count} 条，国家库可用 {countryDb.IsAvailable}");
+        return guard;
+    }
+
+    private static void StopNetGuard()
+    {
+        var guard = Interlocked.Exchange(ref _netGuard, null);
+        if (guard is null) return;
+
+        guard.PolicyChanged -= PushChatNetPolicy;
+        guard.Dispose();
     }
 
     /// <summary>读 config.ini 并把该问的问了:名称、服务端码、是否连官方、端口、消息保留天数。 缺的项会当场交互问一次然后写回文件,下次启动就不问了。</summary>
@@ -2188,6 +2248,12 @@ internal static partial class Program
 
         // 读 config.ini:名称 / 服务端码 / 是否连官方 / 端口 / 消息天数,缺项会问一次并写回
         var (config, serverName, connectOS) = LoadConfig();
+        _netGuard = InitializeNetGuard(config);
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            StopChatHost();
+            StopNetGuard();
+        };
 
         // 命令表要在装配模块之前建好:模块自己的命令是装配时往它上面注册的。
         var cmd = new CommandHandler();   //命令线程
@@ -2234,7 +2300,7 @@ internal static partial class Program
 
         // 聊天后端由 ChatModule.OnLoad 拉起(模块关着就不起),这里不再直调 StartChatHost
         // ================= 启动监听:ZXMC / ZXMM 都连这个端口 =================
-        _server = new TcpServer(IPAddress.Any, ushort.Parse(_czport));
+        _server = new TcpServer(IPAddress.Any, ushort.Parse(_czport), netGuard: _netGuard);
 
         // 有人接进来:先中立记录身份未知,再主动报上"我是 ZXMS",让客户端按模式校验
         _server.Connected += async conn =>
@@ -2468,7 +2534,9 @@ internal static partial class Program
             serverAccountNameProvider: () => config.MapGet(KeyOsUser).Trim(),
             enterConfig: Command.ConfigMode.Enter,
             zxmmProvider: () => _zxmmApi,
-            serverProvider: () => _server);
+            serverProvider: () => _server,
+            netGuardProvider: () => _netGuard,
+            refreshChatNetPolicy: RefreshChatNetPolicy);
 
         // 配置模式:进入后每一行都交给它,不再当命令分发;插件配置模式排在前面,两种模式不会同时开着
         cmd.LineInterceptor = line => Command.ZxmsCommands.HandlePluginConfigLine(line) || Command.ConfigMode.Handle(line);
@@ -2489,6 +2557,7 @@ internal static partial class Program
         {
             // 进程退出前让装配过的模块各自收尾(聊天宿主进程 / 长连接),别留到被系统强杀
             ModuleRegistry.UnloadAll();
+            StopNetGuard();
         }
     }
 
@@ -3301,6 +3370,9 @@ internal static partial class Program
             KeyPersistDays => _persistDays.ToString(),
             KeyConfirmAlways => _confirmAlways ? "1" : "0",
             KeyMachineRequire => _machineRequire ? "1" : "0",
+            KeyNetConnectArea => _netGuard?.Areas is { Count: > 0 } areas
+                ? string.Join(',', areas)
+                : NetPolicyBootstrap.Load(Path.GetFullPath("config.ini")).RawValue,
             //这个键改完重启才生效,内存里还是旧值;回显要读文件里的值,否则控制台会打印旧数
             KeyAccountMaxPer => config.MapGet(KeyAccountMaxPer).Trim() is { Length: > 0 } maxPerText ? maxPerText : _accountMaxPer.ToString(),
             KeyZxmmReconnect => _zxmmReconnect.ToString(),
@@ -3328,6 +3400,28 @@ internal static partial class Program
 
         switch (key.ToLowerInvariant())
         {
+            case KeyNetConnectArea:
+                if (!AreaList.TryParse(value, out var areas, out var error)) return error;
+                if (_netGuard is not { } guard) return "网络守卫未启动，启动后重试";
+
+                // ZFile 按全文件匹配键，不能让组外同名键代替 [net] 的配置。
+                if (config.MapGetAll().Any(item =>
+                    item.Key.Equals(KeyNetConnectArea, StringComparison.OrdinalIgnoreCase) &&
+                    !item.Group.Equals("net", StringComparison.OrdinalIgnoreCase)))
+                    return "连接地区不在 [net]，请修正配置后重启";
+
+                var normalized = string.Join(',', areas);
+                if (!WriteConfigEntry(config, KeyNetConnectArea, normalized))
+                    return "保存连接地区失败，请检查写入权限";
+
+                var saved = NetPolicyBootstrap.Load(config.CurrentFile);
+                if (!saved.IsValid || !saved.Areas.SequenceEqual(areas))
+                    return "连接地区未生效，请检查 [net] 配置";
+
+                guard.ReplaceAreas(saved.Areas);
+                Logger.Log(LogLevel.Info, $"[网络] 连接地区已更新：{normalized}");
+                return "";
+
             case "name":
                 if (value.Length < 1 || value.Length > 32)
                 {

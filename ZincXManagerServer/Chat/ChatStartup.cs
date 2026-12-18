@@ -1,14 +1,16 @@
 using System;   // RandomNumberGenerator / Convert / int
 using System.IO;   // Path
+using System.Threading;   // Interlocked、Volatile
 using System.Threading.Tasks;   // Task
 using ZincXManagerShared.Account;   // Account
 using ZincXManagerShared.FileIO;   // ZFile
 using ZincXManagerShared.Logging;   // Logger / LogLevel
 using ZincXManagerShared.Network;   // Protocol / TcpConnection / SendAsync 扩展
+using ZincXManagerShared.Security.NetGuard;   // NetPolicySnapshot
 
 namespace ZincXManagerServer;   // 与 Program 同一个分部类
 
-using ZincXManagerServer.Chat;   // ChatHostRunner
+using ZincXManagerServer.Chat;   // ChatHostRunner、ChatNetPolicyClient
 
 /// <summary>
 /// 把聊天宿主接进子服启动流程:读配置、拉起独立进程、登记退出时收尾。
@@ -38,6 +40,7 @@ internal static partial class Program
 
     /// <summary>聊天宿主进程句柄;没启用时为 null。</summary>
     private static ChatHostRunner? _chatHost;
+    private static ChatNetPolicyClient? _chatNetClient;
 
     /// <summary>
     /// config.ini 句柄 —— 给命令层写配置用(module on/off、config 里的模块开关)。
@@ -61,17 +64,30 @@ internal static partial class Program
         }
 
         var data = Path.Combine(AppContext.BaseDirectory, "Data", "chat");
+        StopChatHost();
         var runner = new ChatHostRunner();
-        if (!runner.Start(executable, port, data, secret))
+        if (!runner.Start(executable, port, data, secret,
+                zxmsConfigPath: Path.GetFullPath("config.ini"), netFilePath: Path.GetFullPath(NetConnectFile)))
         {
-            Logger.Log(LogLevel.Error, $"[聊天] 聊天宿主启动失败:起不来或端口 {port} 没在听 {executable}(好友聊天不可用)");
+            Logger.Log(LogLevel.Error, "[聊天] 聊天宿主控制端口未就绪，请查看启动日志");
             return;
         }
 
-        _chatHost?.Dispose();   // 换新的之前先把旧的收掉,免得留下没人管的宿主进程
         _chatHost = runner;
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => _chatHost?.Dispose();
+        if (_netGuard is { } guard)
+        {
+            Volatile.Write(ref _chatNetClient, new ChatNetPolicyClient(runner.ControlPort, secret, guard.Snapshot));
+            PushChatNetPolicy(guard.Snapshot());
+        }
         Logger.Log(LogLevel.Info, $"[聊天] 聊天宿主已拉起:端口 {port},数据 {data}");
+    }
+
+    private static void PushChatNetPolicy(NetPolicySnapshot snapshot)
+        => Volatile.Read(ref _chatNetClient)?.Push(snapshot);
+
+    private static void RefreshChatNetPolicy()
+    {
+        if (_netGuard is { } guard) PushChatNetPolicy(guard.Snapshot());
     }
 
     /// <summary>
@@ -80,13 +96,13 @@ internal static partial class Program
     /// </summary>
     internal static void StopChatHost()
     {
-        var host = _chatHost;   //要停掉的宿主
+        Interlocked.Exchange(ref _chatNetClient, null)?.Dispose();
+        var host = Interlocked.Exchange(ref _chatHost, null);
         if (host is null)
         {
             return;
         }
 
-        _chatHost = null;
         host.Dispose();   // kill 整棵进程树 + 关 job 句柄
         Logger.Log(LogLevel.Info, "[聊天] 宿主已停止");
     }
@@ -213,4 +229,3 @@ internal static partial class Program
         });
     }
 }
-

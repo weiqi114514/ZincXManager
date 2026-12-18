@@ -34,8 +34,8 @@ public static class ChatChannelSuite
     {
         var r = new SuiteResult { Name = "23 聊天频道号一致(510 第四段 + 私聊真收发)" };
 
-        const int chatPort = 21794;   // 聊天宿主端口
-        const int ozport = 21795;   // 官方服务端端口
+        const int chatPort = 21794;   // 聊天宿主端口（安全线新增的回环控制口默认取 chatPort+1=21795）
+        const int ozport = 21898;   // 官方服务端端口：避开聊天控制口 21795（同端口会让 ZXMS 连官方端的握手被 HTTP 探活打断）
         const int czport = 21796;   // 子服客户端接入端口
         const int zxmmPort = 21797;   // 假 ZXMM 端口
 
@@ -114,10 +114,24 @@ public static class ChatChannelSuite
                 if (File.Exists(path)) { File.Delete(path); }
             }
 
-            foreach (var staleDir in new[] { "Data", "User" })
+            // 安全线：Data 目录随输出带了离线国家库 GeoLite2-Country.mmdb 与 NOTICE，属于随程序分发的资产，不能当旧数据删；
+            // 只清运行时内容（Data/chat 等），User 照旧整目录清掉。
+            var msUserDir = Path.Combine(msDir, "User");
+            if (Directory.Exists(msUserDir)) { Directory.Delete(msUserDir, true); }
+            var msDataDir = Path.Combine(msDir, "Data");
+            if (Directory.Exists(msDataDir))
             {
-                var path = Path.Combine(msDir, staleDir);
-                if (Directory.Exists(path)) { Directory.Delete(path, true); }
+                foreach (var entry in Directory.GetFileSystemEntries(msDataDir))
+                {
+                    var name = Path.GetFileName(entry);
+                    if (name.Equals("GeoLite2-Country.mmdb", StringComparison.OrdinalIgnoreCase)
+                        || name.Equals("NOTICE-GeoLite2.txt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    if (Directory.Exists(entry)) { Directory.Delete(entry, true); }
+                    else { File.Delete(entry); }
+                }
             }
 
             var chatExe = Path.Combine(debugChat, "ZincXManagerChat.exe");   //聊天宿主可执行文件

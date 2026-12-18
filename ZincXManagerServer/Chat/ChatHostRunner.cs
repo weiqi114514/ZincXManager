@@ -1,6 +1,8 @@
 using System;   // DateTime / Environment
 using System.Diagnostics;   // Process / ProcessStartInfo
 using System.IO;   // Path / File
+using System.Net;   // HttpStatusCode
+using System.Net.Http;   // HttpClient、SocketsHttpHandler、HttpRequestMessage、HttpCompletionOption、HttpMethod
 using System.Runtime.InteropServices;   // DllImport / StructLayout:把子进程关进作业对象
 using System.Text;   // Encoding
 using System.Threading;   // Thread.Sleep:等宿主把端口打开
@@ -36,6 +38,9 @@ internal sealed class ChatHostRunner : IDisposable
     /// <summary>实际监听端口;未启动为 0。</summary>
     internal int Port { get; private set; }
 
+    /// <summary>回环控制端口。</summary>
+    internal int ControlPort { get; private set; }
+
     /// <summary>与宿主共享的签名密钥;未启动为空。</summary>
     internal string Secret { get; private set; } = "";
 
@@ -52,8 +57,12 @@ internal sealed class ChatHostRunner : IDisposable
     /// <param name="port">监听端口。</param>
     /// <param name="dataDirectory">数据目录。</param>
     /// <param name="secret">签名密钥(至少 16 字符)。</param>
+    /// <param name="controlPort">回环控制端口，留零按聊天端口计算。</param>
+    /// <param name="zxmsConfigPath">ZXMS 配置文件的绝对路径。</param>
+    /// <param name="netFilePath">网络黑名单文件的绝对路径。</param>
     /// <returns>启动成功返回 true。</returns>
-    internal bool Start(string executablePath, int port, string dataDirectory, string secret)
+    internal bool Start(string executablePath, int port, string dataDirectory, string secret,
+        int controlPort = 0, string? zxmsConfigPath = null, string? netFilePath = null)
     {
         if (IsRunning)
         {
@@ -67,6 +76,7 @@ internal sealed class ChatHostRunner : IDisposable
         }
 
         Port = port;
+        ControlPort = controlPort == 0 ? (port >= ushort.MaxValue ? ushort.MaxValue - 1 : port + 1) : controlPort;
         Secret = secret;
         _dataDirectory = dataDirectory;
         Directory.CreateDirectory(dataDirectory);
@@ -95,6 +105,13 @@ internal sealed class ChatHostRunner : IDisposable
         info.ArgumentList.Add(port.ToString());
         info.ArgumentList.Add("--data");
         info.ArgumentList.Add(dataDirectory);
+        info.ArgumentList.Add("--control-port");
+        info.ArgumentList.Add(ControlPort.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        info.ArgumentList.Add("--zxms-config");
+        info.ArgumentList.Add(zxmsConfigPath ?? Path.GetFullPath("config.ini"));
+        info.ArgumentList.Add("--net-file");
+        info.ArgumentList.Add(netFilePath ?? Path.GetFullPath("NetConnect.dat"));
+        info.ArgumentList.Add("--defer-policy");
 
         // 密钥走环境变量而不是命令行:命令行会被任何能看进程列表的人看到(任务管理器、wmic、ps)
         info.Environment["ZXM_CHAT_SECRET"] = secret;
@@ -119,15 +136,15 @@ internal sealed class ChatHostRunner : IDisposable
 
             // Process.Start 成功只说明进程起来了:端口被占或聊天库打不开时它会立刻退出,
             // 那必须在这里就发现,不能等客户端发不出消息才暴露
-            if (!WaitUntilListening(port))
+            if (!WaitUntilListening(ControlPort))
             {
                 var reason = ReadErrorTail();
                 Logger.Log(LogLevel.Error,
-                    $"[聊天] 聊天宿主起来了但端口 {port} 没在听(多半是端口被占或聊天库打不开),本次拉起算失败" +
+                    $"[聊天] 聊天宿主控制端口 {ControlPort} 未通过探活" +
                     (reason.Length > 0 ? ",宿主报错:" + reason : ""));
                 LogFriendsUnavailable(reason.Length > 0
-                    ? $"聊天宿主端口 {port} 没在听，宿主报错:{reason}"
-                    : $"聊天宿主端口 {port} 没在听");
+                    ? $"控制端口 {ControlPort} 未通过探活，宿主报错：{reason}"
+                    : $"控制端口 {ControlPort} 未通过探活");
                 Dispose();
                 return false;
             }
@@ -195,10 +212,12 @@ internal sealed class ChatHostRunner : IDisposable
             "重启 ZXMS 生效。原因：" + reason);
     }
 
-    /// <summary>最多等 <see cref="StartupWaitMs"/> 让宿主的端口开始监听;进程提前退出也算失败。</summary>
-    /// <param name="port">宿主该听的端口。</param>
+    /// <summary>轮询控制端口健康检查，超时或宿主提前退出时返回失败。</summary>
+    /// <param name="port">宿主的回环控制端口。</param>
     private bool WaitUntilListening(int port)
     {
+        using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
+            { Timeout = TimeSpan.FromMilliseconds(400) };
         var deadline = Environment.TickCount64 + StartupWaitMs;
         while (Environment.TickCount64 < deadline)
         {
@@ -207,7 +226,7 @@ internal sealed class ChatHostRunner : IDisposable
                 return false;
             }
 
-            if (ProbeHost(port))
+            if (ProbeHost(client, port))
             {
                 return true;
             }
@@ -222,14 +241,15 @@ internal sealed class ChatHostRunner : IDisposable
     /// 探一次宿主是否真的在服务。只「端口能连上」不够:端口被别的程序占着时
     /// TCP 一样能连,会把「聊天后端根本没起来」误判成成功。所以必须问到它自己的接口。
     /// </summary>
+    /// <param name="client">仅访问回环控制端口的 HTTP 客户端。</param>
     /// <param name="port">宿主该听的端口。</param>
-    private static bool ProbeHost(int port)
+    private static bool ProbeHost(HttpClient client, int port)
     {
         try
         {
-            using var client = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromMilliseconds(400) };
-            using var response = client.GetAsync($"http://127.0.0.1:{port}/chat/api/capabilities").GetAwaiter().GetResult();
-            return response.IsSuccessStatusCode;
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}/_net/health");
+            using var response = client.Send(request, HttpCompletionOption.ResponseHeadersRead);
+            return response.StatusCode == HttpStatusCode.OK;
         }
         catch (Exception)
         {

@@ -1,4 +1,5 @@
 using System.Globalization;   // 时间戳与文化无关的数字格式
+using System.Net;   // IPAddress
 using System.Security.Cryptography;   // HMAC-SHA256 签名
 using System.Text;   // 文本编码
 using BareChat;   // IChatAuthProvider
@@ -6,6 +7,9 @@ using BareChat.Core.Domain;   // ChatUserContext
 using ZincXManagerShared.Chat;   // ChatToken 验签
 using BareChat.Extensions;   // AddBareChat / UseBareChat
 using Microsoft.AspNetCore.Http;   // HttpContext
+using ZincXManagerShared.Security.NetGuard;   // IpCountryDb、NetConnectStore、NetConnectionPolicy、NetPolicyBootstrap
+using Logger = ZincXManagerShared.Logging.Logger;   // 共享日志器
+using SharedLogLevel = ZincXManagerShared.Logging.LogLevel;   // 共享日志等级
 
 namespace ZincXManagerChat;   // 聊天宿主:现成后端(BareChat) + 我们的账号校验
 
@@ -27,6 +31,12 @@ internal static class Program
     /// <summary>签名密钥的环境变量名(子服拉起宿主时用这个传,避免密钥出现在命令行里)。</summary>
     private const string ArgSecretEnv = "ZXM_CHAT_SECRET";
 
+    private const string ArgControlPort = "--control-port";
+    private const string ArgZxmsConfig = "--zxms-config";
+    private const string ArgNetFile = "--net-file";
+    private const string ArgCountryDatabase = "--country-db";
+    private const string ArgDeferPolicy = "--defer-policy";
+
     /// <summary>令牌有效期上限(秒):子服签发时自己也会卡,这里只防畸形值。</summary>
     private const long MaxTokenLifetimeSeconds = 7 * 24 * 3600;
 
@@ -40,6 +50,10 @@ internal static class Program
     {
         var port = ReadIntArg(args, ArgPort, 21300);
         var data = ReadStringArg(args, ArgData, "Data/chat");
+        var controlPort = ReadIntArg(args, ArgControlPort, port == 65535 ? 65534 : port + 1);
+        var zxmsConfigPath = ReadStringArg(args, ArgZxmsConfig, "config.ini");
+        var netFilePath = ReadStringArg(args, ArgNetFile, "NetConnect.dat");
+        var countryDatabasePath = ReadStringArg(args, ArgCountryDatabase, IpCountryDb.DefaultDatabasePath);
         // 优先读环境变量:命令行参数在进程列表里人人可见,等于把密钥挂在外面
         var secret = Environment.GetEnvironmentVariable(ArgSecretEnv) ?? "";
         if (secret.Length < 16)
@@ -53,6 +67,43 @@ internal static class Program
             return ExitBadArgs;
         }
 
+        if (controlPort == port)
+        {
+            Logger.Log(SharedLogLevel.Error, "[NetGuard] 控制端口与聊天端口冲突，修改 --control-port 后重试。");
+            return ExitBadArgs;
+        }
+
+        IReadOnlyList<string> areas = Array.Empty<string>();
+        string policyStatus;
+        if (Array.IndexOf(args, ArgDeferPolicy) >= 0)
+        {
+            policyStatus = "等待宿主推送策略，推送前拒绝非内网连接";
+        }
+        else
+        {
+            var config = NetPolicyBootstrap.Load(zxmsConfigPath);
+            if (config.IsValid)
+            {
+                areas = config.Areas;
+                policyStatus = $"地区={string.Join(',', areas)}";
+            }
+            else
+            {
+                policyStatus = "地区配置无效，拒绝非内网连接";
+                Logger.Log(SharedLogLevel.Error, $"[NetGuard] 连接地区配置无效：{config.Error}；已拒绝非内网连接，请修正 {zxmsConfigPath} 的 [net] netconnectarea 后重启。");
+            }
+        }
+
+        var blacklist = new NetConnectStore(netFilePath).Snapshot();
+        using var countryDatabase = new IpCountryDb(countryDatabasePath);
+        var registry = new NetChatConnectionRegistry();
+        var guardState = new NetChatGuardState(new NetConnectionPolicy(areas, blacklist, countryDatabase), countryDatabase, registry);
+        var gate = new NetChatConnectionGate(guardState, registry);
+        var databaseAvailable = countryDatabase.IsAvailable;
+        Logger.Log(SharedLogLevel.Info, $"[NetGuard] 聊天端口={port}，控制端口={controlPort}，{policyStatus}，黑名单={blacklist.Count}，国家库可用={databaseAvailable}。");
+        if (!databaseAvailable)
+            Logger.Log(SharedLogLevel.Warning, $"[NetGuard] 国家库缺失或无法打开，公网连接将被拒绝。检查文件后重启：{countryDatabasePath}");
+
         Directory.CreateDirectory(data);
 
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
@@ -63,6 +114,14 @@ internal static class Program
         builder.Logging.ClearProviders();
         builder.Logging.AddSimpleConsole(o => o.SingleLine = true);
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
+        builder.WebHost.PreferHostingUrls(false);
+        builder.WebHost.ConfigureKestrel(options =>
+        {
+            // 配置源不能另开未经连接门卫的监听端口。
+            options.Configure(new ConfigurationBuilder().Build());
+            options.Listen(IPAddress.Any, port, listener => listener.Use(gate.Wrap));
+            options.Listen(IPAddress.Loopback, controlPort);
+        });
 
         builder.Services.AddBareChat(options =>
         {
@@ -73,14 +132,10 @@ internal static class Program
         builder.Services.AddSingleton<IChatAuthProvider>(_ => new TokenChatAuthProvider(secret));
 
         var app = builder.Build();
+        NetChatPolicyEndpoints.Register(app, controlPort, secret, guardState);
         app.UseRouting();
         app.UseBareChat();
 
-        // 绑 0.0.0.0 而不是 127.0.0.1:客户端多半在别的机器上,它的 510 里带的地址是「它连的那个地址」,
-        // 拼出来的就是 http://<那台机器的IP>:<port>/chat。只听回环时同机测试全绿,跨机一律「目标计算机积极拒绝」。
-        // 鉴权靠 ChatToken 令牌(见 TokenChatAuthProvider),不靠监听地址挡人;对外暴露的口子由防火墙管
-        var url = $"http://0.0.0.0:{port}";
-        app.Urls.Add(url);
         Console.WriteLine($"[Info] [{DateTime.Now:HH:mm:ss}] [Chat] 聊天宿主启动: 0.0.0.0:{port}/chat 数据={Path.GetFullPath(data)}");
         app.Run();
         return 0;
@@ -155,5 +210,3 @@ internal sealed class TokenChatAuthProvider : IChatAuthProvider
         };
     }
 }
-
-
