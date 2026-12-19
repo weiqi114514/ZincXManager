@@ -45,6 +45,7 @@ internal static class NetGuardKit
             };
             foreach (var a in args) psi.ArgumentList.Add(a);
             psi.Environment.Remove("ZXM_CHAT_SECRET");
+            psi.Environment.Remove("ZXM_NET_CONTROL_SECRET");
             if (env != null) foreach (var kv in env) psi.Environment[kv.Key] = kv.Value;
             var p = new ChatProc();
             p.Proc = Process.Start(psi) ?? throw new InvalidOperationException("聊天宿主进程没起来");

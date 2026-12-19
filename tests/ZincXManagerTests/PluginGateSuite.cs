@@ -13,7 +13,7 @@ namespace ZincXManagerTests;
 /// 旧门 6(限额)、旧门 7(files 一致性 / 预编译 dll / 符号链接)、旧门 8(decl 必 api>0)已删,
 /// 这里用正面用例证明它们真的不再拦人。包用临时目录与视图两种方式构造,不起 ZXMS。
 /// </summary>
-public static class PluginGateSuite
+public static partial class PluginGateSuite
 {
     private const string ValidId = "demo_plugin";
 
@@ -44,6 +44,7 @@ public static class PluginGateSuite
             MultiFilePackage(r, root);
             AllGatesPass(r, root);
             VersionRangeCases(r);
+            ManifestLineBreakCases(r, root);
         }
         catch (Exception ex)
         {

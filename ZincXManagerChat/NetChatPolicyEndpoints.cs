@@ -12,13 +12,13 @@ internal static class NetChatPolicyEndpoints
 {
     private const string HealthPath = "/_net/health";
     private const string PolicyPath = "/_net/policy";
-    private const string TimestampHeader = "X-ZXM-Timestamp";
-    private const string SignatureHeader = "X-ZXM-Signature";
     private const int MaxBodyBytes = 1024 * 1024;
 
     /// <summary>将控制路径限定在独立回环端口；拒绝控制口上的聊天请求。</summary>
-    internal static void Register(WebApplication app, int controlPort, string secret, NetChatGuardState state)
+    internal static void Register(WebApplication app, int controlPort, string controlSecret, NetChatGuardState state,
+        NetControlReplayCache? replayCache = null)
     {
+        var cache = replayCache ?? new NetControlReplayCache();
         app.Use(next => async context =>
         {
             var path = context.Request.Path;
@@ -43,7 +43,7 @@ internal static class NetChatPolicyEndpoints
 
                 if (path.Value == PolicyPath && HttpMethods.IsPost(context.Request.Method))
                 {
-                    await ApplyPolicyAsync(context, secret, state);
+                    await ApplyPolicyAsync(context, controlSecret, state, cache);
                     return;
                 }
             }
@@ -51,15 +51,23 @@ internal static class NetChatPolicyEndpoints
         });
     }
 
-    private static async Task ApplyPolicyAsync(HttpContext context, string secret, NetChatGuardState state)
+    private static async Task ApplyPolicyAsync(HttpContext context, string controlSecret, NetChatGuardState state,
+        NetControlReplayCache replayCache)
     {
         var request = context.Request;
-        var timestamp = request.Headers[TimestampHeader];
-        var signature = request.Headers[SignatureHeader];
+        var timestamp = request.Headers[NetControlAuth.TimestampHeader];
+        var signature = request.Headers[NetControlAuth.SignatureHeader];
+        var nonceHeader = request.Headers[NetControlAuth.NonceHeader];
+        if (nonceHeader.Count != 1 || nonceHeader[0] is not { } nonce || !NetControlAuth.IsValidNonce(nonce))
+        {
+            RejectUnauthorized(context, "随机数缺失或格式错误");
+            return;
+        }
+
         if (timestamp.Count != 1 || signature.Count != 1 || signature[0] is not { Length: 64 }
             || !long.TryParse(timestamp[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds))
         {
-            RejectSignature(context);
+            RejectUnauthorized(context, "签名校验失败");
             return;
         }
 
@@ -85,9 +93,16 @@ internal static class NetChatPolicyEndpoints
         }
 
         var payload = body.GetBuffer().AsMemory(0, (int)body.Length);
-        if (!NetControlAuth.Verify(secret, "POST", PolicyPath, seconds, payload.Span, signature[0], DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+        if (!NetControlAuth.Verify(controlSecret, HttpMethods.Post, PolicyPath, seconds, nonce, payload.Span,
+                signature[0], replayCache.GetCurrentUnixSeconds()))
         {
-            RejectSignature(context);
+            RejectUnauthorized(context, "签名校验失败");
+            return;
+        }
+
+        if (!replayCache.TryRemember(nonce, seconds))
+        {
+            RejectUnauthorized(context, "随机数重复、请求过期或缓存已满");
             return;
         }
 
@@ -137,9 +152,9 @@ internal static class NetChatPolicyEndpoints
         return true;
     }
 
-    private static void RejectSignature(HttpContext context)
+    private static void RejectUnauthorized(HttpContext context, string reason)
     {
         context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-        Logger.Log(SharedLogLevel.Warning, "[NetGuard] 拒绝策略更新，签名校验失败。");
+        Logger.Log(SharedLogLevel.Warning, $"[NetGuard] 拒绝策略更新，{reason}。");
     }
 }

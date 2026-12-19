@@ -4,7 +4,7 @@ using System.IO; // 提供 Path、File（Directory 与路径成员同名时写�
 using System.Text; // 提供 UTF8Encoding、StringBuilder
 using ZincXManager.PluginApi; // 提供 IPluginConfig
 using ZincXManagerShared.Config; // 提供 ZxmConfigSyntax
-using ZincXManagerShared.Logging; // 提供 Logger、LogLevel
+using ZincXManagerShared.Logging; // 提供 Logger、LogLevel、LogLine。
 
 namespace ZincXManagerServer.Plugins;
 
@@ -104,7 +104,8 @@ internal sealed class PluginConfigStore : IPluginConfig
     {
         if (!PluginPaths.IsValidId(id, out var reason))
         {
-            Logger.Log(LogLevel.Warning, $"[plugin] 插件 id 非法({reason})：「{id}」,配置面不可用");
+            if (InvalidIdLogGate.Shared.TryEnter(out string suffix))
+                Logger.Log(LogLevel.Warning, $"[plugin] 插件 id 非法({reason})：「{LogLine.Single(id)}」,配置面不可用{suffix}");
             return new PluginConfigStore(string.Empty, string.Empty, reason);
         }
 

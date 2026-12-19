@@ -4,7 +4,7 @@ using System.IO; // 提供 Path、Directory、File
 using System.Runtime.CompilerServices; // 提供调用方属性
 using System.Text; // 提供 UTF8Encoding
 using System.Threading; // 提供 Volatile
-using ZincXManagerShared.Logging; // 提供 Logger、LogLevel、LogLayout
+using ZincXManagerShared.Logging; // 提供 Logger、LogLevel、LogLayout、LogLine。
 
 namespace ZincXManager.PluginApi;
 
@@ -97,7 +97,7 @@ public sealed class PluginLog : Logger
 
         // 主日志会调用输出目标，不能持有插件文件锁。
         if (failure is not null)
-            Logger.Log(LogLevel.Warning, $"{_tag} 插件日志写入失败，检查目录权限：{failure.Message}");
+            Logger.Log(LogLevel.Warning, LogLine.Single($"{_tag} 插件日志写入失败，检查目录权限：{failure.Message}"));
     }
 
     private sealed class FileSlot(string path)

@@ -25,6 +25,8 @@
     <ProjectReference Include="..\..\ZincXManagerServer\ZincXManagerServer.csproj" />
     <!-- 服务端对生成器是 PrivateAssets=all,不会传下来;用例要真跑 PluginCompiler,必须自带声明 -->
     <ProjectReference Include="..\..\ZincXManager.PluginApi.Generator\ZincXManager.PluginApi.Generator.csproj" />
+    <!-- 聊天宿主的控制口重放缓存是 internal(白名单已给 ZincXManagerTests),直接 new 做窗口/容量/并发用例 -->
+    <ProjectReference Include="..\..\ZincXManagerChat\ZincXManagerChat.csproj" />
   </ItemGroup>
 
   <ItemGroup>

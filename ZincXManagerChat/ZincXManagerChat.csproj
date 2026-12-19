@@ -20,5 +20,8 @@
     <ProjectReference Include="..\ZincXManagerShared\ZincXManagerShared.csproj" />
   </ItemGroup>
 
-</Project>
+  <ItemGroup>
+    <InternalsVisibleTo Include="ZincXManagerTests" />
+  </ItemGroup>
 
+</Project>

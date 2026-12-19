@@ -79,6 +79,7 @@ internal static class ConfigMode
     {
         "oshash",
         "chatsecret",
+        Program.KeyNetControlSecret,
         "zxmmtoken",
     };
 

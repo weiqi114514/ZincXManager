@@ -2,6 +2,8 @@ using System; // 提供 Array、StringComparison
 using System.Collections.Generic; // 提供 List、IReadOnlyList、IReadOnlyCollection
 using System.IO; // 提供 File、Directory
 using System.Text.RegularExpressions; // 提供 Regex、RegexOptions
+using ZincXManager.PluginApi; // 提供 PluginStorage
+using ZincXManagerShared.Logging; // 提供 LogLine
 
 namespace ZincXManagerServer.Plugins;
 
@@ -81,7 +83,7 @@ internal sealed class PluginGateResult
     internal void Fail(string errorCode, string detail)
     {
         ErrorCode = errorCode;
-        Detail = detail;
+        Detail = LogLine.Single(detail);
     }
 }
 
@@ -94,7 +96,7 @@ internal static class PluginGate
     /// <summary>合法加载器版本（当前只有 1）。</summary>
     internal const int LoaderVersion = 1;
 
-    private static readonly Regex IdPattern = new("^[a-z][a-z0-9_]{1,31}$", RegexOptions.CultureInvariant);
+    private static readonly Regex IdPattern = new(@"\A[a-z][a-z0-9_]{1,31}\z", RegexOptions.CultureInvariant);
 
     /// <summary>从包路径走完五道门。</summary>
     /// <param name="packagePath">zip 文件或解包目录。</param>
@@ -223,6 +225,12 @@ internal static class PluginGate
         if (!IdPattern.IsMatch(manifest.Id))
         {
             result.Fail(PluginErrors.IdInvalid, $"id 不合法（要求 ^[a-z][a-z0-9_]{{1,31}}$）：{manifest.Id}");
+            return false;
+        }
+
+        if (PluginStorage.IsReservedDeviceName(manifest.Id))
+        {
+            result.Fail(PluginErrors.IdInvalid, $"id 不能使用 Windows 保留设备名：{manifest.Id}");
             return false;
         }
 

@@ -1,6 +1,6 @@
 using System; // 提供 StringComparer、OperatingSystem
 using System.Collections.Concurrent; // 提供 ConcurrentDictionary
-using System.Collections.Generic; // 提供 List
+using System.Collections.Generic; // 提供 List、HashSet、KeyValuePair。
 using System.Globalization; // 提供 CultureInfo、NumberStyles
 using System.IO; // 提供 Path、File、FileStream
 using System.Text; // 提供 UTF8Encoding、StringBuilder
@@ -58,6 +58,9 @@ public sealed class PluginData : IPluginData
     private static readonly UTF8Encoding _strictUtf8 = new(false, true);
     private static readonly UTF8Encoding _utf8 = new(false);
     private static readonly char[] _invalidNameChars = Path.GetInvalidFileNameChars();
+
+    /// <summary>返回持有文件队列的路径数，供测试验证队列在空闲时回收。</summary>
+    internal static int ActiveFileQueueCount => _fileQueues.Count;
 
     private readonly PluginLog _logger;
     private int _oldLine;
@@ -229,7 +232,8 @@ public sealed class PluginData : IPluginData
     private static T ForPlugin<T>(string pluginId, Func<PluginData, T> action, T invalid)
     {
         if (PluginStorage.IsValidId(pluginId)) return action(new PluginData(pluginId));
-        Logger.Log(LogLevel.Error, $"{PathOutOfRange}：插件 ID 不能用作目录名");
+        if (InvalidIdLogGate.Shared.TryEnter(out string suffix))
+            Logger.Log(LogLevel.Error, $"{PathOutOfRange}：插件 ID 不能用作目录名{suffix}");
         return invalid;
     }
 
@@ -275,11 +279,14 @@ public sealed class PluginData : IPluginData
             result = new Failure(PathOutOfRange);
         else
         {
-            FileQueue queue = _fileQueues.GetOrAdd(path, static _ => new FileQueue());
-            queue.Enter();
-            try { result = action(path); }
+            FileQueue queue = AcquireFileQueue(path, out long ticket);
+            try
+            {
+                queue.Enter(ticket);
+                result = action(path);
+            }
             catch (Exception ex) when (PluginStorage.IsFileException(ex)) { result = FromFileException(ex, fallback); }
-            finally { queue.Exit(); }
+            finally { queue.Release(path, ticket); }
         }
 
         // 日志目标可能再次访问本文件，不能在持有票据时调用。
@@ -288,11 +295,22 @@ public sealed class PluginData : IPluginData
         return onError(failure.Code);
     }
 
+    private static FileQueue AcquireFileQueue(string path, out long ticket)
+    {
+        while (true)
+        {
+            FileQueue queue = _fileQueues.GetOrAdd(path, static _ => new FileQueue());
+            if (queue.TryAcquire(out ticket)) return queue;
+        }
+    }
+
     private bool TryResolvePath(string? name, string? directory, out string path)
     {
         path = string.Empty;
-        if (string.IsNullOrEmpty(name) || !MakeRelative(name, out string relativeName) || relativeName.Length == 0 ||
-            !MakeRelative(directory ?? string.Empty, out string relativeDirectory)) return false;
+        // 单个「/」是 Directory 的旧版默认值，不是文件名或系统根路径。
+        string directoryValue = directory is null or "/" ? string.Empty : directory;
+        if (string.IsNullOrEmpty(name) || !MakeRelative(name, out string relativeName) ||
+            !MakeRelative(directoryValue, out string relativeDirectory)) return false;
 
         try
         {
@@ -309,12 +327,14 @@ public sealed class PluginData : IPluginData
     private static bool MakeRelative(string value, out string relative)
     {
         relative = string.Empty;
-        if (value.Length > 1 && IsSeparator(value[0]) && IsSeparator(value[1])) return false;
+        if (value.Length > 0 && (IsSeparator(value[0]) || Path.IsPathRooted(value))) return false;
         char separator = Path.DirectorySeparatorChar;
-        relative = value.Replace('/', separator).Replace('\\', separator).TrimStart(separator);
+        relative = value.Replace('/', separator).Replace('\\', separator);
+        if (Path.IsPathRooted(relative)) return false;
         foreach (string segment in relative.Split(separator))
         {
-            if (segment.Contains(':') || segment.IndexOfAny(_invalidNameChars) >= 0) return false;
+            if (segment.Contains(':') || segment.IndexOfAny(_invalidNameChars) >= 0 ||
+                PluginStorage.IsReservedDeviceName(segment)) return false;
             // Windows 会折叠尾随点和空格，别名会绕开同路径的票据。
             if (OperatingSystem.IsWindows() && segment.Length > 0 && segment is not ("." or "..") &&
                 segment[^1] is '.' or ' ') return false;
@@ -506,24 +526,52 @@ public sealed class PluginData : IPluginData
         private readonly object _gate = new();
         private long _nextTicket;
         private long _serving;
+        private int _references;
+        private bool _retired;
+        private HashSet<long>? _abandoned;
+
+        /// <summary>队列未退休时登记一个引用和票据。</summary>
+        internal bool TryAcquire(out long ticket)
+        {
+            lock (_gate)
+            {
+                ticket = 0;
+                if (_retired) return false;
+                _references++;
+                ticket = _nextTicket++;
+                return true;
+            }
+        }
 
         /// <summary>按票据顺序进入文件操作。</summary>
-        internal void Enter()
+        internal void Enter(long ticket)
         {
-            long ticket = Interlocked.Increment(ref _nextTicket) - 1;
             lock (_gate)
             {
                 while (ticket != _serving) Monitor.Wait(_gate);
             }
         }
 
-        /// <summary>释放票据，唤醒下一位等待者。</summary>
-        internal void Exit()
+        /// <summary>释放票据和引用，最后一个引用移除当前队列。</summary>
+        internal void Release(string path, long ticket)
         {
             lock (_gate)
             {
-                _serving++;
-                Monitor.PulseAll(_gate);
+                if (ticket == _serving)
+                {
+                    do { _serving++; }
+                    while (_abandoned?.Remove(_serving) == true);
+                    Monitor.PulseAll(_gate);
+                }
+                else
+                {
+                    // 等待被中断时留下不可服务的票据，下一位需要跳过它。
+                    (_abandoned ??= new()).Add(ticket);
+                }
+
+                if (--_references != 0) return;
+                _retired = true;
+                _fileQueues.TryRemove(new KeyValuePair<string, FileQueue>(path, this));
             }
         }
     }

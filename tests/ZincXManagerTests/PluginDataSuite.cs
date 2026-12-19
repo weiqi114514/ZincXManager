@@ -23,7 +23,7 @@ namespace ZincXManagerTests;
 /// <para>正常使用：五类写模式、多行、键值分组、UTF-8 与并发；异常使用：越界、坏字节、路径逃逸、缺失文件；
 /// 启动目录与模块开关由真进程用例覆盖。</para>
 /// </summary>
-public static class PluginDataSuite
+public static partial class PluginDataSuite
 {
     private static readonly UTF8Encoding Utf8NoBom = new(false);
 
@@ -47,6 +47,7 @@ var r = new SuiteResult { Name = "套件 51:插件数据与日志" };
             RunPathBoundaryCase(r, NewId("p", dataIds, logIds));
             await RunConcurrencyCaseAsync(r, NewId("c", dataIds, logIds));
             RunRootLayoutCase(r);
+            await RunBoundaryCasesAsync(r, tempRoot, dataIds, logIds);
             RunStartupProcessCases(r, tempRoot, debugMs);
         }
         catch (Exception ex)
@@ -882,7 +883,7 @@ var r = new SuiteResult { Name = "套件 51:插件数据与日志" };
                 results[slot] = (w % 2 == 0 ? d1 : d2).WriteTextLine("same.txt", "down", $"T{w}-{i}", WriteMode.NewLine);
             }
         })).ToArray();
-        await Task.WhenAll(tasks);
+        await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(30));
         Volatile.Write(ref writersDone, true);
         await reader;
         string[] final = d1.ReadText("same.txt");
@@ -907,7 +908,7 @@ var r = new SuiteResult { Name = "套件 51:插件数据与日志" };
                 d2.WriteTextLine($"f{f}.txt", "1", $"F{f}-{i}", WriteMode.NewLine, null, "/");
             }
         })).ToArray();
-        await Task.WhenAll(fileTasks);
+        await Task.WhenAll(fileTasks).WaitAsync(TimeSpan.FromSeconds(30));
         bool differentOK = true;
         var differentDetail = new StringBuilder();
         for (int f = 0; f < fileCount; f++)
@@ -920,21 +921,43 @@ var r = new SuiteResult { Name = "套件 51:插件数据与日志" };
         r.Add("并发:4 线程分别写 4 个不同文件，各自 20 行完整无串写", differentOK, differentOK ? "全部符合" : differentDetail.ToString());
 
         // 同文件先来后到：用 FileQueue 票据观测两实例进入同一队列的先后，再核对最终行序。
+        // 新契约：空闲队列在最后一个引用释放后立即退休并从字典移除，下次写入是新队列、票据从 0 重新开始。
+        // 这里先用反射占住该路径队列的一张票据（等价于一个慢写入者正在写），占位期间队列不会退休；
+        // 再依次提交 A、B，两者都进入排队后释放占位，由队列按票据顺序放行，最终行序稳定为 BASE、A、B。
         const string order = "order.txt";
         d1.CreateDat(order);
         d1.WriteTextLine(order, "1", "BASE", WriteMode.Overwrite);
         string orderFull = Path.GetFullPath(PathOf(id, order));
-        long baseline = ReadQueueTicket(orderFull);
-        Task<string> first = Task.Run(() => d1.WriteTextLine(order, "down", "A", WriteMode.NewLine));
-        bool sawFirst = WaitForTicket(orderFull, baseline + 1, 5000);
-        Task<string> second = Task.Run(() => d2.WriteTextLine(order, "down", "B", WriteMode.NewLine));
-        bool sawSecond = WaitForTicket(orderFull, baseline + 2, 5000);
-        string[] orderResults = await Task.WhenAll(first, second);
+        bool held = TryHoldQueueTicket(orderFull, out object? holdQueue, out long holdTicket, out string holdDetail);
+        bool sawFirst = false, sawSecond = false;
+        string[] orderResults;
+        if (!held)
+        {
+            orderResults = new[] { "未占位", "未占位" };
+        }
+        else
+        {
+            Task<string> first = Task.Run(() => d1.WriteTextLine(order, "down", "A", WriteMode.NewLine));
+            Task<string>? second = null;
+            try
+            {
+                // 占位票据 t 时 _nextTicket = t+1；A 取 t+1 后 _nextTicket = t+2；B 取 t+2 后 _nextTicket = t+3。
+                sawFirst = WaitForTicket(orderFull, holdTicket + 2, 5000);
+                second = Task.Run(() => d2.WriteTextLine(order, "down", "B", WriteMode.NewLine));
+                sawSecond = WaitForTicket(orderFull, holdTicket + 3, 5000);
+            }
+            finally
+            {
+                ReleaseQueueTicket(holdQueue!, orderFull, holdTicket);
+            }
+            // 占位票据一旦释放失败，这里不能永久挂起：超时后按超时异常记为失败项，由外层 catch 落到测试结果。
+            orderResults = await Task.WhenAll(first, second!).WaitAsync(TimeSpan.FromSeconds(10));
+        }
         string[] orderLines = d2.ReadText(order);
         r.Add("并发:两个实例共享同一路径队列，按进入票据先后写入（先 A 后 B）",
-            sawFirst && sawSecond && orderResults[0] == "WriteSucceeded" && orderResults[1] == "WriteSucceeded"
+            held && sawFirst && sawSecond && orderResults[0] == "WriteSucceeded" && orderResults[1] == "WriteSucceeded"
             && LinesEqual(new[] { "BASE", "A", "B" }, orderLines),
-            $"first ticket={sawFirst} second ticket={sawSecond} 结果={orderResults[0]}/{orderResults[1]} 行={Show(orderLines)}");
+            $"hold={held}({holdDetail}) ticket={holdTicket} first ticket={sawFirst} second ticket={sawSecond} 结果={orderResults[0]}/{orderResults[1]} 行={Show(orderLines)}");
     }
 
     private static object? FindFileQueue(string fullPath)
@@ -968,6 +991,35 @@ var r = new SuiteResult { Name = "套件 51:插件数据与日志" };
             Thread.Sleep(2);
         }
         return ReadQueueTicket(fullPath) >= expected;
+    }
+
+    /// <summary>反射调用生产代码的队列入口，占住该路径的一张票据；不释放则队列保持存活、不退休。</summary>
+    private static bool TryHoldQueueTicket(string fullPath, out object? queue, out long ticket, out string detail)
+    {
+        queue = null;
+        ticket = -1;
+        detail = "";
+        try
+        {
+            MethodInfo? acquire = typeof(PluginData).GetMethod("AcquireFileQueue", BindingFlags.NonPublic | BindingFlags.Static);
+            if (acquire is null) { detail = "未找到 AcquireFileQueue"; return false; }
+            object?[] args = { fullPath, 0L };
+            queue = acquire.Invoke(null, args);
+            ticket = args[1] is long t ? t : -1;
+            if (queue is null) { detail = "返回空队列"; return false; }
+            detail = "已占位";
+            return true;
+        }
+        catch (Exception ex) { detail = ex.GetType().Name + ":" + ex.Message; return false; }
+    }
+
+    /// <summary>释放占位票据，让已排队的写入按票据顺序进入。</summary>
+    private static void ReleaseQueueTicket(object queue, string fullPath, long ticket)
+    {
+        // 不吞反射异常：找不到 Release 或调用失败必须抛，否则占位票据不释放，排队写入会永久挂起。
+        MethodInfo release = queue.GetType().GetMethod("Release", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new MissingMethodException(queue.GetType().Name, "Release");
+        release.Invoke(queue, new object[] { fullPath, ticket });
     }
 
     // ================================================================== 根目录 / 启动

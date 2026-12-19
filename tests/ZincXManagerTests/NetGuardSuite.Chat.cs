@@ -64,12 +64,13 @@ public static partial class NetGuardSuite
         File.WriteAllText(netFile, "10.99.88.77\n2001:db8::9\n", new UTF8Encoding(false));
         const int port = 21919, ctrl = 21920;
         const string secret = "standalone-secret-0123456789abcdef";
+        const string controlSecret = "standalone-control-secret-012345abcdef";
         var args = new[]
         {
             "--port", port.ToString(), "--data", Path.Combine(dir, "data"),
             "--zxms-config", cfg, "--net-file", netFile, "--country-db", dbPath,
         };
-        using var chat = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = secret });
+        using var chat = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = secret, ["ZXM_NET_CONTROL_SECRET"] = controlSecret });
         Log("chat1 started pid=" + chat.Proc.Id);
 
         bool up = chat.WaitForOutOrErr("聊天宿主启动", 15000);
@@ -96,23 +97,25 @@ public static partial class NetGuardSuite
         r.Add("独立聊天 控制口 /chat/api/capabilities → 404", ccap.Status == 404, $"HTTP {ccap.Status} err={ccap.Error}");
 
         long Now() => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        List<KeyValuePair<string, string>> Hs(long ts, string sig, string? extraName = null, string? extraVal = null)
+        List<KeyValuePair<string, string>> Hs(long ts, string sig, string? nonceOverride = null, string? extraName = null, string? extraVal = null, bool includeNonce = true)
         {
             var l = new List<KeyValuePair<string, string>>
             {
                 new("X-ZXM-Timestamp", ts.ToString(CultureInfo.InvariantCulture)),
-                new("X-ZXM-Signature", sig),
             };
+            if (includeNonce) l.Add(new("X-ZXM-Nonce", nonceOverride ?? NetControlAuth.CreateNonce()));
+            l.Add(new("X-ZXM-Signature", sig));
             if (extraName != null) l.Add(new(extraName, extraVal ?? ""));
             return l;
         }
         Task<NetGuardKit.HttpResp> PushRaw(byte[] body, IEnumerable<KeyValuePair<string, string>>? heads, string method = "POST", string path = "/_net/policy")
             => NetGuardKit.HttpSendAsync(method, ctl + path, method == "POST" ? body : null, heads, null, 10000);
-        Task<NetGuardKit.HttpResp> PushSigned(byte[] body, string? secretOverride = null, long? tsOverride = null, string? sigOverride = null, string method = "POST", string path = "/_net/policy")
+        Task<NetGuardKit.HttpResp> PushSigned(byte[] body, string? secretOverride = null, long? tsOverride = null, string? sigOverride = null, string method = "POST", string path = "/_net/policy", string? nonceOverride = null)
         {
             var ts = tsOverride ?? Now();
-            var sig = sigOverride ?? NetControlAuth.Sign(secretOverride ?? secret, "POST", "/_net/policy", ts, body);
-            return PushRaw(body, Hs(ts, sig), method, path);
+            var nonce = nonceOverride ?? NetControlAuth.CreateNonce();
+            var sig = sigOverride ?? NetControlAuth.Sign(secretOverride ?? controlSecret, "POST", "/_net/policy", ts, nonce, body);
+            return PushRaw(body, Hs(ts, sig, nonce), method, path);
         }
         byte[] Json(string text) => Encoding.UTF8.GetBytes(text);
 
@@ -128,18 +131,45 @@ public static partial class NetGuardSuite
         long now = Now();
         var wrongSecret = await PushSigned(bodyCn, secretOverride: "wrong-secret-0123456789abcdef");
         r.Add("策略接口 密钥不对 → 401", wrongSecret.Status == 401, $"HTTP {wrongSecret.Status}");
-        var goodSig = NetControlAuth.Sign(secret, "POST", "/_net/policy", now, bodyCn);
+        var fixedNonce = NetControlAuth.CreateNonce();
+        var goodSig = NetControlAuth.Sign(controlSecret, "POST", "/_net/policy", now, fixedNonce, bodyCn);
         var tamperedBody = Json("{\"areas\":[\"US\"],\"blacklist\":[]}");
-        var tampered = await PushRaw(tamperedBody, Hs(now, goodSig));
+        var tampered = await PushRaw(tamperedBody, Hs(now, goodSig, fixedNonce));
         r.Add("策略接口 正文被改（签名对原正文）→ 401", tampered.Status == 401, $"HTTP {tampered.Status}");
-        var noTs = await PushRaw(bodyCn, new[] { new KeyValuePair<string, string>("X-ZXM-Signature", goodSig) });
+        var noTs = await PushRaw(bodyCn, new[]
+        {
+            new KeyValuePair<string, string>("X-ZXM-Nonce", fixedNonce),
+            new KeyValuePair<string, string>("X-ZXM-Signature", goodSig),
+        });
         r.Add("策略接口 缺 X-ZXM-Timestamp → 401", noTs.Status == 401, $"HTTP {noTs.Status}");
-        var noSig = await PushRaw(bodyCn, new[] { new KeyValuePair<string, string>("X-ZXM-Timestamp", now.ToString(CultureInfo.InvariantCulture)) });
+        var noSig = await PushRaw(bodyCn, new[]
+        {
+            new KeyValuePair<string, string>("X-ZXM-Timestamp", now.ToString(CultureInfo.InvariantCulture)),
+            new KeyValuePair<string, string>("X-ZXM-Nonce", fixedNonce),
+        });
         r.Add("策略接口 缺 X-ZXM-Signature → 401", noSig.Status == 401, $"HTTP {noSig.Status}");
-        var dupTs = await PushRaw(bodyCn, Hs(now, goodSig, "X-ZXM-Timestamp", now.ToString(CultureInfo.InvariantCulture)));
+        var noNonce = await PushRaw(bodyCn, Hs(now, goodSig, includeNonce: false));
+        r.Add("策略接口 缺 X-ZXM-Nonce（只带时间戳与签名）→ 401", noNonce.Status == 401, $"HTTP {noNonce.Status}");
+        var dupNonce = await PushRaw(bodyCn, Hs(now, goodSig, fixedNonce, "X-ZXM-Nonce", fixedNonce));
+        r.Add("策略接口 重复 X-ZXM-Nonce 头 → 401", dupNonce.Status == 401, $"HTTP {dupNonce.Status}");
+        var dupTs = await PushRaw(bodyCn, Hs(now, goodSig, fixedNonce, "X-ZXM-Timestamp", now.ToString(CultureInfo.InvariantCulture)));
         r.Add("策略接口 重复 X-ZXM-Timestamp 头 → 401", dupTs.Status == 401, $"HTTP {dupTs.Status}");
-        var badTsText = await PushRaw(bodyCn, Hs(now, goodSig).Select(kv => kv.Key == "X-ZXM-Timestamp" ? new KeyValuePair<string, string>(kv.Key, "abc") : kv));
+        var badTsText = await PushRaw(bodyCn, Hs(now, goodSig, fixedNonce).Select(kv => kv.Key == "X-ZXM-Timestamp" ? new KeyValuePair<string, string>(kv.Key, "abc") : kv));
         r.Add("策略接口 时间戳非数字 → 401", badTsText.Status == 401, $"HTTP {badTsText.Status}");
+        var badNonces = new (string Name, string Nonce)[]
+        {
+            ("大写 32 位", fixedNonce.ToUpperInvariant()),
+            ("31 位", fixedNonce[..31]),
+            ("33 位", fixedNonce + "0"),
+            ("非十六进制 32 位", new string('g', 32)),
+        };
+        var badNonceGot = new List<string>();
+        foreach (var (name, badNonce) in badNonces)
+        {
+            var resp = await PushRaw(bodyCn, Hs(now, new string('a', 64), badNonce));
+            if (resp.Status != 401) badNonceGot.Add($"{name}→HTTP {resp.Status}");
+        }
+        r.Add("策略接口 非法 X-ZXM-Nonce（大写/31 位/33 位/非十六进制）→ 均 401", badNonceGot.Count == 0, string.Join("; ", badNonceGot));
         var skewPast = await PushSigned(bodyCn, tsOverride: now - 310);
         var skewFuture = await PushSigned(bodyCn, tsOverride: now + 310);
         r.Add("策略接口 时间戳偏移 -310 / +310 秒 → 401", skewPast.Status == 401 && skewFuture.Status == 401, $"{skewPast.Status}/{skewFuture.Status}");
@@ -150,6 +180,11 @@ public static partial class NetGuardSuite
         var sigNonHex = await PushSigned(bodyCn, sigOverride: new string('z', 64));
         var sig64Wrong = await PushSigned(bodyCn, sigOverride: new string('a', 64));
         r.Add("策略接口 签名 63 位 / 非十六进制 64 位 / 错签名 64 位 → 401", sig63.Status == 401 && sigNonHex.Status == 401 && sig64Wrong.Status == 401, $"{sig63.Status}/{sigNonHex.Status}/{sig64Wrong.Status}");
+        var replayNonce = NetControlAuth.CreateNonce();
+        var replayFirst = await PushSigned(bodyCn, nonceOverride: replayNonce);
+        var replaySecond = await PushSigned(bodyCn, nonceOverride: replayNonce);
+        bool replayLogged = await Task.Run(() => chat.WaitForOutOrErr("拒绝策略更新，随机数重复、请求过期或缓存已满", 3000));
+        r.Add("策略接口 同一 nonce 第一次 200、原样重放第二次 401 且日志记「随机数重复」", replayFirst.Status == 200 && replaySecond.Status == 401 && replayLogged, $"first={replayFirst.Status} second={replaySecond.Status} log={replayLogged}");
 
         var badRequests = new (string Name, string Body)[]
         {
@@ -205,7 +240,7 @@ public static partial class NetGuardSuite
         var atLimit = await PushSigned(exactBytes);
         r.Add("策略接口 正文正好 1 MiB（1048576 字节，多带 pad 属性）签名正确 → 200", exactBytes.Length == 1048576 && atLimit.Status == 200, $"len={exactBytes.Length} HTTP {atLimit.Status} body=[{NetGuardKit.Show(atLimit.Body, 100)}] err={atLimit.Error}");
 
-        string overHead = $"POST /_net/policy HTTP/1.1\r\nHost: 127.0.0.1:{ctrl}\r\nContent-Type: application/json\r\nContent-Length: 1048577\r\nX-ZXM-Timestamp: {Now()}\r\nX-ZXM-Signature: {new string('0', 64)}\r\nConnection: close\r\n\r\n";
+        string overHead = $"POST /_net/policy HTTP/1.1\r\nHost: 127.0.0.1:{ctrl}\r\nContent-Type: application/json\r\nContent-Length: 1048577\r\nX-ZXM-Timestamp: {Now()}\r\nX-ZXM-Nonce: {new string('a', 32)}\r\nX-ZXM-Signature: {new string('0', 64)}\r\nConnection: close\r\n\r\n";
         var overCl = await RawHttpStatusAsync("127.0.0.1", ctrl, overHead);
         r.Add("策略接口 Content-Length=1048577（无正文）→ 413（在读正文前按声明拒绝）", overCl.Contains(" 413", StringComparison.Ordinal), "状态行=" + overCl);
 
@@ -218,7 +253,7 @@ public static partial class NetGuardSuite
             chunked.Write(Encoding.ASCII.GetBytes("\r\n"));
         }
         chunked.Write(Encoding.ASCII.GetBytes("1\r\nA\r\n0\r\n\r\n"));
-        string chunkHead = $"POST /_net/policy HTTP/1.1\r\nHost: 127.0.0.1:{ctrl}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nX-ZXM-Timestamp: {Now()}\r\nX-ZXM-Signature: {new string('0', 64)}\r\nConnection: close\r\n\r\n";
+        string chunkHead = $"POST /_net/policy HTTP/1.1\r\nHost: 127.0.0.1:{ctrl}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nX-ZXM-Timestamp: {Now()}\r\nX-ZXM-Nonce: {new string('b', 32)}\r\nX-ZXM-Signature: {new string('0', 64)}\r\nConnection: close\r\n\r\n";
         var overChunk = await RawHttpStatusAsync("127.0.0.1", ctrl, chunkHead, chunked.ToArray(), 8000);
         r.Add("策略接口 chunked 正文 1048577 字节 → 413（不靠 Content-Length）", overChunk.Contains(" 413", StringComparison.Ordinal), "状态行=" + overChunk);
 
@@ -288,44 +323,103 @@ public static partial class NetGuardSuite
         var absentNet = Path.Combine(dir, "NetConnect.dat");
         byte[] body = Encoding.UTF8.GetBytes("{\"areas\":[\"CN\"],\"blacklist\":[]}");
         long Now() => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        async Task<NetGuardKit.HttpResp> Push(int ctrl, string secret)
+        async Task<NetGuardKit.HttpResp> Push(int ctrl, string controlSecret)
         {
             var ts = Now();
-            var sig = NetControlAuth.Sign(secret, "POST", "/_net/policy", ts, body);
+            var nonce = NetControlAuth.CreateNonce();
+            var sig = NetControlAuth.Sign(controlSecret, "POST", "/_net/policy", ts, nonce, body);
             return await NetGuardKit.HttpSendAsync("POST", $"http://127.0.0.1:{ctrl}/_net/policy", body, new[]
             {
                 new KeyValuePair<string, string>("X-ZXM-Timestamp", ts.ToString(CultureInfo.InvariantCulture)),
+                new KeyValuePair<string, string>("X-ZXM-Nonce", nonce),
                 new KeyValuePair<string, string>("X-ZXM-Signature", sig),
             });
         }
+        const string msgPath = "/chat/api/channels/not-a-channel/messages?limit=1";
+        async Task<int> TokenStatusAsync(int port, string chatSecretForToken)
+        {
+            var token = ChatToken.Sign(chatSecretForToken, "1", "tester", 3600);
+            return (await NetGuardKit.HttpGetAsync($"http://127.0.0.1:{port}{msgPath}", token)).Status;
+        }
 
-        // 1) ZXM_CHAT_SECRET 环境变量优先于 --secret，且不传 --control-port 时默认 port+1
+        // 1) ZXM_CHAT_SECRET 环境变量优先于 --secret（决定聊天令牌密钥）；控制口用独立 ZXM_NET_CONTROL_SECRET；不传 --control-port 时默认 port+1
         const string envSecret = "legacy-env-secret-0123456789abcdef";
         const string argSecret = "legacy-arg-secret-0123456789abcdef";
+        const string controlSecret1 = "legacy-control-secret-0123456789ab";
         {
             var args = new[] { "--port", "21921", "--data", Path.Combine(dir, "d1"), "--zxms-config", cfg, "--net-file", absentNet, "--country-db", dbPath, "--secret", argSecret };
-            using var chat = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = envSecret });
+            using var chat = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = envSecret, ["ZXM_NET_CONTROL_SECRET"] = controlSecret1 });
             bool up = chat.WaitForOutOrErr("聊天宿主启动", 15000);
             r.Add("旧启动方式 --secret + 环境变量：启动成功、默认控制口=端口+1（21922）",
                 up && chat.Out.Contains("控制端口=21922", StringComparison.Ordinal) && chat.Out.Contains("地区=CN", StringComparison.Ordinal) && chat.Out.Contains("黑名单=0", StringComparison.Ordinal),
                 NetGuardKit.Show(chat.Out + chat.Err, 900));
             var h = await NetGuardKit.HttpGetAsync("http://127.0.0.1:21922/_net/health");
             r.Add("旧启动方式 默认控制口 21922 /_net/health → 200 ok", h.Status == 200 && h.Body.Trim() == "ok", $"HTTP {h.Status} body=[{h.Body}] err={h.Error}");
+            var withCtrl = await Push(21922, controlSecret1);
             var withEnv = await Push(21922, envSecret);
             var withArg = await Push(21922, argSecret);
-            r.Add("密钥优先级 环境变量 ZXM_CHAT_SECRET 压过 --secret（env 签 200 / --secret 签 401）", withEnv.Status == 200 && withArg.Status == 401, $"env={withEnv.Status} arg={withArg.Status}");
+            r.Add("控制口独立密钥 用 ZXM_NET_CONTROL_SECRET 签 200；用聊天密钥（env 或 --secret）签策略均 401",
+                withCtrl.Status == 200 && withEnv.Status == 401 && withArg.Status == 401, $"ctrl={withCtrl.Status} env={withEnv.Status} arg={withArg.Status}");
+            int envTok = await TokenStatusAsync(21921, envSecret);
+            int argTok = await TokenStatusAsync(21921, argSecret);
+            r.Add("聊天令牌密钥优先级 环境变量 ZXM_CHAT_SECRET 压过 --secret（env 令牌进入业务层非 401 / --secret 令牌 401）",
+                envTok is 200 or 403 or 404 && argTok == 401, $"env={envTok} arg={argTok}");
         }
 
-        // 2) 无环境变量时 --secret 仍可用
+        // 2) 无聊天密钥环境变量时 --secret 仍作为聊天令牌密钥；控制口仍需独立密钥
         {
             const string onlyArg = "legacy-only-arg-0123456789abcdef";
+            const string controlSecret2 = "legacy-control-secret-0123456789cd";
             var args = new[] { "--port", "21923", "--data", Path.Combine(dir, "d2"), "--zxms-config", cfg, "--net-file", absentNet, "--country-db", dbPath, "--secret", onlyArg };
-            using var chat = NetGuardKit.ChatProc.Start(chatExe, debugPath, args);
+            using var chat = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_NET_CONTROL_SECRET"] = controlSecret2 });
             bool up = chat.WaitForOutOrErr("聊天宿主启动", 15000);
-            r.Add("旧启动方式 只给 --secret（无环境变量）：启动成功、控制口 21924", up && chat.Out.Contains("控制端口=21924", StringComparison.Ordinal), NetGuardKit.Show(chat.Out + chat.Err, 700));
-            var pushed = await Push(21924, onlyArg);
+            r.Add("旧启动方式 只给 --secret（无聊天密钥环境变量）：启动成功、控制口 21924", up && chat.Out.Contains("控制端口=21924", StringComparison.Ordinal), NetGuardKit.Show(chat.Out + chat.Err, 700));
+            var pushed = await Push(21924, controlSecret2);
+            var pushByArg = await Push(21924, onlyArg);
             var h = await NetGuardKit.HttpGetAsync("http://127.0.0.1:21924/_net/health");
-            r.Add("旧启动方式 --secret 生效：签名推送 200、健康检查 200", pushed.Status == 200 && h.Status == 200, $"push={pushed.Status} health={h.Status}");
+            r.Add("旧启动方式 --secret 仍作为聊天令牌密钥（令牌非 401）；策略推送须用独立控制密钥（控制密钥 200 / --secret 签策略 401）、健康检查 200",
+                pushed.Status == 200 && pushByArg.Status == 401 && h.Status == 200, $"push={pushed.Status} pushByArg={pushByArg.Status} health={h.Status}");
+            int argTok = await TokenStatusAsync(21923, onlyArg);
+            r.Add("旧启动方式 --secret 令牌进入业务层（非 401）", argTok is 200 or 403 or 404, $"argTok={argTok}");
+        }
+
+        // 2b) 独立控制密钥缺失/过短/与聊天密钥相同：拒绝启动，退出码 2
+        {
+            const string chatSecret2b = "legacy-control-missing-chat-012345ab";
+            var args = new[] { "--port", "21953", "--data", Path.Combine(dir, "d2b"), "--zxms-config", cfg, "--net-file", absentNet, "--country-db", dbPath };
+            using (var chatNoCtrl = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = chatSecret2b }))
+            {
+                bool exited = chatNoCtrl.WaitExit(10000);
+                string combined = chatNoCtrl.Out + "\n" + chatNoCtrl.Err;
+                r.Add("控制口密钥 缺失 ZXM_NET_CONTROL_SECRET：退出码 2、stderr 含「控制口密钥缺失或过短」「拒绝启动」、端口未监听",
+                    exited && chatNoCtrl.ExitCode == 2 && combined.Contains("控制口密钥缺失或过短", StringComparison.Ordinal) && combined.Contains("拒绝启动", StringComparison.Ordinal) && !await NetGuardKit.WaitPortAsync("127.0.0.1", 21953, 400),
+                    $"exited={exited} code={chatNoCtrl.ExitCode} out=[{NetGuardKit.Tail(combined, 500)}]");
+            }
+            using (var chatShort = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = chatSecret2b, ["ZXM_NET_CONTROL_SECRET"] = new string('k', 31) }))
+            {
+                bool exited = chatShort.WaitExit(10000);
+                string combined = chatShort.Out + "\n" + chatShort.Err;
+                // 31 字符：边界前一档必须拒绝；32 字符边界由其它用例的合法密钥证明
+                r.Add("控制口密钥 31 字符（过短）：退出码 2、stderr 含「控制口密钥缺失或过短」「拒绝启动」",
+                    exited && chatShort.ExitCode == 2 && combined.Contains("控制口密钥缺失或过短", StringComparison.Ordinal) && combined.Contains("拒绝启动", StringComparison.Ordinal),
+                    $"exited={exited} code={chatShort.ExitCode} len=31 out=[{NetGuardKit.Tail(combined, 500)}]");
+            }
+            using (var chatSame = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = chatSecret2b, ["ZXM_NET_CONTROL_SECRET"] = chatSecret2b }))
+            {
+                bool exited = chatSame.WaitExit(10000);
+                string combined = chatSame.Out + "\n" + chatSame.Err;
+                r.Add("控制口密钥 与聊天密钥相同：退出码 2、stderr 含「控制口密钥与聊天密钥相同」「拒绝启动」",
+                    exited && chatSame.ExitCode == 2 && combined.Contains("控制口密钥与聊天密钥相同", StringComparison.Ordinal) && combined.Contains("拒绝启动", StringComparison.Ordinal),
+                    $"exited={exited} code={chatSame.ExitCode} out=[{NetGuardKit.Tail(combined, 500)}]");
+            }
+            using (var chatBoundary = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = chatSecret2b, ["ZXM_NET_CONTROL_SECRET"] = "0123456789abcdef0123456789abcdef" }))
+            {
+                bool up = chatBoundary.WaitForOutOrErr("聊天宿主启动", 15000);
+                var pushedBoundary = await Push(21954, "0123456789abcdef0123456789abcdef");
+                r.Add("控制口密钥 32 字符（最小长度边界）：启动成功、控制密钥签名推送 200",
+                    up && chatBoundary.Out.Contains("控制端口=21954", StringComparison.Ordinal) && pushedBoundary.Status == 200,
+                    $"up={up} push={pushedBoundary.Status} out=[{NetGuardKit.Tail(chatBoundary.Out + chatBoundary.Err, 500)}]");
+            }
         }
 
         // 3) 缺密钥：拒绝启动，退出码 2
@@ -342,8 +436,9 @@ public static partial class NetGuardSuite
         // 4) 缺国家库：日志两条（不可用 + 公网拒绝），本地回环仍放行
         {
             const string secret = "legacy-dbmiss-secret-0123456789abcdef";
+            const string controlSecret4 = "legacy-dbmiss-control-0123456789abcd";
             var args = new[] { "--port", "21925", "--data", Path.Combine(dir, "d4"), "--zxms-config", cfg, "--net-file", absentNet, "--country-db", Path.Combine(dir, "no-such.mmdb") };
-            using var chat = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = secret });
+            using var chat = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = secret, ["ZXM_NET_CONTROL_SECRET"] = controlSecret4 });
             bool up = chat.WaitForOutOrErr("聊天宿主启动", 15000);
             string outText = chat.Out;
             r.Add("缺国家库 启动日志：国家库可用=False + 警告「国家库缺失或无法打开，公网连接将被拒绝」",
@@ -352,15 +447,16 @@ public static partial class NetGuardSuite
             var h = await NetGuardKit.HttpGetAsync("http://127.0.0.1:21926/_net/health");
             var cap = await NetGuardKit.HttpGetAsync("http://127.0.0.1:21925/chat/api/capabilities");
             r.Add("缺国家库 本地回环仍放行：控制口 200 ok、公网口 capabilities 200", h.Status == 200 && h.Body.Trim() == "ok" && cap.Status == 200, $"health={h.Status} cap={cap.Status} err={cap.Error}");
-            var pushed = await Push(21926, secret);
+            var pushed = await Push(21926, controlSecret4);
             r.Add("缺国家库 情形下策略推送仍 200（启动未崩）", pushed.Status == 200, $"HTTP {pushed.Status}");
         }
 
         // 5) --control-port 与 --port 相同：拒绝启动（退出码 2）
         {
             const string secret = "legacy-conflict-secret-0123456789abcdef";
+            const string controlSecret5 = "legacy-conflict-control-0123456789ab";
             var args = new[] { "--port", "21928", "--control-port", "21928", "--data", Path.Combine(dir, "d5"), "--zxms-config", cfg, "--net-file", absentNet, "--country-db", dbPath };
-            using var chat = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = secret });
+            using var chat = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = secret, ["ZXM_NET_CONTROL_SECRET"] = controlSecret5 });
             bool exited = chat.WaitExit(10000);
             string combined = chat.Out + "\n" + chat.Err;
             r.Add("端口冲突 --control-port=--port：拒绝启动退出码 2、报「控制端口与聊天端口冲突」", exited && chat.ExitCode == 2 && combined.Contains("控制端口与聊天端口冲突", StringComparison.Ordinal),
@@ -371,12 +467,13 @@ public static partial class NetGuardSuite
         // 6) 启动期黑名单：--net-file 含 127.0.0.1，未推送任何策略前公网口即被拒（控制口仍通）
         {
             const string startupSecret = "legacy-startup-file-secret-0123456789abcdef";
+            const string controlSecret6 = "legacy-startup-control-0123456789abc";
             var startupDir = Path.Combine(dir, "d6");
             Directory.CreateDirectory(startupDir);
             var blockedNet = Path.Combine(startupDir, "NetConnect.dat");
             File.WriteAllText(blockedNet, "127.0.0.1\n10.99.88.77\n", new UTF8Encoding(false));
             var args = new[] { "--port", "21929", "--data", Path.Combine(startupDir, "data"), "--zxms-config", cfg, "--net-file", blockedNet, "--country-db", dbPath };
-            using var chat6 = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = startupSecret });
+            using var chat6 = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = startupSecret, ["ZXM_NET_CONTROL_SECRET"] = controlSecret6 });
             bool up6 = chat6.WaitForOutOrErr("聊天宿主启动", 15000);
             r.Add("启动期黑名单 启动日志：黑名单=2（--net-file 初始读出）",
                 up6 && chat6.Out.Contains("黑名单=2", StringComparison.Ordinal), NetGuardKit.Show(chat6.Out + chat6.Err, 800));
@@ -387,7 +484,7 @@ public static partial class NetGuardSuite
                 initBlocked.Status == 0 && chat6.Out.Contains("拒绝聊天连接，来源=127.0.0.1，原因=Blacklisted", StringComparison.Ordinal),
                 $"HTTP {initBlocked.Status} err={initBlocked.Error} | {NetGuardKit.Tail(chat6.Out, 500)}");
             var ctl6 = await NetGuardKit.HttpGetAsync("http://127.0.0.1:21930/_net/health");
-            var pushed6 = await Push(21930, startupSecret);
+            var pushed6 = await Push(21930, controlSecret6);
             await Task.Delay(250);
             var after6 = await NetGuardKit.HttpGetAsync("http://127.0.0.1:21929/chat/api/capabilities");
             r.Add("启动期黑名单 推送黑名单=[] 后回环恢复：策略 200、capabilities 200、控制口 200 ok",
@@ -406,6 +503,7 @@ public static partial class NetGuardSuite
         var dir = Path.Combine(root, "fail-closed");
         Directory.CreateDirectory(dir);
         const string chatSecret = "fail-closed-secret-0123456789abcdef";
+        const string controlSecret = "fail-closed-control-secret-01234567";
         const string nonLocal = "26.38.105.43";
 
         string ExpectedReason(string ip)
@@ -415,14 +513,16 @@ public static partial class NetGuardSuite
             return !lk.DatabaseAvailable ? "DatabaseUnavailable" : lk.CountryCode is null ? "UnknownLocation" : lk.CountryCode == "CN" ? "Allowed" : "CountryNotAllowed";
         }
 
-        async Task<NetGuardKit.HttpResp> PushTextAsync(int ctrl, string secret, string text)
+        async Task<NetGuardKit.HttpResp> PushTextAsync(int ctrl, string signingSecret, string text)
         {
             var body = Encoding.UTF8.GetBytes(text);
             var ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            var sig = NetControlAuth.Sign(secret, "POST", "/_net/policy", ts, body);
+            var nonce = NetControlAuth.CreateNonce();
+            var sig = NetControlAuth.Sign(signingSecret, "POST", "/_net/policy", ts, nonce, body);
             return await NetGuardKit.HttpSendAsync("POST", $"http://127.0.0.1:{ctrl}/_net/policy", body, new[]
             {
                 new KeyValuePair<string, string>("X-ZXM-Timestamp", ts.ToString(CultureInfo.InvariantCulture)),
+                new KeyValuePair<string, string>("X-ZXM-Nonce", nonce),
                 new KeyValuePair<string, string>("X-ZXM-Signature", sig),
             });
         }
@@ -433,7 +533,7 @@ public static partial class NetGuardSuite
             var cfg1 = Path.Combine(dir, "cfg-zz.ini");
             File.WriteAllText(cfg1, "\r\n[net]\r\nnetconnectarea=ZZ &连接地区\r\n", new UTF8Encoding(false));
             var args = new[] { "--port", port.ToString(), "--data", Path.Combine(dir, "d1"), "--zxms-config", cfg1, "--net-file", Path.Combine(dir, "net1.dat"), "--country-db", dbPath };
-            using var chat = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = chatSecret });
+            using var chat = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = chatSecret, ["ZXM_NET_CONTROL_SECRET"] = controlSecret });
             bool up = chat.WaitForOutOrErr("聊天宿主启动", 15000);
             string boot = chat.Out;
             bool invalidBoot = boot.Contains("聊天端口=21931，控制端口=21932，地区配置无效，拒绝非内网连接，黑名单=0，国家库可用=True", StringComparison.Ordinal)
@@ -449,7 +549,7 @@ public static partial class NetGuardSuite
             r.Add($"独立聊天 fail-closed [net]=ZZ 非内网源 {nonLocal} 被拒（无 200 响应）并记 ConfigurationInvalid",
                 !nl.Contains(" 200 ", StringComparison.Ordinal) && nlLog, $"resp=[{NetGuardKit.Show(nl, 200)}] log={nlLog}");
 
-            var pushCn = await PushTextAsync(ctrl, chatSecret, "{\"areas\":[\"CN\"],\"blacklist\":[]}");
+            var pushCn = await PushTextAsync(ctrl, controlSecret, "{\"areas\":[\"CN\"],\"blacklist\":[]}");
             bool applied = await Task.Run(() => WaitUntil(() => chat.Out.Contains("已应用 ZXMS 聊天连接策略", StringComparison.Ordinal), 5000));
             string exp = ExpectedReason(nonLocal);
             Log($"USABILITY nonLocalCountry={nonLocal} country={exp} (standalone fail-closed)");
@@ -474,7 +574,7 @@ public static partial class NetGuardSuite
             var cfg2 = Path.Combine(dir, "cfg-wrong-group.ini");
             File.WriteAllText(cfg2, "[zxms]\r\nnetconnectarea=CN\r\n", new UTF8Encoding(false));
             var args = new[] { "--port", port.ToString(), "--data", Path.Combine(dir, "d2"), "--zxms-config", cfg2, "--net-file", Path.Combine(dir, "net2.dat"), "--country-db", dbPath };
-            using var chat = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = chatSecret });
+            using var chat = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = chatSecret, ["ZXM_NET_CONTROL_SECRET"] = controlSecret });
             bool up = chat.WaitForOutOrErr("聊天宿主启动", 15000);
             string boot = chat.Out;
             bool invalidBoot = boot.Contains("聊天端口=21937，控制端口=21938，地区配置无效，拒绝非内网连接，黑名单=0，国家库可用=True", StringComparison.Ordinal)
@@ -494,7 +594,7 @@ public static partial class NetGuardSuite
             var cfg3 = Path.Combine(dir, "cfg-dup.ini");
             File.WriteAllText(cfg3, "[net]\r\nnetconnectarea=CN\r\n[net]\r\nnetconnectarea=US\r\n", new UTF8Encoding(false));
             var args = new[] { "--port", port.ToString(), "--data", Path.Combine(dir, "d3"), "--zxms-config", cfg3, "--net-file", Path.Combine(dir, "net3.dat"), "--country-db", dbPath };
-            using var chat = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = chatSecret });
+            using var chat = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = chatSecret, ["ZXM_NET_CONTROL_SECRET"] = controlSecret });
             bool up = chat.WaitForOutOrErr("聊天宿主启动", 15000);
             string boot = chat.Out;
             bool invalidBoot = boot.Contains("聊天端口=21939，控制端口=21940，地区配置无效，拒绝非内网连接，黑名单=0，国家库可用=True", StringComparison.Ordinal)
@@ -514,7 +614,7 @@ public static partial class NetGuardSuite
             var cfg4 = Path.Combine(dir, "no-such-config.ini");
             try { if (File.Exists(cfg4)) File.Delete(cfg4); } catch { }
             var args = new[] { "--port", port.ToString(), "--data", Path.Combine(dir, "d4"), "--zxms-config", cfg4, "--net-file", Path.Combine(dir, "net4.dat"), "--country-db", dbPath };
-            using var chat = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = chatSecret });
+            using var chat = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = chatSecret, ["ZXM_NET_CONTROL_SECRET"] = controlSecret });
             bool up = chat.WaitForOutOrErr("聊天宿主启动", 15000);
             string boot = chat.Out;
             bool invalidBoot = boot.Contains("聊天端口=21941，控制端口=21942，地区配置无效，拒绝非内网连接，黑名单=0，国家库可用=True", StringComparison.Ordinal)
@@ -536,7 +636,7 @@ public static partial class NetGuardSuite
             var cfg5 = Path.Combine(dir, "cfg-defer.ini");
             File.WriteAllText(cfg5, "[net]\r\nnetconnectarea=ZZ\r\n", new UTF8Encoding(false));
             var args = new[] { "--port", port.ToString(), "--data", Path.Combine(dir, "d5"), "--zxms-config", cfg5, "--net-file", Path.Combine(dir, "net5.dat"), "--country-db", dbPath, "--defer-policy" };
-            using var chat = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = chatSecret });
+            using var chat = NetGuardKit.ChatProc.Start(chatExe, debugPath, args, new Dictionary<string, string> { ["ZXM_CHAT_SECRET"] = chatSecret, ["ZXM_NET_CONTROL_SECRET"] = controlSecret });
             bool up = chat.WaitForOutOrErr("聊天宿主启动", 15000);
             string boot = chat.Out + "\n" + chat.Err;
             bool deferBoot = boot.Contains("聊天端口=21945，控制端口=21946，等待宿主推送策略，推送前拒绝非内网连接，黑名单=0，国家库可用=True", StringComparison.Ordinal)
@@ -553,7 +653,7 @@ public static partial class NetGuardSuite
 
             int Applied() => chat.Out.Split("已应用 ZXMS 聊天连接策略").Length - 1;
             int appliedBefore = Applied();
-            var emptyPush = await PushTextAsync(ctrl, chatSecret, "{\"areas\":[],\"blacklist\":[]}");
+            var emptyPush = await PushTextAsync(ctrl, controlSecret, "{\"areas\":[],\"blacklist\":[]}");
             bool emptyApplied = await Task.Run(() => WaitUntil(() => Applied() > appliedBefore, 5000));
             await Task.Delay(200);
             var capEmpty = await NetGuardKit.HttpGetAsync($"http://127.0.0.1:{port}/chat/api/capabilities");
@@ -568,7 +668,7 @@ public static partial class NetGuardSuite
 
             // 黑名单优先：空地区下把回环 127.0.0.1 拉黑 → 回环新连接被拒、控制口探活不受影响
             int appliedBeforeBl = Applied();
-            var blPush = await PushTextAsync(ctrl, chatSecret, "{\"areas\":[],\"blacklist\":[\"127.0.0.1\"]}");
+            var blPush = await PushTextAsync(ctrl, controlSecret, "{\"areas\":[],\"blacklist\":[\"127.0.0.1\"]}");
             bool blApplied = await Task.Run(() => WaitUntil(() => Applied() > appliedBeforeBl, 5000));
             await Task.Delay(200);
             var capBl = await NetGuardKit.HttpGetAsync($"http://127.0.0.1:{port}/chat/api/capabilities");
@@ -586,15 +686,15 @@ public static partial class NetGuardSuite
                 $"push={blPush.Status} applied={blApplied} capStatus={capBl.Status} resp=[{NetGuardKit.Show(capBl.Body, 160)}] health={hBl.Status} denyLog={blDenyLog}");
 
             // 非空但含非法地区码：仍 400，且旧策略（回环已被拉黑）保持不变
-            var badOne = await PushTextAsync(ctrl, chatSecret, "{\"areas\":[\"ZZ\"],\"blacklist\":[]}");
-            var badTwo = await PushTextAsync(ctrl, chatSecret, "{\"areas\":[\"CN\",\"ZZ\"],\"blacklist\":[]}");
+            var badOne = await PushTextAsync(ctrl, controlSecret, "{\"areas\":[\"ZZ\"],\"blacklist\":[]}");
+            var badTwo = await PushTextAsync(ctrl, controlSecret, "{\"areas\":[\"CN\",\"ZZ\"],\"blacklist\":[]}");
             await Task.Delay(200);
             var capUnchanged = await NetGuardKit.HttpGetAsync($"http://127.0.0.1:{port}/chat/api/capabilities");
             r.Add("独立聊天 推非法非空地区 [\"ZZ\"] 与 [\"CN\",\"ZZ\"] → 均 400；旧策略保留（回环仍被黑名单拒绝）",
                 badOne.Status == 400 && badTwo.Status == 400 && !capUnchanged.Body.Contains(" 200 ", StringComparison.Ordinal),
                 $"one={badOne.Status} two={badTwo.Status} capStatus={capUnchanged.Status}");
 
-            var pushCn = await PushTextAsync(ctrl, chatSecret, "{\"areas\":[\"CN\"],\"blacklist\":[]}");
+            var pushCn = await PushTextAsync(ctrl, controlSecret, "{\"areas\":[\"CN\"],\"blacklist\":[]}");
             bool applied = await Task.Run(() => WaitUntil(() => Applied() > appliedBeforeBl + 1, 5000));
             string exp = ExpectedReason(nonLocal);
             await Task.Delay(1200);

@@ -12,7 +12,7 @@ namespace ZincXManagerShared.Network;
 /// <summary>
 /// TCP 客户端实现(<see cref="IClient"/>)。ZXMC 用它连 ZXMS / ZXMOS。
 ///
-/// 收包链路:后台接收循环用 <see cref="Packet.ReadAsync"/> 解析完整包 → 交给 <see cref="PacketDispatcher{TPacket}"/>
+/// 收包链路:后台接收循环用 <see cref="Packet.ReadAsync(Stream, CancellationToken)"/> 解析完整包 → 交给 <see cref="PacketDispatcher{TPacket}"/>
 /// 入队 → 处理任务按顺序执行 handler(所以 handler 慢不会卡住收包)。
 /// 发包链路:<see cref="WriteAsync"/> 抢写锁 → <c>Packet.ToBytes()</c> → 写网络流。
 ///
@@ -166,6 +166,12 @@ public class TcpClient : IClient
         catch (EndOfStreamException)
         {
             Logger.Log(LogLevel.Info, "[Network] 服务端已关闭连接");
+        }
+        catch (PacketReadTimeoutException)
+        {
+            _disconnected = true;
+            _client.Dispose();
+            Logger.Log(LogLevel.Warning, $"[网络] 连接 {Target}:{_port} 读包超时，已断开。");
         }
         catch (IOException ex)
         {

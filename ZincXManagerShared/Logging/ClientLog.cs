@@ -42,13 +42,13 @@ public static class ClientLog
     /// <summary>追加一行:时间 [标签] 内容。</summary>
     public static void Write(string tag, string message)
     {
-        var line = $"[{DateTime.Now:HH:mm:ss}] [{tag}] {message}{Environment.NewLine}";
+        var line = $"[{DateTime.Now:HH:mm:ss}] [{tag}] {message}";
 
         lock (Sync)
         {
             try
             {
-                File.AppendAllText(Path, line, Encoding.UTF8);
+                File.AppendAllText(Path, LogLine.Single(line) + Environment.NewLine, Encoding.UTF8);
             }
             catch (Exception ex)
             {

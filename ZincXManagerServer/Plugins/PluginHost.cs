@@ -3,7 +3,7 @@ using System.Collections.Generic; // 提供 IReadOnlyDictionary、IReadOnlyList
 using System.Runtime.CompilerServices; // 提供 MethodImpl、MethodImplOptions
 using System.Threading; // 提供 Monitor
 using ZincXManager.PluginApi; // 提供插件契约、PluginData、PluginLog
-using ZincXManagerShared.Logging; // 提供 Logger、LogLevel
+using ZincXManagerShared.Logging; // 提供 Logger、LogLevel、LogLine。
 
 namespace ZincXManagerServer.Plugins;
 
@@ -148,7 +148,7 @@ internal sealed class PluginHost : IDisposable
         {
             // 依赖不可用属于启动前置条件不满足，与真正的 Enter 崩溃分开记
             errorCode = PluginErrors.DependencyMissing;
-            detail = $"依赖 {ex.PluginId} 不可用（{ex.Reason}）：{ex.Message}";
+            detail = LogLine.Single($"依赖 {ex.PluginId} 不可用（{ex.Reason}）：{ex.Message}");
             State.Kind = PluginStateKind.CompileFailed;
             State.ErrorCode = errorCode;
             State.Detail = detail;
@@ -157,7 +157,7 @@ internal sealed class PluginHost : IDisposable
         }
         catch (Exception ex)
         {
-            detail = $"{ex.GetType().Name}: {ex.Message}";
+            detail = LogLine.Single($"{ex.GetType().Name}: {ex.Message}");
             State.Kind = PluginStateKind.CompileFailed;
             State.ErrorCode = errorCode;
             State.Detail = detail;
@@ -465,7 +465,7 @@ internal sealed class PluginHost : IDisposable
     /// <param name="message">一行文本。</param>
     internal void WriteLog(string? message)
     {
-        string text = message ?? "(null)";
+        string text = LogLine.Single(message ?? "(null)");
         int maxText = Math.Max(0, LogMaxChars - Id.Length - "[] ".Length);
         if (text.Length > maxText)
         {
@@ -532,7 +532,7 @@ internal sealed class PluginHost : IDisposable
             }
             catch (Exception ex)
             {
-                string detail = $"Invoke {method} 失败：{ex.GetType().FullName}: {ex.Message}";
+                string detail = LogLine.Single($"Invoke {method} 失败：{ex.GetType().FullName}: {ex.Message}");
                 PluginDiagnostics.Record(pluginId, PluginErrors.InvokeFailed, detail);
                 Logger.Log(LogLevel.Error, $"[plugin:{pluginId}] {PluginErrors.InvokeFailed} {detail}");
                 throw;

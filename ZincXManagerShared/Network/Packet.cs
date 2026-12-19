@@ -16,7 +16,7 @@ namespace ZincXManagerShared.Network;
 ///  16    N   Data   负载
 /// </code>
 ///
-/// 发送用 <see cref="ToBytes"/>,接收用 <see cref="ReadAsync"/>(客户端与服务端的接收循环共用,解析只有这一份)。
+/// 发送用 <see cref="ToBytes"/>，接收用 <see cref="ReadAsync(Stream, CancellationToken)"/>。
 /// </summary>
 public class Packet
 {
@@ -25,6 +25,11 @@ public class Packet
 
     /// <summary>负载上限为 10 MiB；在分配缓冲前拒绝超限包。</summary>
     public const int MaxPayloadLength = (int)NetGuardLimits.NormalPayloadLimit;
+
+    /// <summary>读到首字节后的默认读包总时限。</summary>
+    public static readonly TimeSpan DefaultReadTimeout = TimeSpan.FromSeconds(30);
+
+    private const int InitialPayloadCapacity = 64 * 1024;
 
     private readonly ulong _id;      // 64-bit message id
     private readonly ushort _type;   // 16-bit message type
@@ -79,29 +84,67 @@ public class Packet
         return combined;
     }
 
-    /// <summary>
-    /// 解包:先读满 16 字节包头,再按 Length 读满负载。
-    /// 用 <c>ReadExactlyAsync</c> 攒够才返回,所以网络分片到达也没关系。
-    /// </summary>
-    /// <exception cref="EndOfStreamException">对端关闭(还没读满就到流末尾)</exception>
+    /// <summary>读取完整网络包；首字节到达后使用默认总时限。</summary>
+    /// <exception cref="EndOfStreamException">读取完整包前流已结束。</exception>
     /// <exception cref="PacketPayloadTooLargeException">负载长度超过 <see cref="MaxPayloadLength"/>。</exception>
-    public static async Task<Packet> ReadAsync(Stream stream, CancellationToken cancellationToken = default)
+    /// <exception cref="PacketReadTimeoutException">首字节到达后未在总时限内读满。</exception>
+    public static Task<Packet> ReadAsync(Stream stream, CancellationToken cancellationToken = default)
+        => ReadAsync(stream, DefaultReadTimeout, cancellationToken);
+
+    /// <summary>读取完整网络包；剩余包头与负载共用首字节到达后的时限。</summary>
+    internal static async Task<Packet> ReadAsync(Stream stream, TimeSpan readTimeout, CancellationToken cancellationToken)
     {
         var header = new byte[HeaderSize];
-        await stream.ReadExactlyAsync(header, cancellationToken);
+        await stream.ReadExactlyAsync(header.AsMemory(0, 1), cancellationToken);
 
-        var id = BinaryPrimitives.ReadUInt64BigEndian(header.AsSpan(0, 8));
-        var type = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(8, 2));
-        var flags = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(10, 2));
-        var length = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(12, 4));
-
-        if (length > MaxPayloadLength)
+        using var timeout = new CancellationTokenSource(readTimeout);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+        try
         {
-            throw new PacketPayloadTooLargeException(length);
-        }
+            await stream.ReadExactlyAsync(header.AsMemory(1), linked.Token);
+            linked.Token.ThrowIfCancellationRequested();
 
-        var data = new byte[length];
-        await stream.ReadExactlyAsync(data, cancellationToken);
-        return new Packet(id, type, data, flags);
+            var id = BinaryPrimitives.ReadUInt64BigEndian(header.AsSpan(0, 8));
+            var type = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(8, 2));
+            var flags = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(10, 2));
+            var length = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(12, 4));
+            if (length > MaxPayloadLength)
+                throw new PacketPayloadTooLargeException(length);
+
+            var data = await ReadPayloadAsync(stream, (int)length, linked.Token);
+            linked.Token.ThrowIfCancellationRequested();
+            return new Packet(id, type, data, flags);
+        }
+        catch (OperationCanceledException ex) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new PacketReadTimeoutException(ex);
+        }
     }
+
+    private static async Task<byte[]> ReadPayloadAsync(Stream stream, int length, CancellationToken cancellationToken)
+    {
+        if (length == 0) return [];
+
+        var data = new byte[Math.Min(length, InitialPayloadCapacity)];
+        var received = 0;
+        while (received < length)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (received == data.Length)
+                Array.Resize(ref data, Math.Min(length, data.Length * 2));
+
+            var count = data.Length - received;
+            await stream.ReadExactlyAsync(data.AsMemory(received, count), cancellationToken);
+            received += count;
+        }
+        return data;
+    }
+}
+
+/// <summary>网络包首字节到达后未在总时限内读满。</summary>
+public sealed class PacketReadTimeoutException : TimeoutException
+{
+    /// <summary>保留读包取消的原始异常。</summary>
+    internal PacketReadTimeoutException(OperationCanceledException innerException)
+        : base("网络包读取超时。", innerException) { }
 }

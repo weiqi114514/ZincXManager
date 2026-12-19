@@ -1,4 +1,5 @@
 using System.Net;  // IPAddress
+using System.Security.Cryptography;  // SHA256
 using MaxMind.Db;  // Reader、MapKeyAttribute
 using ZincXManagerShared.Logging;  // Logger、LogLevel
 
@@ -12,20 +13,30 @@ public readonly record struct CountryLookupResult(bool DatabaseAvailable, string
 /// <summary>按 IP 只读查询 GeoLite2 或 GeoIP2 国家库。</summary>
 public sealed class IpCountryDb : IDisposable
 {
+    /// <summary>随附国家库的 SHA-256 摘要，与 NOTICE 一致。</summary>
+    internal const string BundledDatabaseSha256 = "9b4005b7b5ffc2d5dc30cf61cac28785b84190b187cc5236052b0c7fbb29947c";
+
     private readonly object _sync = new();
     private Reader? _reader;
 
     /// <summary>在程序目录内定位默认国家库。</summary>
     public static string DefaultDatabasePath => Path.Combine(AppContext.BaseDirectory, "Data", "GeoLite2-Country.mmdb");
 
-    /// <summary>打开国家库；缺失或损坏的库标为不可用。</summary>
-    public IpCountryDb(string? databasePath = null)
+    /// <summary>打开国家库；默认路径的库必须通过完整性校验。</summary>
+    public IpCountryDb(string? databasePath = null) : this(databasePath, null) { }
+
+    /// <summary>打开国家库，可指定期望的 SHA-256 摘要。</summary>
+    internal IpCountryDb(string? databasePath, string? expectedSha256)
     {
         databasePath ??= DefaultDatabasePath;
         Reader? reader = null;
         try
         {
-            reader = new Reader(databasePath);
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (expectedSha256 is null && string.Equals(Path.GetFullPath(databasePath), DefaultDatabasePath, comparison))
+                expectedSha256 = BundledDatabaseSha256;
+
+            reader = expectedSha256 is null ? new Reader(databasePath) : OpenVerified(databasePath, expectedSha256);
             if (reader.Metadata.DatabaseType is not ("GeoLite2-Country" or "GeoIP2-Country"))
                 throw new InvalidDataException("数据库类型不是国家库。");
             _reader = reader;
@@ -35,6 +46,18 @@ public sealed class IpCountryDb : IDisposable
             DisposeReader(reader);
             Logger.Log(LogLevel.Warning, $"[网络] 国家库不可用：{ex.Message}");
         }
+    }
+
+    private static Reader OpenVerified(string databasePath, string expectedSha256)
+    {
+        using var stream = File.OpenRead(databasePath);
+        var actual = Convert.ToHexString(SHA256.HashData(stream));
+        if (!string.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("GeoLite2 哈希与随附记录不符。");
+
+        // 使用校验过的文件句柄，避免重新按路径打开被替换的文件。
+        stream.Position = 0;
+        return new Reader(stream);
     }
 
     /// <summary>国家库是否已打开且未发生查询错误。</summary>

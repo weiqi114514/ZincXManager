@@ -1,7 +1,7 @@
 using System; // 提供 StringComparison、StringComparer、ArgumentException
 using System.Collections.Generic; // 提供 List、IReadOnlyList
 using System.Collections.Immutable; // 提供 ImmutableArray
-using System.IO; // 提供 File、MemoryStream、Path、Directory
+using System.IO; // 提供 File、FileStream、MemoryStream、Path、Directory
 using System.Linq; // 提供 OrderBy、ThenBy、Where
 using System.Reflection; // 提供 Assembly、ConstructorInfo、GetCustomAttribute
 using System.Runtime.InteropServices; // 提供 RuntimeEnvironment
@@ -13,7 +13,7 @@ using Microsoft.CodeAnalysis.CSharp; // 提供 CSharpCompilation、CSharpParseOp
 using Microsoft.CodeAnalysis.CSharp.Syntax; // 提供 CompilationUnitSyntax、GlobalStatementSyntax、MethodDeclarationSyntax
 using ZincXManager.PluginApi; // 提供 IZxmPlugin、ZxmPluginAttribute、ZxmServiceAttribute
 using ZincXManager.PluginApi.Generator; // 提供插件源生成器的三个生成器类型
-using ZincXManagerShared.Logging; // 提供 Logger、LogLevel
+using ZincXManagerShared.Logging; // 提供 Logger、LogLevel、LogLine
 
 namespace ZincXManagerServer.Plugins;
 
@@ -365,7 +365,7 @@ internal sealed class PluginCompiler
                 {
                     Success = false,
                     ErrorCode = PluginErrors.PackageBroken,
-                    Detail = $"清单里声明的 {entry.Path} 不在包内",
+                    Detail = $"清单里声明的 {LogLine.Single(entry.Path)} 不在包内",
                     ElapsedMilliseconds = 0
                 };
                 return false;
@@ -405,7 +405,7 @@ internal sealed class PluginCompiler
         {
             if (entry.Path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
             {
-                detail = $"清单把程序集 {entry.Path} 当成源码声明，与包内 lib/ 通道混用";
+                detail = $"清单把程序集 {LogLine.Single(entry.Path)} 当成源码声明，与包内 lib/ 通道混用";
                 return true;
             }
         }
@@ -498,34 +498,81 @@ internal sealed class PluginCompiler
         return plus > 0 ? raw[..plus] : raw;
     }
 
-    private static bool TryReadCache(string cachePath, out byte[]? bytes)
+    /// <summary>完整读取缓存文件，读取失败时返回未命中。</summary>
+    internal static bool TryReadCache(string cachePath, out byte[]? bytes)
     {
         bytes = null;
         try
         {
-            if (!File.Exists(cachePath)) return false;
-            bytes = File.ReadAllBytes(cachePath);
-            return bytes.Length > 0;
+            using var stream = new FileStream(cachePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            long length = stream.Length;
+            if (length <= 0 || length > Array.MaxLength) return false;
+
+            byte[] buffer = new byte[(int)length];
+            stream.ReadExactly(buffer);
+            if (stream.ReadByte() != -1) return false;
+            bytes = buffer;
+            return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        catch (IOException)
         {
-            // 缓存读不动就当没命中，重新编译
+            return false;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or NotSupportedException)
+        {
+            Logger.Log(LogLevel.Debug, LogLine.Single($"[plugin] 编译缓存读取失败：{cachePath} —— {ex.Message}"));
             return false;
         }
     }
 
-    private void WriteCache(string cacheDirectory, string cachePath, byte[] assemblyBytes, string pluginId)
+    /// <summary>写入完整缓存后替换旧文件，写入失败不影响插件加载。</summary>
+    internal static void WriteCache(string cacheDirectory, string cachePath, byte[] assemblyBytes, string pluginId)
     {
+        string? temporaryPath = null;
         try
         {
             Directory.CreateDirectory(cacheDirectory);
-            File.WriteAllBytes(cachePath, assemblyBytes);
+            string candidate = Path.Combine(cacheDirectory, $".{Environment.ProcessId}-{Guid.NewGuid():N}.tmp");
+            using (var stream = new FileStream(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                temporaryPath = candidate;
+                stream.Write(assemblyBytes);
+                stream.Flush(flushToDisk: true);
+            }
+
+            try
+            {
+                File.Move(temporaryPath, cachePath, overwrite: true);
+            }
+            catch (Exception ex) when (OperatingSystem.IsWindows()
+                && ex is (IOException or UnauthorizedAccessException) && File.Exists(cachePath))
+            {
+                // Windows 拒绝覆盖仍打开的目标；缓存允许在删除和移入之间未命中。
+                File.Delete(cachePath);
+                File.Move(temporaryPath, cachePath);
+            }
+
+            temporaryPath = null;
             PruneStaleCacheEntries(cacheDirectory, pluginId, cachePath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
             // 缓存只是加速手段，写不进去不影响本次结果（.cache 只读、或被同名文件占位都走这条）
-            Logger.Log(LogLevel.Warning, $"[plugin] 编译缓存写入失败（不影响加载，本次按未命中处理）：{cachePath} —— {ex.Message}");
+            Logger.Log(LogLevel.Warning, LogLine.Single($"[plugin] 编译缓存写入失败（不影响加载，本次按未命中处理）：{cachePath} —— {ex.Message}"));
+        }
+        finally
+        {
+            if (temporaryPath is not null)
+            {
+                try
+                {
+                    File.Delete(temporaryPath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+                {
+                    Logger.Log(LogLevel.Debug, LogLine.Single($"[plugin] 缓存临时文件删除失败：{temporaryPath} —— {ex.Message}"));
+                }
+            }
         }
     }
 
@@ -844,7 +891,7 @@ internal sealed class PluginCompiler
     internal static void LogFailure(string pluginId, string code, string detail, IReadOnlyList<PluginDiagnostic>? entries = null)
     {
         string prefix = string.IsNullOrEmpty(pluginId) ? "[plugin]" : $"[plugin:{pluginId}]";
-        Logger.Log(LogLevel.Error, $"{prefix} 编译失败 {code}：{detail}");
+        Logger.Log(LogLevel.Error, LogLine.Single($"{prefix} 编译失败 {code}：{detail}"));
 
         if (entries is { Count: > 0 })
         {

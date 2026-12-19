@@ -32,13 +32,17 @@ public sealed class NetConnectStore
     private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false);
     private readonly object _sync = new();
     private readonly string _path;
-    private List<string> _entries = [];
+    private List<string> _entries;
+    private bool _persistPending;
 
     /// <summary>读取黑名单；相对路径以当前工作目录为基准。</summary>
-    public NetConnectStore(string path = "NetConnect.dat")
+    public NetConnectStore(string path = "NetConnect.dat") : this(path, File.OpenRead) { }
+
+    /// <summary>使用指定的黑名单读取流。</summary>
+    internal NetConnectStore(string path, Func<string, Stream> openRead)
     {
         _path = Path.GetFullPath(path);
-        Load();
+        _entries = Load(openRead);
     }
 
     /// <summary>返回当前黑名单的只读副本。</summary>
@@ -56,13 +60,43 @@ public sealed class NetConnectStore
     /// <summary>新增自动封禁地址；写失败时仍保留内存记录。</summary>
     public NetConnectResult AddAutomatic(string input) => Change(input, remove: false, keepOnFailure: true);
 
-    private void Load()
+    /// <summary>内存黑名单是否还有未持久化的变更。</summary>
+    internal bool PersistPending
     {
+        get { lock (_sync) return _persistPending; }
+    }
+
+    /// <summary>重写当前黑名单；无需写入或写入成功时返回真。</summary>
+    internal bool RetryPendingPersist()
+    {
+        lock (_sync)
+        {
+            if (!_persistPending) return true;
+            if (!Persist(_entries)) return false;
+            _persistPending = false;
+            return true;
+        }
+    }
+
+    private List<string> Load(Func<string, Stream> openRead)
+    {
+        Stream stream;
+        try { stream = openRead(_path); }
+        catch (FileNotFoundException) { return []; }
+        catch (DirectoryNotFoundException) { return []; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw CreateLoadException(ex);
+        }
+
+        var entries = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         try
         {
+            using var input = stream;
+            using var reader = new StreamReader(input, Utf8, detectEncodingFromByteOrderMarks: true, leaveOpen: true);
             var lineNumber = 0;
-            foreach (var raw in File.ReadLines(_path, Utf8))
+            while (reader.ReadLine() is { } raw)
             {
                 lineNumber++;
                 var line = raw.Trim();
@@ -72,22 +106,18 @@ public sealed class NetConnectStore
                     Logger.Log(LogLevel.Warning, $"[网络] 黑名单第 {lineNumber} 行 IP 无效，已跳过。");
                     continue;
                 }
-                if (seen.Add(canonical)) _entries.Add(canonical);
+                if (seen.Add(canonical)) entries.Add(canonical);
             }
-        }
-        catch (FileNotFoundException)
-        {
-            // 首次封禁前没有黑名单文件，按空名单处理。
-        }
-        catch (DirectoryNotFoundException)
-        {
-            // 黑名单目录还未创建，按空名单处理。
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Logger.Log(LogLevel.Error, $"[网络] 读取黑名单失败：{ex.Message}");
+            throw CreateLoadException(ex);
         }
+        return entries;
     }
+
+    private static InvalidOperationException CreateLoadException(Exception cause)
+        => new($"读取黑名单失败，拒绝启动以免绕过既有封禁：{cause.Message}", cause);
 
     private NetConnectResult Change(string input, bool remove, bool keepOnFailure)
     {
@@ -105,7 +135,11 @@ public sealed class NetConnectStore
             else next.Add(address);
 
             var saved = Persist(next);
-            if (saved || keepOnFailure) _entries = next;
+            if (saved || keepOnFailure)
+            {
+                _entries = next;
+                _persistPending = !saved;
+            }
             return new(saved
                 ? (remove ? NetConnectStatus.Removed : NetConnectStatus.Added)
                 : NetConnectStatus.PersistFailed, address);
@@ -123,8 +157,10 @@ public sealed class NetConnectStore
             using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 created = true;
-                using var writer = new StreamWriter(stream, Utf8) { NewLine = "\n" };
+                using var writer = new StreamWriter(stream, Utf8, leaveOpen: true) { NewLine = "\n" };
                 foreach (var address in entries) writer.WriteLine(address);
+                writer.Flush();
+                stream.Flush(flushToDisk: true);
             }
             File.Move(temporaryPath, _path, overwrite: true);
             created = false;

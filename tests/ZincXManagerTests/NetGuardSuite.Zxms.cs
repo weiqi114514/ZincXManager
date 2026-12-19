@@ -304,6 +304,8 @@ public static partial class NetGuardSuite
             bool appliedLan = await Task.Run(() => WaitUntil(() => CountOf(ms.Out, "已应用 ZXMS 聊天连接策略") > appliedBeforeLan, 5000));
             r.Add("LAN 黑名单 变更推送到聊天宿主（应用次数+1）", appliedLan, $"before={appliedBeforeLan} after={CountOf(ms.Out, "已应用 ZXMS 聊天连接策略")}");
 
+            // 拒绝日志全局 1 秒限频一条：先等过当前窗口，保证这次拒绝逐条落日志。
+            await WaitRejectLogWindowAsync();
             var lanDeniedTcp = await RawProbeAsync(LanIp, cz, 3000);
             bool lanDenyLog = await WaitOutAsync($"拒绝 {LanIp} 接入：Blacklisted。", 4000);
             r.Add("LAN 新连接 拉黑后 21910 拒绝（连上即断/无身份字节）并记拒绝日志", !lanDeniedTcp.StartsWith("data:", StringComparison.Ordinal) && lanDenyLog, $"tcp={lanDeniedTcp} log={lanDenyLog}");
@@ -479,12 +481,14 @@ public static partial class NetGuardSuite
                 up2 && guard2 && chat2Up && appliedRestart, NetGuardKit.Tail(ms2.Out, 1000));
             string cfgAfterRestart = ReadShared(cfgPath);
             r.Add("重启 配置保持 CN（上次热更新落盘）", cfgAfterRestart.Replace("\r", "").Contains("netconnectarea=CN &连接地区", StringComparison.Ordinal), "cfg=" + cfgAfterRestart.Replace("\r", "").Split('\n').FirstOrDefault(x => x.StartsWith("netconnectarea=", StringComparison.Ordinal)));
+            await WaitRejectLogWindowAsync();
             var lanRestartTcp = await RawProbeAsync(LanIp, cz, 3500);
             var lanRestartChat = await NetGuardKit.HttpGetAsync($"http://{LanIp}:{chatPort}/chat/api/capabilities", null);
-            await Task.Delay(250);
+            bool restartDenyMain = await Task.Run(() => WaitUntil(() => ms2.Out.Contains($"拒绝 {LanIp} 接入：Blacklisted", StringComparison.Ordinal), 5000));
+            bool restartDenyChat = await Task.Run(() => WaitUntil(() => ms2.Out.Contains($"拒绝聊天连接，来源={LanIp}，原因=Blacklisted", StringComparison.Ordinal), 5000));
             r.Add("重启 自动封禁持久生效：LAN 21910 无身份包、21911 HTTP 失败、日志记 Blacklisted",
                 !lanRestartTcp.StartsWith("data:", StringComparison.Ordinal) && lanRestartChat.Status == 0
-                && ms2.Out.Contains($"拒绝 {LanIp} 接入：Blacklisted", StringComparison.Ordinal) && ms2.Out.Contains($"拒绝聊天连接，来源={LanIp}，原因=Blacklisted", StringComparison.Ordinal),
+                && restartDenyMain && restartDenyChat,
                 $"tcp={lanRestartTcp} chat={lanRestartChat.Status} | {NetGuardKit.Tail(ms2.Out, 500)}");
             var loopRestart = await RawProbeAsync("127.0.0.1", cz);
             r.Add("重启 回环仍可连主端口（黑名单只针对该 IP）", loopRestart.StartsWith("data:", StringComparison.Ordinal), loopRestart);

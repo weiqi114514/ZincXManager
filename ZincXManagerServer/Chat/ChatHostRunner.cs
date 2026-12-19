@@ -8,6 +8,7 @@ using System.Text;   // Encoding
 using System.Threading;   // Thread.Sleep:等宿主把端口打开
 using System.Threading.Tasks;   // Task:限时读宿主 stderr,进程活着时不会永久阻塞
 using ZincXManagerShared.Logging;   // Logger / LogLevel
+using ZincXManagerShared.Security.NetGuard;   // NetControlAuth
 
 namespace ZincXManagerServer.Chat;   // 子服侧的聊天宿主管理:拉起、健康检查、收尾
 
@@ -41,7 +42,7 @@ internal sealed class ChatHostRunner : IDisposable
     /// <summary>回环控制端口。</summary>
     internal int ControlPort { get; private set; }
 
-    /// <summary>与宿主共享的签名密钥;未启动为空。</summary>
+    /// <summary>与宿主共享的聊天令牌密钥，未启动为空。</summary>
     internal string Secret { get; private set; } = "";
 
     /// <summary>数据目录(chat.db 与图片)。</summary>
@@ -56,12 +57,13 @@ internal sealed class ChatHostRunner : IDisposable
     /// <param name="executablePath">宿主可执行文件或 dll 的路径。</param>
     /// <param name="port">监听端口。</param>
     /// <param name="dataDirectory">数据目录。</param>
-    /// <param name="secret">签名密钥(至少 16 字符)。</param>
+    /// <param name="chatSecret">聊天令牌密钥，不少于 16 字符。</param>
+    /// <param name="controlSecret">控制口密钥，不少于 32 字符。</param>
     /// <param name="controlPort">回环控制端口，留零按聊天端口计算。</param>
     /// <param name="zxmsConfigPath">ZXMS 配置文件的绝对路径。</param>
     /// <param name="netFilePath">网络黑名单文件的绝对路径。</param>
     /// <returns>启动成功返回 true。</returns>
-    internal bool Start(string executablePath, int port, string dataDirectory, string secret,
+    internal bool Start(string executablePath, int port, string dataDirectory, string chatSecret, string controlSecret,
         int controlPort = 0, string? zxmsConfigPath = null, string? netFilePath = null)
     {
         if (IsRunning)
@@ -69,15 +71,22 @@ internal sealed class ChatHostRunner : IDisposable
             return false;
         }
 
-        if (executablePath.Length == 0 || secret.Length < 16)
+        if (executablePath.Length == 0 || chatSecret.Length < 16)
         {
             LogFriendsUnavailable(executablePath.Length == 0 ? "没有配置聊天宿主路径" : "聊天密钥不足 16 字符");
             return false;
         }
 
+        if (controlSecret.Length < NetControlAuth.MinimumSecretLength ||
+            string.Equals(controlSecret, chatSecret, StringComparison.Ordinal))
+        {
+            LogFriendsUnavailable("控制口密钥必须与聊天密钥不同，且不少于 32 字符");
+            return false;
+        }
+
         Port = port;
         ControlPort = controlPort == 0 ? (port >= ushort.MaxValue ? ushort.MaxValue - 1 : port + 1) : controlPort;
-        Secret = secret;
+        Secret = chatSecret;
         _dataDirectory = dataDirectory;
         Directory.CreateDirectory(dataDirectory);
 
@@ -114,7 +123,8 @@ internal sealed class ChatHostRunner : IDisposable
         info.ArgumentList.Add("--defer-policy");
 
         // 密钥走环境变量而不是命令行:命令行会被任何能看进程列表的人看到(任务管理器、wmic、ps)
-        info.Environment["ZXM_CHAT_SECRET"] = secret;
+        info.Environment["ZXM_CHAT_SECRET"] = chatSecret;
+        info.Environment[NetControlAuth.SecretEnvironmentVariable] = controlSecret;
 
         try
         {

@@ -36,6 +36,9 @@ public static partial class NetGuardSuite
         catch (Exception ex) { return "error:" + ex.GetType().Name; }
     }
 
+    /// <summary>等 1 秒拒绝日志窗口过去：TcpServer 限频后同窗口只逐条记第一条拒绝，其余并入下一条日志的摘要、不再单独出现。</summary>
+    private static Task WaitRejectLogWindowAsync() => Task.Delay(1250);
+
     /// <summary>从本机非内网源地址发一个 HTTP GET，返回收到的 ASCII 或 error:类型:消息。</summary>
     private static async Task<string> SourceHttpProbeAsync(string bindIp, string targetIp, int port, string path, int timeoutMs = 3000)
     {
@@ -176,7 +179,7 @@ public static partial class NetGuardSuite
                     if (!addLog)
                     {
                         // 聊天拒绝日志全局每秒只记一条：上一条来自非内网源的拒绝可能刚占配额，隔 1.2 秒再连一次
-                        await Task.Delay(1200);
+                        await WaitRejectLogWindowAsync();
                         await NetGuardKit.HttpGetAsync($"http://127.0.0.1:{chatPort}/chat/api/capabilities");
                         addLog = await Task.Run(() => WaitUntil(() => ms.Out.IndexOf("拒绝聊天连接，来源=127.0.0.1，原因=Blacklisted。", markAdd, StringComparison.Ordinal) >= 0, 6000));
                     }
@@ -225,6 +228,8 @@ public static partial class NetGuardSuite
                     Log($"USABILITY nonLocalCountry={nonLocal} dbAvailable={lk.DatabaseAvailable} country={lk.CountryCode ?? "<null>"} expectedAfterFix={expectedReason}");
                 }
                 catch (Exception ex) { expectedReason = "LookupError:" + ex.GetType().Name; }
+                // 前面「拉黑回环」的拒绝日志可能刚占掉同一 1 秒窗口（限频），等窗口过去再探测，保证这条拒绝逐条落日志。
+                await WaitRejectLogWindowAsync();
                 var nlTcp2 = await RawProbeFromAsync(nonLocal, nonLocal, cz);
                 var nlChat2 = await SourceHttpProbeAsync(nonLocal, nonLocal, chatPort, "/chat/api/capabilities");
                 if (expectedReason == "Allowed")
@@ -238,7 +243,7 @@ public static partial class NetGuardSuite
                     if (!denyChat)
                     {
                         // 聊天拒绝日志每来源每秒限流 1 条：隔 1.2 秒再连一次等日志落地
-                        await Task.Delay(1200);
+                        await WaitRejectLogWindowAsync();
                         var retryChat = await SourceHttpProbeAsync(nonLocal, nonLocal, chatPort, "/chat/api/capabilities");
                         denyChat = await Task.Run(() => WaitUntil(() => ms.Out.Contains($"拒绝聊天连接，来源={nonLocal}，原因={expectedReason}。", StringComparison.Ordinal), 6000));
                         nlChat2 = retryChat;
@@ -269,7 +274,8 @@ public static partial class NetGuardSuite
                     bool updCn2 = await Task.Run(() => WaitUntil(() => ms.Out.IndexOf("连接地区已更新：CN", markCn2, StringComparison.Ordinal) >= 0, 6000));
                     bool cfgCn2 = await Task.Run(() => WaitUntil(() => ReadShared(cfgPath).Contains("netconnectarea=CN &连接地区", StringComparison.Ordinal), 4000));
                     bool appCn2 = await Task.Run(() => WaitUntil(() => CountOf(ms.Out, "已应用 ZXMS 聊天连接策略") > appliedBeforeCn2, 5000));
-                    await Task.Delay(1200);
+                    // 主端口拒绝日志按 1 秒窗口限频：等到窗口过后再探测，避免与上一次拒绝挤在同一秒被抑制。
+                    await WaitRejectLogWindowAsync();
                     var markDeny = ms.Out.Length;
                     var nlCn2Tcp = await RawProbeFromAsync(nonLocal, nonLocal, cz);
                     var nlCn2Chat = await SourceHttpProbeAsync(nonLocal, nonLocal, chatPort, "/chat/api/capabilities");
@@ -438,6 +444,9 @@ public static partial class NetGuardSuite
                     $"cfgMode={cfgMode} fix={fixLogged} applied {appliedBeforeFix}→{CountOf(ms.Out, "已应用 ZXMS 聊天连接策略")} lines=[{string.Join(" | ", mf.areaLines)}] | {NetGuardKit.Show(ms.Out.Substring(Math.Min(markFix, ms.Out.Length)).Replace("\r", ""), 500)}");
                 var loopAfter = await RawProbeAsync("127.0.0.1", cz);
                 var capAfter = await NetGuardKit.HttpGetAsync($"http://127.0.0.1:{chatPort}/chat/api/capabilities");
+                // 上一条「ConfigurationInvalid」拒绝日志可能还在同一 1 秒窗口内（TcpServer 拒绝日志限频），
+                // 等窗口过去再探测，保证 CountryNotAllowed 这条拒绝逐条落日志、不被并入摘要。
+                await WaitRejectLogWindowAsync();
                 var nlAfter = await RawProbeFromAsync(nonLocal, nonLocal, cz);
                 bool nlDenyAfter = await Task.Run(() => WaitUntil(() => ms.Out.Contains($"拒绝 {nonLocal} 接入：CountryNotAllowed。", StringComparison.Ordinal), 6000));
                 r.Add($"旧扁平迁移 设为 CN 后守卫生效：回环主端口身份包、聊天 capabilities 200；公网源 {nonLocal}（国家库=US）由 ConfigurationInvalid 改为 CountryNotAllowed",
@@ -542,6 +551,9 @@ public static partial class NetGuardSuite
                     $"cfgMode={cfgMode} fix={fixLogged} applied {appliedBeforeFix}→{CountOf(ms.Out, "已应用 ZXMS 聊天连接策略")} lines=[{string.Join(" | ", mf.areaLines)}] | {NetGuardKit.Show(ms.Out.Substring(Math.Min(markFix, ms.Out.Length)).Replace("\r", ""), 500)}");
                 var loopAfter = await RawProbeAsync("127.0.0.1", cz);
                 var capAfter = await NetGuardKit.HttpGetAsync($"http://127.0.0.1:{chatPort}/chat/api/capabilities");
+                // 上一条「ConfigurationInvalid」拒绝日志可能还在同一 1 秒窗口内（TcpServer 拒绝日志限频），
+                // 等窗口过去再探测，保证 CountryNotAllowed 这条拒绝逐条落日志、不被并入摘要。
+                await WaitRejectLogWindowAsync();
                 var nlAfter = await RawProbeFromAsync(nonLocal, nonLocal, cz);
                 bool nlDenyAfter = await Task.Run(() => WaitUntil(() => ms.Out.Contains($"拒绝 {nonLocal} 接入：CountryNotAllowed。", StringComparison.Ordinal), 6000));
                 r.Add($"旧扁平无键 设 CN 后立即按名单判定：回环主端口/聊天正常；公网源 {nonLocal}（国家库=US）由 ConfigurationInvalid 改为 CountryNotAllowed",
@@ -644,6 +656,8 @@ public static partial class NetGuardSuite
                     cfgMode && fixLogged && fixCfg && appliedAfter,
                     $"cfgMode={cfgMode} fix={fixLogged} cfg={fixCfg} applied {appliedBeforeFix}→{CountOf(ms.Out, "已应用 ZXMS 聊天连接策略")} 行=[{fixLine}] | {NetGuardKit.Show(ms.Out.Substring(Math.Min(markFix, ms.Out.Length)).Replace("\r", ""), 500)}");
                 var loop1 = await RawProbeAsync("127.0.0.1", cz);
+                // 上一条「ConfigurationInvalid」拒绝日志可能还在同一 1 秒窗口内，等窗口过去再探测，保证 CountryNotAllowed 逐条落日志。
+                await WaitRejectLogWindowAsync();
                 var nl1 = await RawProbeFromAsync(nonLocal, nonLocal, cz);
                 bool nl1Deny = await Task.Run(() => WaitUntil(() => ms.Out.Contains($"拒绝 {nonLocal} 接入：CountryNotAllowed。", StringComparison.Ordinal), 6000));
                 r.Add($"升级缺键 设为 CN 后 guard.ReplaceAreas 生效：回环仍通；公网源 {nonLocal}（国家库=US）由 ConfigurationInvalid 改为按名单判定 CountryNotAllowed 拒绝（CN 源按名单放行）",

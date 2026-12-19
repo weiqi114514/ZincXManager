@@ -7,7 +7,7 @@ using ZincXManagerShared.FileIO;  // 共享库
 
 namespace ZincXManagerShared.Logging;
 
-/// <summary>多行日志的排版方式。</summary>
+/// <summary>全局控制台输出的排版方式。</summary>
 public enum LogLayout
 {
     /// <summary>0:内容不换行,直接跟在前缀后面。</summary>
@@ -120,7 +120,7 @@ public class Logger
     internal static bool TryParseLevel(string? text, out LogLevel level) => LogLevelExtensions.TryParse(text, out level);
 
     /// <summary>写一条日志。调用方不用传任何额外参数 —— 类名与线程标签在这里自动取。
-    /// 多行内容默认从第二行开始(<see cref="LogLayout.NewLine"/>);要让内容跟在前缀后面就传 <see cref="LogLayout.Inline"/>。</summary>
+    /// 控制台默认另起一行显示多行内容；文件始终只写一行。</summary>
     internal static void Log(LogLevel level, string message, LogLayout layout = LogLayout.NewLine,
         [CallerFilePath] string callerFile = "",
         [CallerLineNumber] int callerLine = 0)
@@ -149,23 +149,23 @@ public class Logger
             sinks = _sinks.Count == 0 ? Array.Empty<ILogger>() : _sinks.ToArray();
         }
 
-        // 多行内容默认另起一行:首行若跟在前缀后面,整块第一行会比后面各行多出一大截前缀,表格对不齐。
-        // 只补一个换行(不是空行);消息本身已以换行开头时不再补,避免连续两个换行。
-        var text = message;   // 送进控制台与文件的那一份(可能补了前导换行)
-        if (layout == LogLayout.NewLine && text.IndexOf('\n') >= 0 && !text.StartsWith('\n') && !text.StartsWith('\r'))
-        {
-            text = Environment.NewLine + text;
-        }
-
         // 形如 [Info] [14:30:00] [Program/Main] 消息；只有时分秒，跨夜后时间会跳回 00:00:00
         var tag = self?.Tag;
         var tagPrefix = string.IsNullOrEmpty(tag) ? string.Empty : tag + " ";
-        var line = $"[{level.GetName()}] [{DateTime.Now:HH:mm:ss}] [{ClassOf(callerFile)}/{ThreadOf()}] {tagPrefix}{text}";
+        var prefix = $"[{level.GetName()}] [{DateTime.Now:HH:mm:ss}] [{ClassOf(callerFile)}/{ThreadOf()}] {tagPrefix}";
+        message ??= string.Empty;
+        var line = LogLine.Single(prefix + message);
 
         // 锁外做实际 I/O:Logger 与 ZFile 各自持锁,错开可以彻底避免互锁
         if (self is null)
         {
-            if (EchoToConsole) Console.WriteLine(line);
+            // 控制台命令依赖多行排版；只在磁盘日志压平。
+            if (EchoToConsole)
+            {
+                bool breakBefore = layout == LogLayout.NewLine &&
+                    message.Contains('\n') && !message.StartsWith('\n') && !message.StartsWith('\r');
+                Console.WriteLine(prefix + (breakBefore ? Environment.NewLine : string.Empty) + message);
+            }
             ZFile.logF.WriteFileTxt(line, true);
         }
         else
@@ -176,6 +176,7 @@ public class Logger
 
         if (sinks.Length == 0 || _inSink) return true;
 
+        var sinkMessage = self is null ? message : LogLine.Single(message);
         _inSink = true;
         try
         {
@@ -183,8 +184,7 @@ public class Logger
             {
                 try
                 {
-                    // 界面日志拿原始 message:排版补的前导换行只给控制台与文件,界面自己排
-                    sink.Log(level, message);
+                    sink.Log(level, sinkMessage);
                 }
                 catch
                 {

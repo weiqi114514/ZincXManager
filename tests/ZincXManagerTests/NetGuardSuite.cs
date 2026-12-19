@@ -51,6 +51,27 @@ public static partial class NetGuardSuite
             try { await RunPureAsync(r, root, debugMs); }
             catch (Exception ex) { r.Add("纯逻辑段未抛异常", false, ex.GetType().Name + ": " + ex.Message + " @ " + ex.StackTrace?.Split('\n').FirstOrDefault()); }
 
+            try { await RunUnit2Async(r, root); }
+            catch (Exception ex) { r.Add("纯逻辑段二未抛异常", false, ex.GetType().Name + ": " + ex.Message + " @ " + ex.StackTrace?.Split('\n').FirstOrDefault()); }
+
+            try { await RunStoreRetryAsync(r, root, debugMs); }
+            catch (Exception ex) { r.Add("存储重试段未抛异常", false, ex.GetType().Name + ": " + ex.Message + " @ " + ex.StackTrace?.Split('\n').FirstOrDefault()); }
+
+            try { await RunCountryDbCasesAsync(r, root, debugMs, debugChat); }
+            catch (Exception ex) { r.Add("国家库段未抛异常", false, ex.GetType().Name + ": " + ex.Message + " @ " + ex.StackTrace?.Split('\n').FirstOrDefault()); }
+
+            try { await RunPolicyPushCasesAsync(r, root); }
+            catch (Exception ex) { r.Add("策略推送段未抛异常", false, ex.GetType().Name + ": " + ex.Message + " @ " + ex.StackTrace?.Split('\n').FirstOrDefault()); }
+
+            try { await RunPacketSocketTimeoutCasesAsync(r, root, debugMs); }
+            catch (Exception ex) { r.Add("Tcp 超时段未抛异常", false, ex.GetType().Name + ": " + ex.Message + " @ " + ex.StackTrace?.Split('\n').FirstOrDefault()); }
+
+            try { await RunSecretFlowAsync(r, root, debugMs, debugChat); }
+            catch (Exception ex) { r.Add("控制口密钥段未抛异常", false, ex.GetType().Name + ": " + ex.Message + " @ " + ex.StackTrace?.Split('\n').FirstOrDefault()); }
+
+            try { await RunFailClosedStartupAsync(r, root, debugMs, debugChat); }
+            catch (Exception ex) { r.Add("黑名单读取 fail-closed 启动段未抛异常", false, ex.GetType().Name + ": " + ex.Message + " @ " + ex.StackTrace?.Split('\n').FirstOrDefault()); }
+
             try { await RunStandaloneChatAsync(r, root, debugMs, debugChat); }
             catch (Exception ex) { r.Add("独立聊天宿主段未抛异常", false, ex.GetType().Name + ": " + ex.Message + " @ " + ex.StackTrace?.Split('\n').FirstOrDefault()); }
 
@@ -291,30 +312,42 @@ var pCorrupt = new NetConnectionPolicy(new[] { "US" }, Array.Empty<string>(), db
         const string path = "/_net/policy";
         const long now = 1790000000;
         var body = Encoding.UTF8.GetBytes("{\"areas\":[\"CN\"],\"blacklist\":[]}");
-        var sig = NetControlAuth.Sign(secret, "POST", path, now, body);
+        const string nonce = "0123456789abcdef0123456789abcdef";
+        var sig = NetControlAuth.Sign(secret, "POST", path, now, nonce, body);
         r.Add("签名 Sign：64 位小写十六进制", sig.Length == 64 && sig.All(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')), sig);
+        var threwBadNonce = false;
+        try { NetControlAuth.Sign(secret, "POST", path, now, "not-a-valid-nonce", body); } catch (ArgumentException) { threwBadNonce = true; }
+        r.Add("签名 Sign 非 32 位小写十六进制 nonce 抛 ArgumentException", threwBadNonce, $"threw={threwBadNonce}");
         var bad = new List<string>();
         void V(string name, bool want, bool got) { if (want != got) bad.Add($"{name}: want {want} got {got}"); }
-        V("正常", true, NetControlAuth.Verify(secret, "POST", path, now, body, sig, now));
-        V("方法小写也归一", true, NetControlAuth.Verify(secret, "post", path, now, body, sig, now));
-        string SigAt(long ts) => NetControlAuth.Sign(secret, "POST", path, ts, body);
-        V("-300 边界通过（签名按该时间戳重算）", true, NetControlAuth.Verify(secret, "POST", path, now - 300, body, SigAt(now - 300), now));
-        V("+300 边界通过（签名按该时间戳重算）", true, NetControlAuth.Verify(secret, "POST", path, now + 300, body, SigAt(now + 300), now));
-        V("-301 拒绝（签名按该时间戳重算）", false, NetControlAuth.Verify(secret, "POST", path, now - 301, body, SigAt(now - 301), now));
-        V("+301 拒绝（签名按该时间戳重算）", false, NetControlAuth.Verify(secret, "POST", path, now + 301, body, SigAt(now + 301), now));
-        V("路径不同拒绝", false, NetControlAuth.Verify(secret, "POST", "/_net/health", now, body, sig, now));
-        V("方法不同拒绝", false, NetControlAuth.Verify(secret, "PUT", path, now, body, sig, now));
-        V("密钥不同拒绝", false, NetControlAuth.Verify(secret + "x", "POST", path, now, body, sig, now));
+        V("正常", true, NetControlAuth.Verify(secret, "POST", path, now, nonce, body, sig, now));
+        V("方法小写也归一", true, NetControlAuth.Verify(secret, "post", path, now, nonce, body, sig, now));
+        string SigAt(long ts) => NetControlAuth.Sign(secret, "POST", path, ts, nonce, body);
+        string SigWith(long ts, string n) => NetControlAuth.Sign(secret, "POST", path, ts, n, body);
+        V("-300 边界通过（签名按该时间戳重算）", true, NetControlAuth.Verify(secret, "POST", path, now - 300, nonce, body, SigAt(now - 300), now));
+        V("+300 边界通过（签名按该时间戳重算）", true, NetControlAuth.Verify(secret, "POST", path, now + 300, nonce, body, SigAt(now + 300), now));
+        V("-301 拒绝（签名按该时间戳重算）", false, NetControlAuth.Verify(secret, "POST", path, now - 301, nonce, body, SigAt(now - 301), now));
+        V("+301 拒绝（签名按该时间戳重算）", false, NetControlAuth.Verify(secret, "POST", path, now + 301, nonce, body, SigAt(now + 301), now));
+        V("路径不同拒绝", false, NetControlAuth.Verify(secret, "POST", "/_net/health", now, nonce, body, sig, now));
+        V("方法不同拒绝", false, NetControlAuth.Verify(secret, "PUT", path, now, nonce, body, sig, now));
+        V("密钥不同拒绝", false, NetControlAuth.Verify(secret + "x", "POST", path, now, nonce, body, sig, now));
         var tampered = body.ToArray(); tampered[^2] ^= 1;
-        V("正文改动拒绝", false, NetControlAuth.Verify(secret, "POST", path, now, tampered, sig, now));
-        V("签名大写十六进制容忍（Convert.FromHexString 不区分大小写）", true, NetControlAuth.Verify(secret, "POST", path, now, body, sig.ToUpperInvariant(), now));
-        V("签名长度 63 拒绝", false, NetControlAuth.Verify(secret, "POST", path, now, body, sig[..63], now));
-        V("签名非十六进制拒绝", false, NetControlAuth.Verify(secret, "POST", path, now, body, new string('z', 64), now));
-        V("空签名拒绝", false, NetControlAuth.Verify(secret, "POST", path, now, body, null, now));
-        V("空密钥拒绝", false, NetControlAuth.Verify("", "POST", path, now, body, sig, now));
-        V("long.Max 时间戳拒绝", false, NetControlAuth.Verify(secret, "POST", path, now, body, sig, long.MaxValue));
-        V("long.Min 时间戳拒绝", false, NetControlAuth.Verify(secret, "POST", path, now, body, sig, long.MinValue));
-        r.Add("签名 Verify 17 项（±300 闭区间边界/方法路径密钥正文/大写容忍/长度与非法十六进制）", bad.Count == 0, string.Join("; ", bad));
+        V("正文改动拒绝", false, NetControlAuth.Verify(secret, "POST", path, now, nonce, tampered, sig, now));
+        V("签名大写十六进制容忍（Convert.FromHexString 不区分大小写）", true, NetControlAuth.Verify(secret, "POST", path, now, nonce, body, sig.ToUpperInvariant(), now));
+        V("签名长度 63 拒绝", false, NetControlAuth.Verify(secret, "POST", path, now, nonce, body, sig[..63], now));
+        V("签名非十六进制拒绝", false, NetControlAuth.Verify(secret, "POST", path, now, nonce, body, new string('z', 64), now));
+        V("空签名拒绝", false, NetControlAuth.Verify(secret, "POST", path, now, nonce, body, null, now));
+        V("空密钥拒绝", false, NetControlAuth.Verify("", "POST", path, now, nonce, body, sig, now));
+        V("long.Max 时间戳拒绝", false, NetControlAuth.Verify(secret, "POST", path, now, nonce, body, sig, long.MaxValue));
+        V("long.Min 时间戳拒绝", false, NetControlAuth.Verify(secret, "POST", path, now, nonce, body, sig, long.MinValue));
+        const string otherNonce = "fedcba9876543210fedcba9876543210";
+        V("nonce 换成另一个合法值拒绝（签名按另一个 nonce 重算）", false, NetControlAuth.Verify(secret, "POST", path, now, otherNonce, body, sig, now));
+        V("同时间戳换 nonce 签名不同", false, SigWith(now, otherNonce) == sig);
+        V("空 nonce 拒绝", false, NetControlAuth.Verify(secret, "POST", path, now, null, body, sig, now));
+        V("nonce 大写十六进制拒绝（须小写）", false, NetControlAuth.Verify(secret, "POST", path, now, "0123456789ABCDEF0123456789ABCDEF", body, sig, now));
+        V("nonce 长度 31 拒绝", false, NetControlAuth.Verify(secret, "POST", path, now, nonce[..31], body, sig, now));
+        V("nonce 非十六进制拒绝", false, NetControlAuth.Verify(secret, "POST", path, now, new string('g', 32), body, sig, now));
+        r.Add("签名 Verify 23 项（±300 闭区间边界/方法路径密钥正文/nonce 格式绑定/大写容忍/长度与非法十六进制）", bad.Count == 0, string.Join("; ", bad));
 
         // ---------- NetConnectStore ----------
         var storePath = Path.Combine(dir, "NetConnect.dat");
@@ -360,11 +393,14 @@ var pCorrupt = new NetConnectionPolicy(new[] { "US" }, Array.Empty<string>(), db
             var store = new NetConnectStore(oddPath);
             r.Add("存储 读入跳过注释/空行/非法行并去重（3 条）", store.Snapshot().Count == 3 && store.Snapshot()[0] == "10.9.9.9" && store.Snapshot()[1] == "10.9.9.10" && store.Snapshot()[2] == "2001:db8::2", string.Join(",", store.Snapshot()));
         }
-        // 写盘失败：路径是已有目录（不需要改 ACL）
+        // 写盘失败：路径是已有目录（不需要改 ACL）；构造读取用注入空流绕过启动时读盘，写盘仍走真实路径
         var dirAsFile = Path.Combine(dir, "NetConnect-as-dir.dat");
         Directory.CreateDirectory(dirAsFile);
         {
-            var store = new NetConnectStore(dirAsFile);
+            var loadFailed = false;
+            try { var _ = new NetConnectStore(dirAsFile); } catch (InvalidOperationException) { loadFailed = true; }
+            r.Add("存储 读取失败(路径是目录)：构造抛 InvalidOperationException 拒绝启动（不再吞掉继续跑）", loadFailed, $"threw={loadFailed}");
+            var store = new NetConnectStore(dirAsFile, _ => new MemoryStream());
             var addFail = store.AddManual("10.1.2.3");
             var list1 = store.Snapshot().Count;
             var rmFail = store.RemoveManual("10.1.2.3");
@@ -432,7 +468,7 @@ var pCorrupt = new NetConnectionPolicy(new[] { "US" }, Array.Empty<string>(), db
         }
         // 写盘失败时 BanOversize 仍更新内存策略
         {
-            var failStore = new NetConnectStore(dirAsFile);
+            var failStore = new NetConnectStore(dirAsFile, _ => new MemoryStream());
             using var failDb = new IpCountryDb(dbPath);
             using var failSvc = new NetGuardService(failStore, failDb, new[] { "CN" });
             var fired = 0;

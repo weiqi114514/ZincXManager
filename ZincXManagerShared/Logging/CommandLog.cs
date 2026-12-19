@@ -45,13 +45,13 @@ public static class CommandLog
         var who = accountId > 0 ? $"{operatorName}#{accountId}" : operatorName;
         var server = string.IsNullOrEmpty(serverName) ? $"{serverId}" : $"{serverId}({serverName})";
         var line = $"[{DateTime.Now:HH:mm:ss}] 操作人:{who} 服:{server} 命令:{command} → " +
-                   (ok ? "ok" : "err") + " | 结果:" + Shorten(result) + Environment.NewLine;
+                   (ok ? "ok" : "err") + " | 结果:" + Shorten(result);
 
         lock (Sync)
         {
             try
             {
-                File.AppendAllText(Path, line, Encoding.UTF8);
+                File.AppendAllText(Path, LogLine.Single(line) + Environment.NewLine, Encoding.UTF8);
             }
             catch (Exception ex)
             {
@@ -69,7 +69,7 @@ public static class CommandLog
             return "(空)";
         }
 
-        var text = result.Replace("\r", "").Replace("\n", " ⏎ ");   //换行会破坏"一行一条"
+        var text = LogLine.Single(result);
         if (text.Length <= MaxResultLength)
         {
             return text;

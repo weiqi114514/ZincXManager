@@ -2,6 +2,7 @@ using System; // 提供 StringComparison、Array.Empty
 using System.Collections.Generic; // 提供 List、IReadOnlyList、HashSet
 using System.Text.Json; // 提供 JsonDocument、JsonElement、JsonException
 using System.Text.RegularExpressions; // 提供 Regex、RegexOptions
+using ZincXManagerShared.Logging; // 提供 LogLine
 
 namespace ZincXManagerServer.Plugins;
 
@@ -52,7 +53,8 @@ internal sealed class PluginManifest
     private static readonly HashSet<string> RequiresFields = new(StringComparer.Ordinal) { "id", "version" };
     private static readonly HashSet<string> FileFields = new(StringComparer.Ordinal) { "path", "desc" };
 
-    private static readonly Regex VersionPattern = new(@"^\d+\.\d+\.\d+$", RegexOptions.CultureInvariant); // 三段整数，不含前后缀
+    private static readonly Regex VersionPattern = new(@"\A\d+\.\d+\.\d+\z", RegexOptions.CultureInvariant);
+    private static readonly Regex LineBreakPattern = new(@"[\r\n\f\u0085\u2028\u2029]+", RegexOptions.CultureInvariant);
 
     /// <summary>显示名最大长度。</summary>
     private const int MaxNameLength = 40;
@@ -63,7 +65,7 @@ internal sealed class PluginManifest
     /// <summary>显示名，1–40 字。</summary>
     internal string Name { get; private init; } = string.Empty;
 
-    /// <summary>插件 id，<c>^[a-z][a-z0-9_]{1,31}$</c>。</summary>
+    /// <summary>插件 id，<c>\A[a-z][a-z0-9_]{1,31}\z</c>。</summary>
     internal string Id { get; private init; } = string.Empty;
 
     /// <summary>插件自身版本号，三段整数；这是唯一版本概念，没有 api 世代号。</summary>
@@ -153,7 +155,7 @@ internal sealed class PluginManifest
             {
                 if (!TopFields.Contains(property.Name))
                 {
-                    detail = $"不认识的字段：{property.Name}";
+                    detail = $"不认识的字段：{LogLine.Single(property.Name)}";
                     return null;
                 }
             }
@@ -161,7 +163,7 @@ internal sealed class PluginManifest
             if (!TryReadString(root, "name", out string name, out detail)
                 || !TryReadString(root, "id", out string id, out detail)
                 || !TryReadString(root, "version", out string version, out detail)
-                || !TryReadString(root, "description", out string description, out detail)
+                || !TryReadString(root, "description", out string description, out detail, allowLineBreaks: true)
                 || !TryReadString(root, "zxm", out string zxm, out detail))
             {
                 return null;
@@ -173,6 +175,7 @@ internal sealed class PluginManifest
                 return null;
             }
 
+            description = LineBreakPattern.Replace(description, " ");
             if (description.Length > MaxDescriptionLength)
             {
                 detail = $"description 长度不能超过 {MaxDescriptionLength} 字（当前 {description.Length} 字）";
@@ -181,7 +184,7 @@ internal sealed class PluginManifest
 
             if (!VersionPattern.IsMatch(version))
             {
-                detail = $"version 必须是三段整数：0.3.1（当前 {version}）";
+                detail = $"version 必须是三段整数：0.3.1（当前 {LogLine.Single(version)}）";
                 return null;
             }
 
@@ -236,12 +239,13 @@ internal sealed class PluginManifest
                 {
                     if (!FileFields.Contains(property.Name))
                     {
-                        detail = $"files 里不认识的字段：{property.Name}";
+                        detail = $"files 里不认识的字段：{LogLine.Single(property.Name)}";
                         return null;
                     }
                 }
 
-                if (!TryReadString(item, "path", out string path, out detail))
+                string entryField = $"files[{files.Count}]";
+                if (!TryReadString(item, "path", out string path, out detail, entryField))
                 {
                     return null;
                 }
@@ -255,7 +259,11 @@ internal sealed class PluginManifest
                         return null;
                     }
 
-                    description2 = descElement.GetString();
+                    description2 = descElement.GetString() ?? string.Empty;
+                    if (!RejectLineBreaks(description2, $"{entryField}.desc", out detail))
+                    {
+                        return null;
+                    }
                 }
 
                 files.Add(new PluginFileEntry(path, description2));
@@ -289,20 +297,21 @@ internal sealed class PluginManifest
                     {
                         if (!RequiresFields.Contains(property.Name))
                         {
-                            detail = $"requires 里不认识的字段：{property.Name}";
+                            detail = $"requires 里不认识的字段：{LogLine.Single(property.Name)}";
                             return null;
                         }
                     }
 
-                    if (!TryReadString(item, "id", out string dependencyId, out detail))
+                    string entryField = $"requires[{requires.Count}]";
+                    if (!TryReadString(item, "id", out string dependencyId, out detail, entryField))
                     {
                         return null;
                     }
 
                     // 不填范围就不给默认值：默认值会让「没写」看起来像「写了」，依赖判定失去依据
-                    if (!TryReadString(item, "version", out string requirementVersion, out detail))
+                    if (!TryReadString(item, "version", out string requirementVersion, out detail, entryField,
+                            invalidDetail: "requires 缺少必填字段：version"))
                     {
-                        detail = "requires 缺少必填字段：version";
                         return null;
                     }
 
@@ -326,24 +335,33 @@ internal sealed class PluginManifest
         }
     }
 
-    private static bool TryReadString(JsonElement element, string name, out string value, out string detail)
+    private static bool TryReadString(JsonElement element, string name, out string value, out string detail,
+        string? entryField = null, bool allowLineBreaks = false, string? invalidDetail = null)
     {
         value = string.Empty;
         detail = string.Empty;
 
         if (!element.TryGetProperty(name, out JsonElement property))
         {
-            detail = $"缺少必填字段：{name}";
+            detail = invalidDetail ?? $"缺少必填字段：{name}";
             return false;
         }
 
         if (property.ValueKind != JsonValueKind.String)
         {
-            detail = $"{name} 必须是字符串";
+            detail = invalidDetail ?? $"{name} 必须是字符串";
             return false;
         }
 
         value = property.GetString() ?? string.Empty;
-        return true;
+        return allowLineBreaks || RejectLineBreaks(value, entryField is null ? name : $"{entryField}.{name}", out detail);
+    }
+
+    private static bool RejectLineBreaks(string value, string field, out string detail)
+    {
+        detail = string.Empty;
+        if (!LineBreakPattern.IsMatch(value)) return true;
+        detail = $"{field} 不能包含换行";
+        return false;
     }
 }

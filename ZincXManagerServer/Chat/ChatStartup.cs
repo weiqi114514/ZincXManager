@@ -1,12 +1,13 @@
-using System;   // RandomNumberGenerator / Convert / int
+using System;   // Convert、StringComparison、AppContext
 using System.IO;   // Path
+using System.Security.Cryptography;   // RandomNumberGenerator
 using System.Threading;   // Interlocked、Volatile
 using System.Threading.Tasks;   // Task
 using ZincXManagerShared.Account;   // Account
 using ZincXManagerShared.FileIO;   // ZFile
 using ZincXManagerShared.Logging;   // Logger / LogLevel
 using ZincXManagerShared.Network;   // Protocol / TcpConnection / SendAsync 扩展
-using ZincXManagerShared.Security.NetGuard;   // NetPolicySnapshot
+using ZincXManagerShared.Security.NetGuard;   // NetControlAuth、NetPolicySnapshot
 
 namespace ZincXManagerServer;   // 与 Program 同一个分部类
 
@@ -26,8 +27,11 @@ internal static partial class Program
     /// <summary>配置键:聊天宿主监听端口(默认 czport+300)。</summary>
     private const string KeyChatPort = "chatport";
 
-    /// <summary>配置键:与聊天宿主共享的签名密钥(缺失时自动生成并写回)。</summary>
+    /// <summary>配置键：聊天令牌密钥。</summary>
     private const string KeyChatSecret = "chatsecret";
+
+    /// <summary>配置键：控制口密钥。</summary>
+    internal const string KeyNetControlSecret = "netcontrolsecret";
 
     /// <summary>配置键:聊天宿主可执行文件(默认运行目录下 ZincXManagerChat.dll)。</summary>
     private const string KeyChatExe = "chatexe";
@@ -56,7 +60,9 @@ internal static partial class Program
     internal static void StartChatHost(ZFile config)
     {
         var port = ResolveChatPort(config);
-        var secret = ResolveChatSecret(config);
+        var chatSecret = ResolveChatSecret(config);
+        var controlSecret = ResolveNetControlSecret(config, chatSecret);
+        if (controlSecret is null) return;
         var executable = config.MapGet(KeyChatExe).Trim();   //配置值
         if (executable.Length == 0)
         {
@@ -66,7 +72,7 @@ internal static partial class Program
         var data = Path.Combine(AppContext.BaseDirectory, "Data", "chat");
         StopChatHost();
         var runner = new ChatHostRunner();
-        if (!runner.Start(executable, port, data, secret,
+        if (!runner.Start(executable, port, data, chatSecret, controlSecret,
                 zxmsConfigPath: Path.GetFullPath("config.ini"), netFilePath: Path.GetFullPath(NetConnectFile)))
         {
             Logger.Log(LogLevel.Error, "[聊天] 聊天宿主控制端口未就绪，请查看启动日志");
@@ -76,7 +82,7 @@ internal static partial class Program
         _chatHost = runner;
         if (_netGuard is { } guard)
         {
-            Volatile.Write(ref _chatNetClient, new ChatNetPolicyClient(runner.ControlPort, secret, guard.Snapshot));
+            Volatile.Write(ref _chatNetClient, new ChatNetPolicyClient(runner.ControlPort, controlSecret, guard.Snapshot));
             PushChatNetPolicy(guard.Snapshot());
         }
         Logger.Log(LogLevel.Info, $"[聊天] 聊天宿主已拉起:端口 {port},数据 {data}");
@@ -140,9 +146,31 @@ internal static partial class Program
             return secret;
         }
 
-        secret = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(GeneratedSecretLength / 2));
+        secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(GeneratedSecretLength / 2));
         Program.WriteConfigEntry(config, KeyChatSecret, secret);
         Logger.Log(LogLevel.Info, $"[聊天]{KeyChatSecret} 缺失或过短,已生成新的签名密钥");
+        return secret;
+    }
+
+    private static string? ResolveNetControlSecret(ZFile config, string chatSecret)
+    {
+        var secret = config.MapGet(KeyNetControlSecret).Trim();
+        var matchesChatSecret = string.Equals(secret, chatSecret, StringComparison.Ordinal);
+        if (secret.Length >= NetControlAuth.MinimumSecretLength && !matchesChatSecret) return secret;
+
+        do { secret = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)); }
+        while (string.Equals(secret, chatSecret, StringComparison.Ordinal));
+
+        if (!Program.WriteConfigEntry(config, KeyNetControlSecret, secret))
+        {
+            Logger.Log(LogLevel.Error, "[聊天] 控制口密钥写入失败，检查配置权限后重启。");
+            return null;
+        }
+
+        if (matchesChatSecret)
+            Logger.Log(LogLevel.Warning, "[聊天] 控制口密钥与聊天密钥相同，已替换控制口密钥。");
+        else
+            Logger.Log(LogLevel.Info, "[聊天] 控制口密钥缺失或过短，已生成并写入配置。");
         return secret;
     }
 

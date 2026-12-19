@@ -1,7 +1,7 @@
 using System; // 提供 Exception、StringComparison、Char
 using System.IO; // 提供 Path、File（Directory 与本类成员的 Directory 同名，用到时写全名）
-using ZincXManager.PluginApi; // 提供 IPluginData
-using ZincXManagerShared.Logging; // 提供 Logger、LogLevel
+using ZincXManager.PluginApi; // 提供 IPluginData、PluginStorage。
+using ZincXManagerShared.Logging; // 提供 Logger、LogLevel、LogLine。
 
 namespace ZincXManagerServer.Plugins;
 
@@ -56,6 +56,12 @@ internal static class PluginPaths
         if (id.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || id.Contains('/') || id.Contains('\\'))
         {
             reason = "插件 id 含文件名禁用字符";
+            return false;
+        }
+
+        if (PluginStorage.IsReservedDeviceName(id))
+        {
+            reason = "插件 id 不能使用保留设备名";
             return false;
         }
 
@@ -144,7 +150,8 @@ internal sealed class PluginDataStore : IPluginData
     {
         if (!PluginPaths.IsValidId(id, out var reason))
         {
-            Logger.Log(LogLevel.Warning, $"[plugin] 插件 id 非法({reason})：「{id}」,数据面不可用");
+            if (InvalidIdLogGate.Shared.TryEnter(out string suffix))
+                Logger.Log(LogLevel.Warning, $"[plugin] 插件 id 非法({reason})：「{LogLine.Single(id)}」,数据面不可用{suffix}");
             return new PluginDataStore(string.Empty, string.Empty, reason);
         }
 

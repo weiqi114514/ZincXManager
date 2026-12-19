@@ -44,6 +44,7 @@ public class TcpServer : IServer
     /// <summary>握手超时:连上后这么久还没报身份就断开;<see cref="TimeSpan.Zero"/> = 不限。</summary>
     private readonly TimeSpan _handshakeTimeout;
     private readonly NetGuardService? _netGuard;
+    private readonly RejectionLogGate _rejectionLog = new();
 
     /// <summary>创建 TCP 服务端，可选启用网络守卫。</summary>
     /// <param name="ipAddress">监听地址。</param>
@@ -208,7 +209,11 @@ public class TcpServer : IServer
         if (_netGuard is null) return true;
         var decision = _netGuard.Evaluate(address);
         if (decision.Allowed) return true;
-        Logger.Log(LogLevel.Warning, $"[网络] 拒绝 {address?.ToString() ?? "未知 IP"} 接入：{decision.Reason}。");
+        if (_rejectionLog.TryRecord(out var suppressed))
+        {
+            var suffix = suppressed == 0 ? "" : $" 1 秒内另有 {suppressed} 条拒绝未逐条记录";
+            Logger.Log(LogLevel.Warning, $"[网络] 拒绝 {address?.ToString() ?? "未知 IP"} 接入：{decision.Reason}。{suffix}");
+        }
         return false;
     }
 
@@ -288,6 +293,11 @@ public class TcpServer : IServer
         catch (EndOfStreamException)
         {
             // 客户端断开,正常退出
+        }
+        catch (PacketReadTimeoutException)
+        {
+            Logger.Log(LogLevel.Warning, $"[网络] 连接 {Where(connection)} 读包超时，已断开。");
+            await connection.DisposeAsync();
         }
         catch (PacketPayloadTooLargeException ex)
         {
@@ -488,5 +498,45 @@ public class TcpServer : IServer
         _cts.Dispose();
 
         Logger.Log(LogLevel.Info, "[Network] 服务端已关闭");
+    }
+}
+
+/// <summary>按单调时钟限制拒绝日志，并汇总上一窗口的抑制数。</summary>
+internal sealed class RejectionLogGate
+{
+    private const long WindowMilliseconds = 1000;
+    private readonly Func<long> _clock;
+    private int _busy;
+    private long? _windowStart;
+    private long _suppressed;
+
+    /// <summary>使用单调毫秒时钟；为空时使用系统运行时长。</summary>
+    internal RejectionLogGate(Func<long>? clock = null) => _clock = clock ?? (() => Environment.TickCount64);
+
+    /// <summary>窗口首条返回真，并给出上一窗口的抑制数。</summary>
+    internal bool TryRecord(out long suppressed)
+    {
+        var spin = new SpinWait();
+        while (Interlocked.CompareExchange(ref _busy, 1, 0) != 0) spin.SpinOnce();
+
+        try
+        {
+            var now = _clock();
+            if (_windowStart is long start && now - start < WindowMilliseconds)
+            {
+                _suppressed++;
+                suppressed = 0;
+                return false;
+            }
+
+            _windowStart = now;
+            suppressed = _suppressed;
+            _suppressed = 0;
+            return true;
+        }
+        finally
+        {
+            Volatile.Write(ref _busy, 0);
+        }
     }
 }

@@ -7,7 +7,7 @@ using BareChat.Core.Domain;   // ChatUserContext
 using ZincXManagerShared.Chat;   // ChatToken 验签
 using BareChat.Extensions;   // AddBareChat / UseBareChat
 using Microsoft.AspNetCore.Http;   // HttpContext
-using ZincXManagerShared.Security.NetGuard;   // IpCountryDb、NetConnectStore、NetConnectionPolicy、NetPolicyBootstrap
+using ZincXManagerShared.Security.NetGuard;   // IpCountryDb、NetConnectStore、NetConnectionPolicy、NetPolicyBootstrap、NetControlAuth
 using Logger = ZincXManagerShared.Logging.Logger;   // 共享日志器
 using SharedLogLevel = ZincXManagerShared.Logging.LogLevel;   // 共享日志等级
 
@@ -64,6 +64,19 @@ internal static class Program
         if (secret.Length < 16)
         {
             Console.Error.WriteLine($"[Error] [{DateTime.Now:HH:mm:ss}] [Chat] 缺少签名密钥(环境变量 {ArgSecretEnv} 或 {ArgSecret}),拒绝启动");
+            return ExitBadArgs;
+        }
+
+        var controlSecret = Environment.GetEnvironmentVariable(NetControlAuth.SecretEnvironmentVariable)?.Trim() ?? "";
+        if (controlSecret.Length < NetControlAuth.MinimumSecretLength)
+        {
+            Console.Error.WriteLine($"[Error] [{DateTime.Now:HH:mm:ss}] [Program/Main] [NetGuard] 控制口密钥缺失或过短，拒绝启动。设置 {NetControlAuth.SecretEnvironmentVariable} 后重启。");
+            return ExitBadArgs;
+        }
+
+        if (string.Equals(controlSecret, secret, StringComparison.Ordinal))
+        {
+            Console.Error.WriteLine($"[Error] [{DateTime.Now:HH:mm:ss}] [Program/Main] [NetGuard] 控制口密钥与聊天密钥相同，拒绝启动。更换控制口密钥后重启。");
             return ExitBadArgs;
         }
 
@@ -132,7 +145,7 @@ internal static class Program
         builder.Services.AddSingleton<IChatAuthProvider>(_ => new TokenChatAuthProvider(secret));
 
         var app = builder.Build();
-        NetChatPolicyEndpoints.Register(app, controlPort, secret, guardState);
+        NetChatPolicyEndpoints.Register(app, controlPort, controlSecret, guardState);
         app.UseRouting();
         app.UseBareChat();
 

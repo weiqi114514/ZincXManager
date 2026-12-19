@@ -42,7 +42,7 @@ public interface IPluginConfig
 }
 
 /// <summary>
-/// 插件私有数据目录的路径契约。
+/// 兼容保留的旧版数据目录视图，只暴露绝对路径。新插件使用 <c>IPluginContext.Data</c> 提供的 <c>PluginData</c>。
 /// </summary>
 public interface IPluginData
 {

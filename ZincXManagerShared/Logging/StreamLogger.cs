@@ -52,7 +52,7 @@ public sealed class StreamLogger : ILogger, IDisposable
         lock (_lock)
         {
             if (_disposed || level < _minLevel) return;
-            _writer.WriteLine($"[{level.GetName()}] [{DateTime.Now:HH:mm:ss}] {message}");
+            _writer.WriteLine(LogLine.Single($"[{level.GetName()}] [{DateTime.Now:HH:mm:ss}] {message}"));
         }
     }
 

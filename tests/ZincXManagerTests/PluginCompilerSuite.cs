@@ -19,7 +19,7 @@ namespace ZincXManagerTests;
 /// <para>包都是现场造的临时 zip 或临时目录，编译产物只在内存里过一遍，不落进仓库。</para>
 /// <para>F 版删掉了限额、行数上限、禁用 API 扫描与编译超时，因此原来那几组用例改成证明「现在确实不管」。</para>
 /// </summary>
-public static class PluginCompilerSuite
+public static partial class PluginCompilerSuite
 {
     /// <summary>跑编译管线的验收断言。</summary>
     /// <param name="results">汇总结果列表。</param>
@@ -55,6 +55,8 @@ public static class PluginCompilerSuite
         Guard(r, ".cache 不可写只警告", () => RunCacheUnwritableCase(r, root));
         Guard(r, "失败记录环形缓冲", () => RunDiagnosticsRingCase(r));
         Guard(r, "失败记录四件套排版", () => RunDiagnosticsLayoutCase(r));
+        Guard(r, "缓存原子写与并发替换", () => RunAtomicCacheCases(r, root));
+        Guard(r, "清单/路径换行回显单行", () => RunCompilerNewlineEchoCases(r, root));
 
         return Task.CompletedTask;
     }

@@ -314,6 +314,7 @@ internal static partial class Program
         new(KeyDataSeparationList, "data", "分离数据键", "%string", "如 4,1；改完重启", ""),
         new(KeyOsHash, "account", "官方账号密文", "%hex", "下次连接生效", ""),
         new(KeyChatSecret, "account", "聊天密钥", "%string", "自动生成，不要乱改", ""),
+        new(KeyNetControlSecret, "account", "控制口密钥", "%string", "自动生成，改完重启", ""),
         new(KeyZxmmApi, "zxmm", "ZXMM 接口地址", "%string", "", ""),
         new(KeyZxmmToken, "zxmm", "ZXMM 令牌", "%string", "", ""),
         new(KeyZxmmReconnect, "zxmm", "重连间隔（分钟）", "%0~25565", "0 = 不自动重连", DefaultZxmmReconnect.ToString()),
