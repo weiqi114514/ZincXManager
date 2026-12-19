@@ -5,7 +5,7 @@
 ## 怎么跑
 
 1. 进目录：`cd E:\report\ZincXManager\tests\ZincXManagerTests`
-2. 设口令：`$env:ZXM_LIC_PASS='ZincXManager-Official-Key'`。套件 5 用这个变量签证；未设置时 4 条红（签证入口令可用 / ZXMTL 签出一张证 / 带证启动并监听 21406 / 日志记了序列号），都是假失败（`Program.cs:489-492`）。
+2. 设口令：`$env:ZXM_LIC_PASS='<私钥口令>'`。套件 5 用这个变量签证；未设置时 4 条红（签证入口令可用 / ZXMTL 签出一张证 / 带证启动并监听 21406 / 日志记了序列号），都是假失败（`Program.cs:489-492`）。
 3. 全量：`dotnet run -c Debug`。改过源码先构建；只跑不建加 `--no-build`。
 4. 单套件：`dotnet run -c Debug --no-build -- --only 46`；子集：`dotnet run -c Debug --no-build -- --only 45,46,47`。
 5. 看总表末行「合计:通过 N / 失败 M　套件 K」。
