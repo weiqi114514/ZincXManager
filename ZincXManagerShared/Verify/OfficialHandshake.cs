@@ -98,7 +98,7 @@ public static class OfficialHandshake
         }
 
         // ② 验签:必须是用官方私钥签发的许可证(验证方只有公钥,伪造不出来)
-        var verdict = OfficialLicense.VerifyPeer(licenseText, OfficialKey.Create());
+        var verdict = OfficialLicense.Verify(licenseText, OfficialKey.Create());
         if (!verdict.Ok)
         {
             return verdict;
@@ -127,7 +127,6 @@ public static class OfficialHandshake
             Code = "ok",
             Detail = "对端官方验证通过",
             Name = verdict.Name,
-            KeyHash = verdict.KeyHash,
             Serial = verdict.Serial,
             Expires = verdict.Expires,
             Pepper = verdict.Pepper,

@@ -72,7 +72,7 @@ ZXMS 听的 `czport` 在 `Program.cs:2303` 建服务端（传入网络守卫）�
 
 - 传输层：ZXMS ↔ ZXMOS 走会话加密，密钥协商与包格式见 [第 3 章 协议](./03-protocol.md#s-3-3)。
 - 第一层：本机 `official.lic` 必须合法，否则官方端不提供服务：`OfficialGuard.cs:42`、`:57`。
-- 第二层：握手时带一次性证明，内容为 `Base64(许可证原文)|nonce|HMAC-SHA256(pepper,nonce)`：`OfficialHandshake.cs:12-20`，ZXMS 侧发起点在 `Program.cs:2570`。
+- 第二层：握手时带一次性证明，内容为 `Base64(许可证原文)|nonce|HMAC-SHA256(pepper,nonce)`：`OfficialHandshake.cs:12-20`，ZXMS 侧发起点在 `Program.cs:2687-2715`。
 - 调试用绕过口只有环境变量 `ZXM_ALLOW_UNOFFICIAL=1`：`Program.cs:1327-1328`。生产环境不许开。
 
 ## 7.3 模组通道（ZXMS 侧） {#s-7-3}
@@ -208,19 +208,35 @@ ZXMS 听的 `czport` 在 `Program.cs:2303` 建服务端（传入网络守卫）�
 
 | 动作 | 说明 | 位置 |
 |---|---|---|
-| 签发 | 用私钥签 `official.lic` | `Program.cs:101` |
-| 校验 | 按公钥验签并检查字段 | `:115-120` |
-| 用法 | 控制台打印参数说明 | `:144` |
+| 签发 | 用私钥签 `official.lic` | `Program.cs:83-137`，`OfficialLicense.Sign` 在 `:130` |
+| 校验 | 按公钥验签并检查字段 | `:140-161`，`OfficialLicense.Verify` 在 `:154` |
+| 用法 | 控制台打印参数说明（`:181` 提示天数与输出后缀） | `:171-184` |
 
-两个文件必须放在同一目录：`official.lic` 与 `official.key`。
+- 签发：`sign <私钥> <名称> <天数> <输出.lic> [序列号] [--pass <口令>]`；新证只写 `product`、`serial`、`issued`、`name`（`OfficialLicense.cs:179-198`）。
+- 校验：`verify <公钥> <official.lic>`。
+- `--pass <口令>` 可放在任意位置，按对剔除（`:187-209`）；缺值报 `--pass 缺少口令`（`:195-199`）。口令也可用环境变量 `ZXM_LIC_PASS` 提供（`:211-227`）。
+- 签发位置参数只能 4 个或 5 个，否则按用法错退出码 2（`:90-93`）。天数必须是 1-365000 的整数，否则报 `天数必须是 1-365000 的整数:<值>`（`:97-102`）。输出须以 `.lic` 结尾（不区分大小写），否则报 `输出文件必须以 .lic 结尾:<路径>`（`:104-108`）。
+- 可选序列号不能为空（`序列号不能为空`，`:114-117`），不能含 `/`、`\` 或以 `.lic` 结尾（`序列号不能像文件路径:<值>`，`:119-122`）；以 `--` 开头时自动生成 `ZX-<yyyyMMddHHmmss>`（`:110-125`）。
+- 签发校验失败退出码 2，不写许可证文件（`:294-299`，写盘在 `:131`）。
+- `help` 提示 `天数须为 1-365000 的整数,输出须以 .lic 结尾。`（`:181`）；校验位置参数必须正好 2 个，多于或少于 2 个按用法错退出码 2（`:142-150`）。
 
-- 文件名常量 `official.lic`：`ZincXManagerShared\Verify\OfficialLicense.cs:38`。
-- 必需字段 `product` 与 `keyhash`：`:42-50`。
-- 失败文案（逐字）：`许可证是空的`、`许可证解析失败:`、`许可证已于 {date} 到期`、`签名对不上(许可证被改过,或者不是官方签发的)`、`许可证缺字段(product / keyhash 必须有)`、`没找到授权码 official.key(和 official.lic 放同一个目录)`、`授权码和许可证不匹配`：`:69-176`。
+校验口径（`ZincXManagerShared\Verify\OfficialLicense.cs`）：
+
+- 只读 `official.lic`：先取环境变量 `ZXM_LICENSE`，未设置时读工作目录下的 `official.lic`（`:147-176`）。文件名常量在 `:36`。
+- 必需字段只有 `product`，值须为 `ZXMOS`（不区分大小写，`:115-127`）。`serial`、`name`、`issued` 可带，用于展示与审计；旧证里的多余字段忽略，仍可通过验证。
+- 失败码与逐字文案：
+
+| 失败码 | 文案 | 位置 |
+|---|---|---|
+| `no-file` | `没找到许可证 {路径}(把官方签发的 official.lic 放到 exe 同目录)` | `:159-167` |
+| `expired` | `许可证已于 yyyy-MM-dd 到期` | `:93-104` |
+| `bad-signature` | `签名对不上(许可证被改过,或者不是官方签发的)` | `:107-112` |
+| `bad-format` | `许可证是空的`、`许可证解析失败:{原因}`、`许可证校验失败:{原因}`、`许可证缺字段(product 必须有)`、`许可证是给 {product} 的,不是 ZXMOS`、`读许可证失败:{原因}` | `:54-57`、`:65-72`、`:84-87`、`:119-127`、`:172-175` |
+| `no-key` | `内置公钥读取失败` | `:59-62` |
 
 消费方有两处：
 
-1. ZXMOS 启动即校验，缺证退出码 2：`ZincXManagerOServer\Program.cs:1326-1329`。
-2. ZXMS 的第二层握手校验：`ZincXManagerShared\Verify\OfficialHandshake.cs:12-20`，发起点 `Program.cs:2570`。
+1. ZXMOS 启动即校验，缺证退出码 2：`ZincXManagerOServer\Program.cs:1329`。
+2. ZXMS 的第二层握手校验：`ZincXManagerShared\Verify\OfficialHandshake.cs:12-20`，发起点 `Program.cs:2687-2715`。
 
 许可证字段、签发流程、换机器怎么办，见 [发布与许可](./08-release.md)。

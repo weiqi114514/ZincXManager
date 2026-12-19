@@ -5,33 +5,33 @@
 ## 怎么跑
 
 1. 进目录：`cd E:\report\ZincXManager\tests\ZincXManagerTests`
-2. 设口令：`$env:ZXM_LIC_PASS='<私钥口令>'`。套件 5 用这个变量签证；未设置时 4 条红（签证入口令可用 / ZXMTL 签出一张证 / 带证启动并监听 21406 / 日志记了序列号），都是假失败（`Program.cs:489-492`）。
+2. 设口令：`$env:ZXM_LIC_PASS='<私钥口令>'`。套件 5 用这个变量签真实许可证；未设置时只有「签证实入口令可用」1 条红，随后提前返回、其余用例不跑，属假失败（`OfficialLicenseCases.cs:72-79`）。ZXMTL 命令行也可用 `--pass <口令>` 传口令。
 3. 全量：`dotnet run -c Debug`。改过源码先构建；只跑不建加 `--no-build`。
 4. 单套件：`dotnet run -c Debug --no-build -- --only 46`；子集：`dotnet run -c Debug --no-build -- --only 45,46,47`。
 5. 看总表末行「合计:通过 N / 失败 M　套件 K」。
 
-退出码（`Program.cs:21`、`:1412`）：
+退出码（`Program.cs:21`、`:1330`）：
 
 | 码 | 含义 |
 |---|---|
 | 0 | 全部通过 |
 | 1 | 至少一条失败（Fatal 也计一条） |
-| 2 | `--only` 参数缺失或套件号越界（`Program.cs:1440-1444`、`:1460-1464`、`:1467-1471`） |
+| 2 | `--only` 参数缺失或套件号越界（`Program.cs:1358-1362`、`:1378-1382`、`:1385-1389`） |
 
 前置条件：
 
 - 目标框架 net10.0（`ZincXManagerTests.csproj:5`）。
-- 套件按硬编码路径取 Debug 产物：ZXMS、ZXMC、ZXMOS、LicTool、Chat（`Program.cs:7-10`、`:1022`）。跑全量之前先构建这五个工程。套件 47 另需探针 exe：`dotnet build tests\ZincXManagerLockProbe\ZincXManagerLockProbe.csproj -c Debug`（不在上面的数组里，套件按 slnx 产物路径自己找）。
+- 套件按硬编码路径取 Debug 产物：ZXMS、ZXMC、ZXMOS、LicTool、Chat（`Program.cs:7-10`、`:940`）。跑全量之前先构建这五个工程。套件 47 另需探针 exe：`dotnet build tests\ZincXManagerLockProbe\ZincXManagerLockProbe.csproj -c Debug`（不在上面的数组里，套件按 slnx 产物路径自己找）。
 - 临时目录固定写到 `G:\文档\deepseek-harness\default-workspace\_zxt\<套件>`（`Ws` 常量，`Program.cs:6`、`:27`）。换机器先改这个常量。
 - `--only 39m` 是生成器矩阵探针，不走套件编号（`Program.cs:14-18`、`GeneratorSuite.cs:32`）。
 
 ## 套件注册约定
 
 - 套件号 = `Program.cs` 里 `if (SuiteFilter.Want())` 块的出现顺序，每块产出一条 `SuiteResult`。
-- `Want()` 不管执行与否都推进序号，子集编号不会串位（`Program.cs:1479-1483`）。
-- 新增套件块必须同步 `SuiteFilter.TotalSuites`（当前 51，`Program.cs:1420`）。漏改后果：`--only` 把它判成越界（`Program.cs:1460-1464`）。
+- `Want()` 不管执行与否都推进序号，子集编号不会串位（`Program.cs:1397-1401`）。
+- 新增套件块必须同步 `SuiteFilter.TotalSuites`（当前 51，`Program.cs:1338`）。漏改后果：`--only` 把它判成越界（`Program.cs:1378-1382`）。
 - 套件显示名带编号前缀，便于总表和 `--only` 对照。
-- 子集运行会在总表前打印「（子集：第 N 套件）」（`Program.cs:1400`、`:1429`）。
+- 子集运行会在总表前打印「（子集：第 N 套件）」（`Program.cs:1318`、`:1347`）。
 
 ## 套件清单
 
@@ -41,7 +41,7 @@
 | 2 | 注册 / 登录 | 注册、登录、错密码被拒、users.json 记机器码与 IP |
 | 3 | 公告 / 推送 / 补发 | notice、push、卡片分段、不在线忽略、断线重连补收 |
 | 4 | 封禁 / 解封 / 踢线 | bans.json 机器码封禁、ban del 解封、ban user 踢线 |
-| 5 | 官方验证 | ZXMTL 机器码 / 签证、无证退出码 2、5021 证明验签、`ZXM_LIC_PASS` |
+| 5 | 官方验证 | 许可证签发与校验（进程内 + ZXMTL 命令行）、只认 `official.lic`、旧格式带 keyhash 的证仍放行、`official.key` / `ZXM_KEY` 干扰不生效、缺证 / 过期 / 篡改 / 坏格式 / 缺 product / 错 product 退出码 2、5021 证明验签、`ZXM_LIC_PASS` |
 | 6 | 消息存档 | messages.json 结构、过期不补发、未过期照常补发 |
 | 7 | 改名 | 2001 下发、info 展示、config 落盘 |
 | 8 | 身份码 | 32 位服务端码生成、64 位机器码、重启不变 |
@@ -160,7 +160,7 @@
 2026-12-18 23:06 全量（旧基线，返工后测试二进制）：通过 2274 / 失败 0 / 套件 49 / EXIT 0 / 约 9 分 25 秒。
 2026-12-13 20:57 全量（旧基线）：通过 2233 / 失败 0 / 套件 48 / EXIT 0 / 约 10 分钟。
 2026-12-13 00:16 全量：通过 2193 / 失败 0 / 套件 47 / EXIT 0 / 约 9 分钟。
-2026-12-13 00:07 同一套源码漏设 `ZXM_LIC_PASS`：2184 / 4 / 47，4 条全是套件 5 签证假失败。
+2026-12-13 00:07 同一套源码漏设 `ZXM_LIC_PASS`：2184 / 4 / 47，4 条全是套件 5 签证假失败（旧测试代码；现行口径见「怎么跑」第 2 步）。
 2026-12-12 全量（旧基线）：通过 2191 / 失败 0 / 套件 47 / EXIT 0 / 约 9 分钟。
 
 需可交互桌面：套件 11 GUI 基线的窗口注入在无桌面或窗口被遮挡时失败（实测 2189 / 2），属环境依赖，非回归失败。
@@ -185,6 +185,6 @@
 | 配置覆盖 | 重启不要再用 ini 覆盖，否则 servercode 被重置 |
 | 文件占用 | 服务端运行时读 config.ini 要 FileShare.ReadWrite |
 | 临时目录 | 不在仓库内，固定写到 `Ws\_zxt`（`Program.cs:6`），换机先改常量 |
-| 套件 12 站点根 | 站点根是 `ZXMWeb`，根页面 10 个；`arch/index.html` 必须按 `/arch/` 绝对路径构建（`Program.cs:1123-1180`） |
+| 套件 12 站点根 | 站点根是 `ZXMWeb`，根页面 10 个；`arch/index.html` 必须按 `/arch/` 绝对路径构建（`Program.cs:1041-1104`） |
 | 套件 44 并发 | ZFile 无文件锁时，两实例并发写同一缺失键可能各插一行；只记环境备注，不计失败（`ZFileGroupSuite.cs:308-336`） |
 | 静树判据 | 全量前除了查 `ZincXManagerTests` / `ZincXManagerServer` / 探针进程，还要 `dotnet build-server shutdown` 关掉 `/nodemode:1` 的 MSBuild 常驻节点；只查进程名会漏掉持句柄的构建节点 |

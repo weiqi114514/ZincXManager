@@ -331,8 +331,7 @@
 | `User/Data/Servers` | 子服务端账号表 | `Program.cs:115` |
 | `bans.json` | 封禁表 | `Program.cs:101` |
 | `messages.json` | 消息存档 | `MessageArchive.cs:20` |
-| `official.lic` | 许可证 | `ZincXManagerShared\Verify\OfficialLicense.cs:38` |
-| `official.key` | 授权码，与许可证同目录 | 同上，检查在 `:69-176` |
+| `official.lic` | 许可证 | `ZincXManagerShared\Verify\OfficialLicense.cs:36`，检查在 `:147-176` |
 
 官方端配置只有 6 个键：
 
