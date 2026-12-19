@@ -79,9 +79,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         var startPage = ClientConfig.GetOrEmpty("startpage");
         if (startPage.Length > 0)
         {
-            CurrentPage = startPage;
-            var startSection = ClientConfig.GetOrEmpty("startsection");
-            Settings.ShowSection(startSection.Length > 0 ? startSection : "模式与数据源");
+            ApplyStartView(startPage, ClientConfig.GetOrEmpty("startsection"));
         }
 
         // 模块开关:先按上次记下的名单把关掉的入口藏起来(还没连上服务端也能立刻生效),
@@ -948,36 +946,11 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
     // ---------- 交互 ----------
 
-    /// <summary>点 Logo:取消左侧所有选中,回到"没选页面"的主界面状态。</summary>
-    public void ClearSelection()
-    {
-        foreach (var nav in NavItems)
-        {
-            nav.IsSelected = false;
-        }
-
-        CurrentPage = "";
-    }
+    /// <summary>点 Logo:取消左侧所有选中,回到"没选页面"的主界面状态并清空返回栈。</summary>
+    public void ClearSelection() => GoHome();
 
     /// <summary>点左侧导航:切页面,并把选中态挪过去。</summary>
-    public void SelectNav(NavItem item)
-    {
-        foreach (var nav in NavItems)
-        {
-            nav.IsSelected = ReferenceEquals(nav, item);
-        }
-
-        CurrentPage = item.Label;
-        StatusText = item.Label;
-
-        // 每次从主导航进设置页都落在"模式与数据源";背景壁纸只在"个性化"里,不会自己弹出来
-        if (item.Label == "设置")
-        {
-            Settings.ShowSection("模式与数据源");
-        }
-
-        Logger.Log(LogLevel.Info, "[ZXMC] 切换页面:" + item.Label);
-    }
+    public void SelectNav(NavItem item) => ClickNavItem(item);
 
     /// <summary>把卡片上的动作上报给服务端(2002 = CardAction,负载 动作|输入|原卡片)。 没连上服务端就只提示一下,不假装发成功。</summary>
     public async Task SendCardActionAsync(MessageItem item, string action, string input)

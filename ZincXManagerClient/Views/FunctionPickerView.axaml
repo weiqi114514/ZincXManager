@@ -11,7 +11,7 @@
       <!-- 420 时「整个 ZXM 共享的资源库 / 帖子 / 聊天室 / 投票」这类长描述会换行,卡片高低不齐 -->
       <Setter Property="Width" Value="448"/>
       <!-- 描述换行时卡片跟着长高,写死高度会让第二行压到「进入」按钮上 -->
-      <Setter Property="MinHeight" Value="126"/>
+      <Setter Property="MinHeight" Value="116"/>
       <Setter Property="HorizontalAlignment" Value="Left"/>
       <Setter Property="Padding" Value="18,16"/>
       <Setter Property="Cursor" Value="Hand"/>

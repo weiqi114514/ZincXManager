@@ -16,6 +16,7 @@ using Avalonia.Input.Platform;  // ClipboardExtensions:IClipboard 没有 SetText
 using ZincXManagerClient.Chat;  // ChatBridge:收 510 时登记聊天后端地址
 using ZincXManagerClient.Models;  // 客户端自身
 using ZincXManagerClient.Modules;  // 模块登记处 / 开关状态
+using ZincXManagerClient.Navigation;  // ESC 返回 / 连击判定
 using ZincXManagerClient.Services;  // 导入 UpdateService(启动查更新)
 using ZincXManagerClient.ViewModels;  // 客户端自身
 using ZincXManagerShared.Friend;  // FriendCodec / ChatLog:好友负载编解码与本地聊天记录
@@ -31,6 +32,17 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+
+        // ESC 返回:KeyDown 冒泡(输入控件能先拿到),KeyUp / 按下用隧道事件兜底清连击与长按标记
+        AddHandler(KeyDownEvent, OnMainKeyDown);
+        AddHandler(KeyUpEvent, OnMainKeyUp, RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(PointerPressedEvent, OnAnyPointerPressed, RoutingStrategies.Tunnel, handledEventsToo: true);
+        Deactivated += (_, _) => ResetEscapeInput();
+
+        // 回主界面时收起消息面板:DataContext 可能在构造后才赋上(对象初始化器),所以两处都挂
+        DataContextChanged += (_, _) => AttachMessagesPanelVm();
+        AttachMessagesPanelVm();
+
         Opened += (_, _) => ScrollDrag.AttachAll(this);
 
         // 左下角 ID 那行:右键「复制 ID」,把完整账号 ID 抄进剪贴板(别人拿它搜得到我)
@@ -454,7 +466,7 @@ public partial class MainWindow : Window
         }
 
         vm.Console.PreferServer(ClientConfig.GetMcServer());
-        vm.CurrentPage = "ad-console";
+        vm.NavigateTo(NavigationRules.ConsolePage);
         Logger.Log(LogLevel.Info, "[控制台] 打开 RCON / ZXMM 桥接控制台,请求服务器清单(6084)");
         _ = vm.Console.RefreshServersAsync();
     }
@@ -1578,45 +1590,88 @@ public partial class MainWindow : Window
         }
 
         var full = Math.Abs(panel.Width - 312) < 1;
-
-        // 宽度过渡:0.5 秒缓出,看着是平滑滑开
-        panel.Transitions = new Avalonia.Animation.Transitions
+        if (!full)
         {
-            new Avalonia.Animation.DoubleTransition
-            {
-                Property = Border.WidthProperty,
-                Duration = System.TimeSpan.FromMilliseconds(500),
-                Easing = new Avalonia.Animation.Easings.CubicEaseOut(),
-            },
-        };
+            // 手动收回保留 500ms 滑回动画,并补齐对齐与边距回到 axaml 默认布局
+            CollapseMessagesPanel(animated: true);
+            return;
+        }
 
-        // 图标跟着换状态:展开后显示「收起」,收回后显示「展开」
+        panel.Transitions = CreateWidthTransition();
+
+        // 图标跟着换状态:展开后显示「收起」
         if (this.FindControl<Avalonia.Controls.Shapes.Path>("PanelToggleIcon") is { } toggleIcon)
         {
-            toggleIcon.Data = Avalonia.Media.Geometry.Parse(full ? Models.Icons.PanelExpand : Models.Icons.PanelCollapse);
+            toggleIcon.Data = Avalonia.Media.Geometry.Parse(Models.Icons.PanelExpand);
         }
 
-        if (full)
+        var hostWidth = (panel.Parent as Control)?.Bounds.Width ?? 1000;
+        Grid.SetColumn(panel, 0);
+        Grid.SetColumnSpan(panel, 2);
+        panel.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right;
+        panel.ZIndex = 10;
+        panel.Margin = new Avalonia.Thickness(10);   // 四边都留 10,与右侧一致
+        panel.Width = System.Math.Max(320, hostWidth - 20);   // 左 10 + 右 10
+    }
+
+    /// <summary>宽度过渡:0.5 秒缓出,看着是平滑滑开。</summary>
+    private static Transitions CreateWidthTransition() => new()
+    {
+        new DoubleTransition
         {
-            var hostWidth = (panel.Parent as Control)?.Bounds.Width ?? 1000;
-            Grid.SetColumn(panel, 0);
-            Grid.SetColumnSpan(panel, 2);
-            panel.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right;
-            panel.ZIndex = 10;
-            panel.Margin = new Avalonia.Thickness(10);   // 四边都留 10,与右侧一致
-            panel.Width = System.Math.Max(320, hostWidth - 20);   // 左 10 + 右 10
+            Property = Border.WidthProperty,
+            Duration = System.TimeSpan.FromMilliseconds(500),
+            Easing = new CubicEaseOut(),
+        },
+    };
+
+    /// <summary>把消息面板收回默认态(网格列、跨度、宽度、对齐、边距、层级、图标)。animated 为 true 时走 500ms 收起过渡:回主界面与手动收起共用这一条节奏;false 时清掉过渡即时定格。</summary>
+    private void CollapseMessagesPanel(bool animated = false)
+    {
+        if (this.FindControl<Border>("MessagesPanel") is not { } panel)
+        {
+            return;
         }
-        else
+
+        panel.Transitions = animated ? CreateWidthTransition() : null;
+        if (this.FindControl<Avalonia.Controls.Shapes.Path>("PanelToggleIcon") is { } toggleIcon)
         {
-            Grid.SetColumn(panel, 1);
-            Grid.SetColumnSpan(panel, 1);
-            // 展开时改过外边距与对齐,收回要还原,否则贴右停靠会偏 2px
-            panel.Margin = new Avalonia.Thickness(0, 8, 10, 10);
-            panel.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch;
-            panel.Width = 312;
-            panel.ZIndex = 0;
+            toggleIcon.Data = Avalonia.Media.Geometry.Parse(Models.Icons.PanelCollapse);
+        }
+
+        Grid.SetColumn(panel, 1);
+        Grid.SetColumnSpan(panel, 1);
+        panel.Width = 312;
+        panel.ZIndex = 0;
+        panel.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch;
+        panel.Margin = new Avalonia.Thickness(0, 8, 10, 10);
+    }
+
+    private MainViewModel? _messagePanelVm;  // 已订阅 HomeLanded 的视图模型:DataContext 换实例时先退订旧的
+
+    /// <summary>跟随 DataContext 订阅回主界面事件,同一实例只挂一次。</summary>
+    private void AttachMessagesPanelVm()
+    {
+        var vm = Vm;
+        if (ReferenceEquals(vm, _messagePanelVm))
+        {
+            return;
+        }
+
+        if (_messagePanelVm is not null)
+        {
+            _messagePanelVm.HomeLanded -= OnVmHomeLanded;
+        }
+
+        _messagePanelVm = vm;
+        if (vm is not null)
+        {
+            vm.HomeLanded += OnVmHomeLanded;
         }
     }
+
+    /// <summary>落到主界面就收起消息面板:各入口最终都经 ApplyView 落主界面并发 HomeLanded,已在主界面再回主界面也发,这里一处全覆盖。与手动收起同走 500ms 过渡。</summary>
+    private void OnVmHomeLanded() => CollapseMessagesPanel(animated: true);
 
     /// <summary>删除本地消息。</summary>
     private void OnDeleteMessageClick(object? sender, RoutedEventArgs e)
@@ -1796,4 +1851,138 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
+    // ---------- ESC 返回 ----------
+    private readonly EscapeGesture _escape = new(EscapeGesture.SystemDoubleClickMs());
+    private bool _escHeld;  // ESC 物理按下状态:滤掉长按自动重复(Avalonia 12 的 KeyEventArgs 没有 IsRepeat)
+
+    /// <summary>清掉长按标记与连击计时。</summary>
+    private void ResetEscapeInput()
+    {
+        _escHeld = false;
+        _escape.Reset();
+    }
+
+    /// <summary>任何点击都结束上一轮连击,避免两次无关的 ESC 被算成双击。</summary>
+    private void OnAnyPointerPressed(object? sender, PointerPressedEventArgs e) => ResetEscapeInput();
+
+    /// <summary>主窗口 ESC:绑定覆盖层先关;输入控件聚焦不抢;只读终端输出有选区时只清选区不导航;单击返回上一级,窗口内双击回主界面。</summary>
+    private void OnMainKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape || e.Handled)
+        {
+            return;
+        }
+
+        // 覆盖层打开时焦点常落在验证码输入框里,ESC 仍先关覆盖层且不算连击
+        if (BindOverlay.IsVisible)
+        {
+            if (_escHeld)
+            {
+                e.Handled = true;
+                return;
+            }
+
+            _escHeld = true;
+            BindOverlay.IsVisible = false;
+            _escape.Reset();
+            e.Handled = true;
+            return;
+        }
+
+        if (IsInputFocused())
+        {
+            _escape.Reset();
+            return;
+        }
+
+        // 只读终端输出区拖选后按 ESC 本意是取消选区,不能直接离页把选区一起丢掉
+        if (ClearReadOnlySelection())
+        {
+            _escHeld = true;      // 长按自动重复的下一拍不能再当成新的 ESC 导航出去
+            _escape.Reset();      // 这一下只清选区,不计入单击/双击连击
+            e.Handled = true;
+            return;
+        }
+
+        if (_escHeld)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        _escHeld = true;
+        e.Handled = true;
+        switch (_escape.Press(Environment.TickCount64))
+        {
+            case EscapeAction.Home:
+                Vm?.GoHome();
+                break;
+            case EscapeAction.Back:
+                Vm?.GoBackOne();
+                break;
+        }
+    }
+
+    /// <summary>松开 ESC 才允许下一次算新的按下。</summary>
+    private void OnMainKeyUp(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            _escHeld = false;
+        }
+    }
+
+    /// <summary>焦点是否在输入控件或下拉弹层里(弹层属于另一个 TopLevel)。</summary>
+    private bool IsInputFocused()
+    {
+        var focused = FocusManager?.GetFocusedElement();
+        if (focused is null)
+        {
+            return false;
+        }
+
+        if (focused is Visual v && TopLevel.GetTopLevel(v) is { } top && !ReferenceEquals(top, this))
+        {
+            return true;
+        }
+
+        // 隐藏/禁用的控件拿不到真实输入,不当作输入焦点
+        if (focused is Control c && (!c.IsEffectivelyVisible || !c.IsEffectivelyEnabled))
+        {
+            return false;
+        }
+
+        for (var el = focused as StyledElement; el is not null; el = el.Parent)
+        {
+            switch (el)
+            {
+                case TextBox { IsReadOnly: false }:
+                case AutoCompleteBox:
+                case NumericUpDown:
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>焦点在只读文本框(终端输出区)且有非空选区时清掉选区并返回 true;否则返回 false。</summary>
+    private bool ClearReadOnlySelection()
+    {
+        for (var el = FocusManager?.GetFocusedElement() as StyledElement; el is not null; el = el.Parent)
+        {
+            if (el is TextBox { IsReadOnly: true } box)
+            {
+                if (box.SelectionStart == box.SelectionEnd)
+                {
+                    return false;
+                }
+
+                box.ClearSelection();
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

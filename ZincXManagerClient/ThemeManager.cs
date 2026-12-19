@@ -19,6 +19,7 @@ namespace ZincXManagerClient;
 /// ThemePrimaryColor / ThemeSecondaryColor / ThemeMutedColor                                        → 颜色(给渐变色标用)
 /// ThemePage / ThemePanelBorder                                                                     → 带透明度的画刷
 /// ThemePanelSolid                                                                                  → 纯白不透明画刷(实心面板,不随滑杆变)
+/// ThemeSubNavSelected                                                                              → 设置页左侧选中项底色(亚克力档纯白半透明随滑杆,非亚克力档纯白不透明)
 /// </code>
 /// </summary>
 internal static class ThemeManager
@@ -298,6 +299,8 @@ internal static class ThemeManager
             resources["ThemePage"] = Solid(Alpha("FFFFFF", Scale(0x5C)));            // 设置页 基准 36%
             resources["ThemeContentVeil"] = Solid(Alpha("E9EFF3", Scale(0x66)));     // 内容磨砂 基准 40%
             resources["ThemeWindowVeil"] = Solid(Alpha("FFFFFF", Scale(0x99)));      // 入口窗口白幕 基准 60%
+            // 设置页左侧选中项:与侧边栏同基准、同比例缩放,只是颜色为纯白
+            resources["ThemeSubNavSelected"] = Solid(Alpha("FFFFFF", Scale(0xCC)));  // 选中项 基准 80%
             return;
         }
 
@@ -310,6 +313,8 @@ internal static class ThemeManager
         resources["ThemePage"] = Solid(Alpha("FFFFFF", 0xFF));
         resources["ThemeContentVeil"] = Solid("#99E9EFF3");
         resources["ThemeWindowVeil"] = Solid("#FFFFFFFF");
+        // 非亚克力档保持纯白不透明;两个分支都注册,防冷启动或切档时 DynamicResource 解析成 null
+        resources["ThemeSubNavSelected"] = Solid(Alpha("FFFFFF", 0xFF));
     }
 
     /// <summary>颜色字符串 → 画刷(换主题时统一走这里)。</summary>

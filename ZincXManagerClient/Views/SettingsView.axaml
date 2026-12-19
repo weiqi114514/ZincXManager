@@ -53,7 +53,7 @@
       <Setter Property="FontWeight" Value="SemiBold"/>
     </Style>
     <Style Selector="Button.subnav.selected /template/ ContentPresenter">
-      <Setter Property="Background" Value="#FFFFFF"/>
+      <Setter Property="Background" Value="{DynamicResource ThemeSubNavSelected}"/>
     </Style>
 
     <!-- 小按钮 -->
