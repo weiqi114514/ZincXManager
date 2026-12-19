@@ -50,6 +50,7 @@ internal static class ClientConfig
             ["glass"] = new("玻璃效果", "%0~1", "1 = 亚克力模糊"),
             ["alpha"] = new("不透明度", "%0~100", "半透明样式"),
             ["wallpaper"] = new("壁纸路径", "%string", ""),
+            ["uistyle"] = new("主界面样式", "%string/16c", "classic 经典 / compact 简洁"),
             ["msgdays"] = new("消息保留天数", "%0~3650", ""),
             ["msgcats"] = new("消息分类", "%string", "逗号分隔"),
             ["weburl"] = new("网页地址", "%string", ""),

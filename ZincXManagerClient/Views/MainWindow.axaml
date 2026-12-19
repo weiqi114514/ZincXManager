@@ -240,6 +240,98 @@
       <Setter Property="BorderBrush" Value="{DynamicResource ThemePrimary}"/>
     </Style>
 
+    <!-- 侧栏可切换样式的默认值放样式里:元素上的局部属性优先级高于样式,放在元素上会让简洁覆盖失效 -->
+    <Style Selector="Grid#RootGrid Grid#SidebarGrid">
+      <Setter Property="Margin" Value="0,22,0,20"/>
+    </Style>
+    <!-- 必须带 .chrome:Button#LogoButton 压不过带类的 Button.chrome(含 App.axaml 全局那份),不带时经典 Logo 的边距与左对齐失效 -->
+    <Style Selector="Grid#RootGrid Button#LogoButton.chrome">
+      <Setter Property="Margin" Value="28,0,0,0"/>
+      <Setter Property="HorizontalAlignment" Value="Left"/>
+      <Setter Property="HorizontalContentAlignment" Value="Left"/>
+    </Style>
+    <Style Selector="Grid#RootGrid ItemsControl.navList">
+      <Setter Property="Margin" Value="0,34,0,0"/>
+    </Style>
+    <Style Selector="Grid#RootGrid StackPanel.navStack">
+      <Setter Property="Spacing" Value="12"/>
+      <Setter Property="Margin" Value="28,8,14,8"/>
+    </Style>
+    <Style Selector="Grid#RootGrid Border.navBadge">
+      <Setter Property="HorizontalAlignment" Value="Right"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Margin" Value="0,0,10,0"/>
+    </Style>
+    <Style Selector="Grid#RootGrid StackPanel#UserBlock">
+      <Setter Property="Spacing" Value="14"/>
+      <Setter Property="Margin" Value="32,0,0,0"/>
+    </Style>
+    <Style Selector="Grid#RootGrid Panel#AvatarHost">
+      <Setter Property="Width" Value="52"/>
+      <Setter Property="Height" Value="52"/>
+    </Style>
+    <Style Selector="Grid#RootGrid TextBlock.avatarInitial">
+      <Setter Property="FontSize" Value="20"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+
+    <!-- 简洁侧栏:宽 65,只留图标与头像;导航按钮高 40、间距 2,首项 top = 134 + 42 = 176 -->
+    <Style Selector="Grid#RootGrid.compact Grid#SidebarGrid">
+      <Setter Property="Margin" Value="0,0,0,25"/>
+    </Style>
+    <Style Selector="Grid#RootGrid.compact Button#LogoButton">
+      <Setter Property="Margin" Value="0"/>
+      <Setter Property="Width" Value="65"/>
+      <Setter Property="Height" Value="134"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Top"/>
+    </Style>
+    <!-- 65x134 整块都是点回主界面的区域,悬停泛光会像被选中的菜单项,简洁下不显示 -->
+    <Style Selector="Grid#RootGrid.compact Button#LogoButton:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent"/>
+    </Style>
+    <Style Selector="Grid#RootGrid.compact ItemsControl.navList">
+      <Setter Property="Margin" Value="0,42,0,0"/>
+    </Style>
+    <Style Selector="Grid#RootGrid.compact StackPanel.navStack">
+      <Setter Property="Spacing" Value="0"/>
+      <!-- 按钮内第 0 列是 3px 选中条,17.5 + 3 + (24 - 17) / 2 = 24,图标落在 x 24..41 -->
+      <Setter Property="Margin" Value="17.5,8,0,8"/>
+    </Style>
+    <Style Selector="Grid#RootGrid.compact TextBlock.navLabel">
+      <Setter Property="IsVisible" Value="False"/>
+    </Style>
+    <Style Selector="Grid#RootGrid.compact Border.navBadge">
+      <Setter Property="HorizontalAlignment" Value="Right"/>
+      <Setter Property="VerticalAlignment" Value="Top"/>
+      <Setter Property="Margin" Value="0,4,6,0"/>
+    </Style>
+    <Style Selector="Grid#RootGrid.compact StackPanel#UserBlock">
+      <Setter Property="Spacing" Value="0"/>
+      <Setter Property="Margin" Value="0"/>
+      <Setter Property="HorizontalAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Grid#RootGrid.compact TextBlock.userText">
+      <Setter Property="IsVisible" Value="False"/>
+    </Style>
+    <Style Selector="Grid#RootGrid.compact SelectableTextBlock.userText">
+      <Setter Property="IsVisible" Value="False"/>
+    </Style>
+    <Style Selector="Grid#RootGrid.compact Panel#AvatarHost">
+      <Setter Property="Width" Value="42"/>
+      <Setter Property="Height" Value="42"/>
+    </Style>
+    <Style Selector="Grid#RootGrid.compact Ellipse.avatarDisc">
+      <Setter Property="Width" Value="42"/>
+      <Setter Property="Height" Value="42"/>
+    </Style>
+    <Style Selector="Grid#RootGrid.compact TextBlock.avatarInitial">
+      <Setter Property="FontSize" Value="16.15"/>
+      <Setter Property="FontWeight" Value="Bold"/>
+    </Style>
+
   </Window.Styles>
 
   <Grid>
@@ -253,34 +345,53 @@
       </Image.Effect>
     </Image>
 
-    <Grid ColumnDefinitions="236,*" RowDefinitions="44,*">
+    <Grid x:Name="RootGrid" ColumnDefinitions="236,*" RowDefinitions="44,*">
 
       <!-- ================= 左侧栏(半透明亚克力,透出后面的模糊背景) ================= -->
       <Border Grid.Row="0" Grid.RowSpan="2" Grid.Column="0" Background="{DynamicResource ThemeGlass}">
 
 
-        <Grid RowDefinitions="Auto,*,Auto" Margin="0,22,0,20">
+        <Grid x:Name="SidebarGrid" RowDefinitions="Auto,*,Auto">
 
           <!-- LOGO:点它回到主界面并取消左侧选中 -->
-          <Button Grid.Row="0" Classes="chrome" Margin="28,0,0,0" Padding="0"
-                  HorizontalAlignment="Left" HorizontalContentAlignment="Left" Click="OnLogoClick"
+          <Button Grid.Row="0" x:Name="LogoButton" Classes="chrome" Click="OnLogoClick"
                   ToolTip.Tip="回到主界面">
-          <StackPanel Spacing="7">
-            <Viewbox Width="122" Height="30" HorizontalAlignment="Left">
-              <Canvas Width="36" Height="9">
-                <Path Data="{x:Static models:Icons.LogoMark}" Fill="{DynamicResource ThemeOnRail}"
-                      Width="36" Height="7" Stretch="Fill" Canvas.Left="0" Canvas.Top="0"/>
-                <Path Data="{x:Static models:Icons.LogoSlash}" Fill="{DynamicResource ThemeOnRailSoft}"
-                      Width="8" Height="7" Stretch="Fill" Canvas.Left="10" Canvas.Top="0"/>
-
-              </Canvas>
-            </Viewbox>
-            <TextBlock Text="ZincXManagerClient" FontSize="13.5" Foreground="{DynamicResource ThemeOnRail}" LetterSpacing="0.6"/>
-          </StackPanel>
+          <Panel>
+            <StackPanel x:Name="ClassicBrand" Spacing="7">
+              <Viewbox Width="122" Height="30" HorizontalAlignment="Left">
+                <Canvas Width="36" Height="9">
+                  <Path Data="{x:Static models:Icons.LogoMark}" Fill="{DynamicResource ThemeOnRail}"
+                        Width="36" Height="7" Stretch="Fill" Canvas.Left="0" Canvas.Top="0"/>
+                  <Path Data="{x:Static models:Icons.LogoSlash}" Fill="{DynamicResource ThemeOnRailSoft}"
+                        Width="8" Height="7" Stretch="Fill" Canvas.Left="10" Canvas.Top="0"/>
+                </Canvas>
+              </Viewbox>
+              <TextBlock Text="ZincXManagerClient" FontSize="13.5" Foreground="{DynamicResource ThemeOnRail}" LetterSpacing="0.6"/>
+            </StackPanel>
+            <!-- 简洁侧栏只留图形并顺时针转 90 度:按 0.9 倍等比缩到 109.8x27,旋转后占位 27x109.8,在 65 宽的按钮内容区水平居中,落在 x 19..46、y 18.1..127.9 -->
+            <!-- 原画布 36x9 的墨迹在垂直方向偏下,转 90 度后墨迹在盒内偏右 3px(实测笔画列 25..45);布局盒居中不够,渲染层再左移 3px 让墨迹列落 22..42、中心 32.5,不动布局与命中区 -->
+            <LayoutTransformControl x:Name="CompactBrand" IsVisible="False" Margin="0,18.1,0,0"
+                                    HorizontalAlignment="Center" VerticalAlignment="Top">
+              <LayoutTransformControl.LayoutTransform>
+                <RotateTransform Angle="90"/>
+              </LayoutTransformControl.LayoutTransform>
+              <LayoutTransformControl.RenderTransform>
+                <TranslateTransform X="-3"/>
+              </LayoutTransformControl.RenderTransform>
+              <Viewbox Width="109.8" Height="27" HorizontalAlignment="Left">
+                <Canvas Width="36" Height="9">
+                  <Path Data="{x:Static models:Icons.LogoMark}" Fill="{DynamicResource ThemeOnRail}"
+                        Width="36" Height="7" Stretch="Fill" Canvas.Left="0" Canvas.Top="0"/>
+                  <Path Data="{x:Static models:Icons.LogoSlash}" Fill="{DynamicResource ThemeOnRailSoft}"
+                        Width="8" Height="7" Stretch="Fill" Canvas.Left="10" Canvas.Top="0"/>
+                </Canvas>
+              </Viewbox>
+            </LayoutTransformControl>
+          </Panel>
           </Button>
 
           <!-- 导航:整行通到侧栏左边缘,每行左侧都带小条 -->
-          <ItemsControl Grid.Row="1" Margin="0,34,0,0" ItemsSource="{Binding NavItems}">
+          <ItemsControl Grid.Row="1" Classes="navList" ItemsSource="{Binding NavItems}">
             <ItemsControl.ItemsPanel>
               <ItemsPanelTemplate>
                 <StackPanel Spacing="2"/>
@@ -288,12 +399,13 @@
             </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="models:NavItem">
+                <!-- 简洁侧栏只留图标,悬停提示补上功能名;直接绑在条目上随模板 DataContext,经典态也显示同一名称 -->
                 <Button Classes="nav" Classes.selected="{Binding IsSelected}" Click="OnNavItemClick"
-                        IsVisible="{Binding IsVisible}">
+                        IsVisible="{Binding IsVisible}" ToolTip.Tip="{Binding Label}">
                   <Grid ColumnDefinitions="3,*" MinHeight="40">
                     <!-- 贴在界面左边缘的小条,每行都有;选中时由样式高亮 -->
                     <Rectangle Grid.Column="0" Classes="bar"/>
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="12" Margin="28,8,14,8">
+                    <StackPanel Grid.Column="1" Classes="navStack" Orientation="Horizontal">
                       <!-- 描边图标按 24x24 画布原坐标出图:各图共用同一个中心(12,12),大小与位置才一致;
                            画布比旧图标宽 7,用负右距把图标与文字的间距拉回原样 -->
                       <Panel Width="24" Height="24" Margin="0,0,-7,0" VerticalAlignment="Center">
@@ -302,11 +414,10 @@
                         <Path Classes="strokeIcon" Data="{Binding Icon}" Stretch="None" IsVisible="{Binding ShowStrokeIcon}"
                               HorizontalAlignment="Left" VerticalAlignment="Top"/>
                       </Panel>
-                      <TextBlock Text="{Binding Label}" VerticalAlignment="Center"/>
+                      <TextBlock Classes="navLabel" Text="{Binding Label}" VerticalAlignment="Center"/>
                     </StackPanel>
                     <!-- 未处理条数:贴在标题右侧的红点,超过 99 写 99+;没有申请时整块不显示 -->
-                    <Border Grid.Column="1" IsVisible="{Binding ShowBadge}"
-                            HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"
+                    <Border Grid.Column="1" Classes="navBadge" IsVisible="{Binding ShowBadge}"
                             Height="16" MinWidth="16" CornerRadius="8" Background="#E5484D">
                       <TextBlock Text="{Binding BadgeText}" Foreground="White" FontSize="10"
                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -318,21 +429,22 @@
           </ItemsControl>
 
           <!-- 用户信息(名称与 ID 由 SetUser 赋值) -->
-          <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="14" Margin="32,0,0,0">
+          <!-- 简洁侧栏隐藏了名称与 ID,头像悬停提示兜底找回账户名 -->
+          <StackPanel Grid.Row="2" x:Name="UserBlock" Orientation="Horizontal" ToolTip.Tip="{Binding UserName}">
             <!-- 头像:有图就圆形裁剪显示,没有就青绿底 + 账户名首字 -->
-            <Panel Width="52" Height="52" VerticalAlignment="Center">
-              <Ellipse Fill="#4E9C9C" IsVisible="{Binding !HasAvatar}"/>
-              <TextBlock Text="{Binding UserInitial}" Foreground="White" FontSize="20" FontWeight="SemiBold"
+            <Panel x:Name="AvatarHost" VerticalAlignment="Center">
+              <Ellipse Classes="avatarDisc" Fill="#4E9C9C" IsVisible="{Binding !HasAvatar}"/>
+              <TextBlock Classes="avatarInitial" Text="{Binding UserInitial}" Foreground="White"
                          HorizontalAlignment="Center" VerticalAlignment="Center" IsVisible="{Binding !HasAvatar}"/>
-              <Ellipse IsVisible="{Binding HasAvatar}">
+              <Ellipse Classes="avatarDisc" IsVisible="{Binding HasAvatar}">
                 <Ellipse.Fill>
                   <ImageBrush Source="{Binding Avatar}" Stretch="UniformToFill"/>
                 </Ellipse.Fill>
               </Ellipse>
             </Panel>
             <StackPanel VerticalAlignment="Center" Spacing="2">
-              <TextBlock Text="{Binding UserName}" Foreground="White" FontSize="16" FontWeight="SemiBold"/>
-              <SelectableTextBlock x:Name="UserIdText" Text="{Binding UserId}" Foreground="#E4F1F9" FontSize="12.5"/>
+              <TextBlock Classes="userText" Text="{Binding UserName}" Foreground="White" FontSize="16" FontWeight="SemiBold"/>
+              <SelectableTextBlock Classes="userText" x:Name="UserIdText" Text="{Binding UserId}" Foreground="#E4F1F9" FontSize="12.5"/>
             </StackPanel>
           </StackPanel>
         </Grid>

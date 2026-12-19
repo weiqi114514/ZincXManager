@@ -1,0 +1,49 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="ZincXManagerClient.Controls.SegmentedChoice">
+  <UserControl.Styles>
+    <!-- 分段按钮样式与 OOBE 数据源页的连接模式控件保持一致，圆角统一为直角 -->
+    <Style Selector="Button.mode">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="CornerRadius" Value="0"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Height" Value="28"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Foreground" Value="{DynamicResource ThemePrimaryDark}"/>
+      <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <!-- Fluent 默认悬停/按下会把文字改黑、按下还会缩放 0.98，这里压回透明底与主题字色 -->
+    <Style Selector="Button.mode:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="{DynamicResource ThemePrimaryDark}"/>
+    </Style>
+    <Style Selector="Button.mode:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="{DynamicResource ThemePrimaryDark}"/>
+    </Style>
+    <Style Selector="Button.mode:pressed">
+      <Setter Property="RenderTransform" Value="{x:Null}"/>
+    </Style>
+    <!-- 键盘 Tab 聚焦时的可见描边，不改常态外观 -->
+    <Style Selector="Button.mode:focus-visible">
+      <Setter Property="BorderBrush" Value="{DynamicResource ThemePrimary}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+  </UserControl.Styles>
+
+  <Border Background="{DynamicResource ThemeLight}" BorderBrush="{DynamicResource ThemeMuted}" BorderThickness="1" CornerRadius="0"
+          HorizontalAlignment="Center" Padding="3">
+    <Grid x:Name="Track">
+      <!-- 高亮块：选哪个就滑到哪个下面 -->
+      <Border x:Name="Highlight" Width="92" Height="28" HorizontalAlignment="Left" VerticalAlignment="Center"
+              Background="{DynamicResource ThemeSecondary}" CornerRadius="0" IsHitTestVisible="False">
+        <Border.RenderTransform>
+          <TranslateTransform X="0"/>
+        </Border.RenderTransform>
+      </Border>
+    </Grid>
+  </Border>
+</UserControl>

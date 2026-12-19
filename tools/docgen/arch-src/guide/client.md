@@ -12,7 +12,7 @@
 2. 可勾「记住账号」「记住密码」，下次自动填（`ClientConfig.cs` 的 `remember` / `savepassword`）。
 3. 管理账号勾「登录管理账号」，登录后按管理端布局显示。
 
-登录走的是已连接的数据源：`SAOS` / `OS` 连 ZXMS，`OOS` 连 ZXMOS（`App.axaml.cs:193`）。
+登录走的是已连接的数据源：`SAOS` / `OS` 连 ZXMS，`OOS` 连 ZXMOS（`App.axaml.cs:194`）。
 
 ## 主界面与左侧导航
 
@@ -34,6 +34,8 @@
 
 普通玩家看到前六个分区加设置；管理账号看到管理端四类（`ModuleRegistry.cs:114-121`）。分区里的卡片全被关掉时，该分区入口也会隐藏（`ModuleRegistry.cs` 的 `IsNavVisible`）。
 
+侧栏有两种样式（`UiStyleManager.cs`）：经典（默认）236px，显示图标与文字；简洁 65px，只留图标导航与头像，隐藏文字，红点贴在图标右上，Logo 只保留图形，顺时针旋转 90°、缩放 0.9×，按可见墨迹在侧栏内水平居中（经典 Logo 保持左对齐）。消息展开态面板宽度随当前侧栏宽自适应：根网格宽减侧栏宽再减 20，最小 320；空态提示文字不变。切换样式立即生效，重启保持。
+
 ## 消息面板
 
 消息是卡片，五种类型（`MessageCard.cs:27-33`）：
@@ -46,7 +48,7 @@
 | `input` | 要求填一段文字 |
 | `select` | 从列表里选一项 |
 
-卡片固定 7 段字段，正文上限 500 字（`MessageCard.cs:21-24`）。卡片上有「确认」按钮，发出方需要的回答就从这里回（`MainWindow.axaml:508`）；不需要保留的卡片点「删除」（`MainWindow.axaml:474`）。
+卡片固定 7 段字段，正文上限 500 字（`MessageCard.cs:21-24`）。卡片上有「确认」按钮，发出方需要的回答就从这里回（`MainWindow.axaml:620`）；不需要保留的卡片点「删除」（`MainWindow.axaml:586`）。
 
 服务端公告的来源显示为 `ZXMS-<本服名称>`，方便区分是哪个服发的。
 
@@ -60,17 +62,24 @@
 
 **好友**：好友列表、待处理申请、私聊窗口（`FriendsWindow.axaml`、`AddFriendWindow.axaml`、`ChatWindow.axaml`）。
 
-**小功能组 → 绑定 / 解绑**：用 6 位绑定码把当前账号绑到 MC 玩家名（`MainWindow.axaml:645-687`）。绑定后进服才认得出是你；解绑随时可做。
+**小功能组 → 绑定 / 解绑**：用 6 位绑定码把当前账号绑到 MC 玩家名（`MainWindow.axaml:755-797`）。绑定后进服才认得出是你；解绑随时可做。
 
 **管理 → 服务器管理**：选本服列表里的 MC 服，切服、看状态。
 
+## 首次启动向导（OOBE）
+
+OOBE 的 SAOS / OS 共 10 步，OOS 共 8 步（`OobeViewModel.cs:26-28`）。
+
+个性化新增「主界面样式」步骤，位于「透明样式」之后（零基 Step=3）：标题居中「请选择你想要的侧边栏样式」，下方两张 220×130 简笔缩略图，图下小字「经典」「简洁」，选中框用 ThemePrimary；右下角是「上一步」「下一步」。SAOS / OS / OOS 的连接方式选择也用同一个 `SegmentedChoice` 控件，分段按钮为直角。完成 OOBE 后主界面取所选样式。
+
 ## 设置页
 
-「设置」分成这几块（`SettingsView.axaml:182-465`）：
+「设置」分成这几块（`SettingsView.axaml:157-446`）：
 
 - **数据源连接**：当前数据源、地址、官方数据源与地址；改完点连接。
 - **背景壁纸**：支持 png / jpg / bmp。
 - **透明样式与不透明度**：亚克力模糊开关，不透明度 0–100。
+- **主界面样式**：直角分段控件的「经典」「简洁」两项，位于不透明度之后、配色之前，无帮助文字；切换立即生效（`UiStyleManager.cs`）。
 - **配色**：内置几套主题，切换后全局生效（`ThemeOption.cs:55-97`）。
 - **消息窗口**：自定义网页页签的页签名称与网页地址。
 - **账号**：清掉本机记住的账号密码；退出登录并清除免登录记录。
@@ -81,16 +90,18 @@
 
 ## 更新
 
-启动时会检查更新，行为由 `update.mode` 决定（`ClientConfig.cs:67`）：
+启动时会检查更新，行为由 `update.mode` 决定（`ClientConfig.cs:68`）：
 
 - `prompt`：有新版弹提示，默认。
-- `off`：不检查，启动时跳过（`MainWindow.axaml.cs:1359`）。
+- `off`：不检查，启动时跳过（`MainWindow.axaml.cs:1417`）。
 
 更新包从镜像清单里选；开启测速后按速度自动换源。
 
 ## 配置文件
 
-客户端配置在程序目录的 `config.ini`（`ClientConfig.cs:93`）。键名与含义直接看 `ClientConfig.cs` 的表：连接地址 `czip` / `czport`、官方端 `ozip` / `ozport`、界面 `theme` / `glass` / `alpha` / `wallpaper`、更新 `update.*`。手改前先退出客户端，否则退出时会把内存值写回去。
+客户端配置在程序目录的 `config.ini`（`ClientConfig.cs:94`）。键名与含义直接看 `ClientConfig.cs` 的表：连接地址 `czip` / `czport`、官方端 `ozip` / `ozport`、界面 `theme` / `glass` / `alpha` / `wallpaper` / `uistyle`、更新 `update.*`。手改前先退出客户端，否则退出时会把内存值写回去。
+
+`uistyle` 取 `classic`（经典，默认）或 `compact`（简洁）；缺失、空值或非法值按 `classic` 处理并写回 `classic`，重启后保持所选值（`UiStyleManager.cs`）。
 
 ## 常见问题
 
@@ -112,8 +123,13 @@
 - 导航可见性规则：`ZincXManagerClient/Modules/ModuleRegistry.cs:114-121`、`IsNavVisible`
 - 卡片标题：`ZincXManagerShared/Modules/ModuleCatalog.cs:48-73`
 - 消息卡类型与上限：`ZincXManagerShared/Network/MessageCard.cs:21-33`
-- 消息卡按钮：`ZincXManagerClient/Views/MainWindow.axaml:474`、`:508`
-- 绑定窗口：`ZincXManagerClient/Views/MainWindow.axaml:645-687`
-- 设置页分区：`ZincXManagerClient/Views/SettingsView.axaml:182-465`
-- 更新开关：`ZincXManagerClient/ClientConfig.cs:67`、`SettingsViewModel.cs:424`、`MainWindow.axaml.cs:1359`
-- 客户端配置路径：`ZincXManagerClient/ClientConfig.cs:93`
+- 消息卡按钮：`ZincXManagerClient/Views/MainWindow.axaml:586`、`:620`
+- 绑定窗口：`ZincXManagerClient/Views/MainWindow.axaml:755-797`
+- 设置页分区：`ZincXManagerClient/Views/SettingsView.axaml:157-446`
+- 更新开关：`ZincXManagerClient/ClientConfig.cs:68`、`SettingsViewModel.cs:441`、`MainWindow.axaml.cs:1417`
+- 客户端配置路径：`ZincXManagerClient/ClientConfig.cs:94`
+- 主界面样式：`ZincXManagerClient/UiStyleManager.cs`、`ZincXManagerClient/Views/MainWindow.axaml.cs:1334-1346`
+- 设置项「主界面样式」：`ZincXManagerClient/Views/SettingsView.axaml:231-235`
+- OOBE 主界面样式步骤：`ZincXManagerClient/Views/OobeWindow.axaml:261-315`、`:341`
+- OOBE 步数：`ZincXManagerClient/ViewModels/OobeViewModel.cs:26-28`、`:58`
+- `uistyle` 配置规格：`ZincXManagerClient/ClientConfig.cs:53`

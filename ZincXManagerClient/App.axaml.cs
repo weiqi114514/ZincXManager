@@ -60,6 +60,7 @@ public partial class App : Application
             "[ZXMC] 单实例互斥已拿到,开始初始化界面");
         // 先把 config 里存的配色 / 透明样式应用一次,否则所有窗口都是写死的默认蓝
         ThemeManager.ApplySaved();
+        UiStyleManager.EnsureLoaded();
 
         // 启动先把上次登录的账号填进会话(不然免登录握手完成前,主界面左下角是「未登录」)
         ClientSession.SeedFromConfig();

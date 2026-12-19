@@ -23,7 +23,7 @@ namespace ZincXManagerClient.ViewModels;
 public partial class OobeViewModel : ViewModelBase, IDisposable
 {
     /// <summary>OOS 模式不连 ZXMS,所以不给 S1/S2(ZXMS 的欢迎/介绍) */}
-    public int LastStep => Mode == "OOS" ? 6 : 8;
+    public int LastStep => Mode == "OOS" ? 7 : 9;
 
     public int StepCount => LastStep + 1;
 
@@ -38,10 +38,9 @@ public partial class OobeViewModel : ViewModelBase, IDisposable
     private TaskCompletionSource<(bool Ok, string Text)>? _reply;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsWelcome), nameof(IsTheme), nameof(IsGlass), nameof(IsMessages), nameof(IsDataSource), nameof(IsAccount),
+    [NotifyPropertyChangedFor(nameof(IsWelcome), nameof(IsTheme), nameof(IsGlass), nameof(IsSidebar), nameof(IsMessages), nameof(IsDataSource), nameof(IsAccount),
         nameof(IsWelcomeInfo), nameof(IsIntroInfo), nameof(IsFinish), nameof(StepText), nameof(CanGoBack),
-        nameof(NextText), nameof(CanGoNext), nameof(ProgressValue),
-        nameof(StepText), nameof(CanGoBack), nameof(NextText))]
+        nameof(NextText), nameof(CanGoNext), nameof(ProgressValue))]
     public partial int Step { get; set; }
 
     // ---------- 右上角进度:百分比 + 每一步高亮 ----------
@@ -56,19 +55,19 @@ public partial class OobeViewModel : ViewModelBase, IDisposable
     {
         var names = new System.Collections.Generic.List<(string Name, int Step)>
         {
-            ("欢迎", 0), ("配色", 1), ("透明样式", 2), ("消息窗口", 3),
-            ("数据源", 4), ("账号", 5),
+            ("欢迎", 0), ("配色", 1), ("透明样式", 2), ("主界面样式", 3),
+            ("消息窗口", 4), ("数据源", 5), ("账号", 6),
         };
 
         if (Mode != "OOS")
         {
-            names.Add(("欢迎信息", 6));
-            names.Add(("介绍", 7));
+            names.Add(("欢迎信息", 7));
+            names.Add(("介绍", 8));
             names.Add(("开始", LastStep));
         }
         else
         {
-            names.Add(("开始", 6));
+            names.Add(("开始", 7));
         }
 
         Chips.Clear();
@@ -96,17 +95,20 @@ public partial class OobeViewModel : ViewModelBase, IDisposable
         UpdateChips();
 
         ZincXManagerShared.Logging.Logger.Log(ZincXManagerShared.Logging.LogLevel.Info,
-            $"[ZXMC] OOBE 步骤={value} 数据源={IsDataSource} 账号={IsAccount} 欢迎信息={IsWelcomeInfo} 介绍={IsIntroInfo} 完成={IsFinish} 已连接={IsSourceConnected} 已登录={IsLoggedIn}");
+            $"[ZXMC] OOBE 步骤={value} 主界面样式={IsSidebar} 数据源={IsDataSource} 账号={IsAccount} 欢迎信息={IsWelcomeInfo} 介绍={IsIntroInfo} 完成={IsFinish} 已连接={IsSourceConnected} 已登录={IsLoggedIn}");
     }
 
     public bool IsWelcome => Step == 0;
     public bool IsTheme => Step == 1;
     public bool IsGlass => Step == 2;
-    public bool IsMessages => Step == 3;
-    public bool IsDataSource => Step == 4;
-    public bool IsAccount => Step == 5;
-    public bool IsWelcomeInfo => Step == 6 && Mode != "OOS";   // oobeS1:来自 ZXMS 的欢迎信息(占位)
-    public bool IsIntroInfo => Step == 7 && Mode != "OOS";     // oobeS2:来自 ZXMS 的介绍信息(占位)
+
+    /// <summary>是否处于主界面侧边栏样式步骤。</summary>
+    public bool IsSidebar => Step == 3;
+    public bool IsMessages => Step == 4;
+    public bool IsDataSource => Step == 5;
+    public bool IsAccount => Step == 6;
+    public bool IsWelcomeInfo => Step == 7 && Mode != "OOS";   // oobeS1:来自 ZXMS 的欢迎信息(占位)
+    public bool IsIntroInfo => Step == 8 && Mode != "OOS";     // oobeS2:来自 ZXMS 的介绍信息(占位)
     public bool IsFinish => Step == LastStep;                  // 开始使用
 
     /// <summary>旧名字,留着让别处引用不炸。</summary>
@@ -119,8 +121,8 @@ public partial class OobeViewModel : ViewModelBase, IDisposable
     /// <summary>能不能点"下一步":数据源那步要先连上,账号那步要先登录。</summary>
     public bool CanGoNext => Step switch
     {
-        4 => IsSourceConnected,
-        5 => IsLoggedIn,
+        5 => IsSourceConnected,
+        6 => IsLoggedIn,
         _ => true,
     };
 
@@ -165,6 +167,30 @@ public partial class OobeViewModel : ViewModelBase, IDisposable
         : "半透明";
 
     partial void OnGlassEnabledChanged(bool value) => ThemeManager.ApplyGlass(value);
+
+    /// <summary>主界面侧边栏样式下标(0=经典,1=简洁)。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsClassicStyle), nameof(IsCompactStyle))]
+    public partial int UiStyleIndex { get; set; }
+
+    /// <summary>经典侧边栏(宽栏,带文字占位)。</summary>
+    public bool IsClassicStyle => UiStyleIndex == 0;
+
+    /// <summary>简洁侧边栏(窄栏,只有图标)。</summary>
+    public bool IsCompactStyle => UiStyleIndex == 1;
+
+    // 构造时回填配置值也会走生成的 setter;守卫挡住这次多余的写盘与 Changed 事件
+    private bool _loadingUiStyle;
+
+    partial void OnUiStyleIndexChanged(int value)
+    {
+        if (_loadingUiStyle)
+        {
+            return;
+        }
+
+        UiStyleManager.Set(value == 1 ? UiStyleManager.Compact : UiStyleManager.Classic);
+    }
 
     /// <summary>可选配色(OOBE 个性化这一步选)。</summary>
     public ThemeOption[] ThemeOptions => Themes.All;
@@ -245,13 +271,15 @@ public partial class OobeViewModel : ViewModelBase, IDisposable
         ResetLevelDeferred();
         OnPropertyChanged(nameof(LastStep));
         OnPropertyChanged(nameof(StepCount));
+        OnPropertyChanged(nameof(StepText));
         OnPropertyChanged(nameof(IsWelcomeInfo));
         OnPropertyChanged(nameof(IsIntroInfo));
         OnPropertyChanged(nameof(IsFinish));
         OnPropertyChanged(nameof(NextText));
         OnPropertyChanged(nameof(CanGoNext));
         OnPropertyChanged(nameof(ProgressValue));
-        OnPropertyChanged(nameof(ModeIndex));
+        // 代码改 Mode 时把联排按钮下标同步过去;下标没变时生成的 setter 不会再发通知,也不会回调 SelectMode
+        ModeIndex = value switch { "OS" => 1, "OOS" => 2, _ => 0 };
         RebuildChips();
         if (Step > LastStep)
         {
@@ -337,6 +365,16 @@ public partial class OobeViewModel : ViewModelBase, IDisposable
         WallpaperPath = ClientConfig.GetOrEmpty("wallpaper");
         GlassEnabled = ThemeManager.GlassEnabled;
         OpacityPercent = ThemeManager.SurfaceAlpha;
+        UiStyleManager.EnsureLoaded();
+        _loadingUiStyle = true;
+        try
+        {
+            UiStyleIndex = UiStyleManager.IsCompact ? 1 : 0;
+        }
+        finally
+        {
+            _loadingUiStyle = false;
+        }
 
         var cats = ClientConfig.GetOrEmpty("msgcats");
         CategoryLog = cats.Contains("log");
@@ -385,8 +423,12 @@ public partial class OobeViewModel : ViewModelBase, IDisposable
     /// <summary>选择连接方式(= ZXMC 模式)。</summary>
     public void SelectMode(string mode) => Mode = mode;
 
-    /// <summary>模式在联排按钮里的下标(0=SAOS,1=OS,2=OOS),高亮块按它滑动。</summary>
-    public int ModeIndex => Mode switch { "OS" => 1, "OOS" => 2, _ => 0 };
+    /// <summary>连接模式在联排按钮里的下标（0=SAOS，1=OS，2=OOS），与 Mode 双向同步。</summary>
+    [ObservableProperty]
+    public partial int ModeIndex { get; set; }
+
+    partial void OnModeIndexChanged(int value)
+        => SelectMode(value switch { 1 => "OS", 2 => "OOS", _ => "SAOS" });
 
     /// <summary>选了背景壁纸。</summary>
     public void SelectWallpaper(string path) => WallpaperPath = path;
@@ -592,6 +634,7 @@ public partial class OobeViewModel : ViewModelBase, IDisposable
         ClientConfig.Set("wallpaper", WallpaperPath);
         ClientConfig.Set("level", IsLoggedIn ? ClientSession.Level : Level);
         ClientConfig.Set("oobe", "1");
+        ClientConfig.Set(UiStyleManager.Key, UiStyleManager.Current);
 
         // 消息分类(消息始终在)
         var cats = new System.Collections.Generic.List<string> { "messages" };

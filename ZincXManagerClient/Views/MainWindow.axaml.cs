@@ -136,6 +136,13 @@ public partial class MainWindow : Window
         ThemeManager.GlassChanged += ApplyMaterial;
         Closed += (_, _) => ThemeManager.GlassChanged -= ApplyMaterial;
 
+        // 主界面样式(经典 / 简洁)在设置里一改就立刻套用;根网格列宽变了要等下一次布局完成才能量到新宽度
+        UiStyleManager.Changed += ApplyUiStyle;
+        Closed += (_, _) => UiStyleManager.Changed -= ApplyUiStyle;
+        LayoutUpdated += OnMainLayoutUpdated;
+        Closed += (_, _) => LayoutUpdated -= OnMainLayoutUpdated;
+        ApplyUiStyle(null, EventArgs.Empty);
+
         // 服务端下发的消息(公告 500 / 定向推送 501)接到右侧消息面板
         Opened += (_, _) => AttachSession();
         Opened += (_, _) => Logging.LiveLog.Entries.CollectionChanged += OnLogsChanged;
@@ -1320,6 +1327,57 @@ public partial class MainWindow : Window
             : new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
     }
 
+    /// <summary>样式切换后消息面板仍处于展开态:按几何展开态(跨两列)登记,设置页里隐藏面板也重算;等下一次布局走完按 RootGrid 的列宽写面板宽度。</summary>
+    private bool _resizeExpandedMessagesOnLayout;
+
+    /// <summary>把当前主界面样式套到主窗口:根网格列宽、侧栏紧凑类名、品牌区切换,并登记展开态消息面板的宽度重算。</summary>
+    private void ApplyUiStyle(object? sender, EventArgs e)
+    {
+        var compact = UiStyleManager.IsCompact;
+        RootGrid.ColumnDefinitions = new ColumnDefinitions(compact ? "65,*" : "236,*");
+        RootGrid.Classes.Set("compact", compact);
+        ClassicBrand.IsVisible = !compact;
+        CompactBrand.IsVisible = compact;
+
+        // 宿主宽度要等根网格按新列宽重新布局完才准,此处只登记,实际宽度在 OnMainLayoutUpdated 里写;
+        // 只看几何展开态:设置页里面板自身 IsVisible 为假,但列与跨列仍是展开值,看 IsVisible 会漏登记
+        _resizeExpandedMessagesOnLayout = this.FindControl<Border>("MessagesPanel") is { } panel
+            && IsMessagesExpanded(panel);
+    }
+
+    /// <summary>布局完成后把展开态消息面板贴到新的宿主宽度(左右各留 10,下限 320);停靠态宽 312 不在这里动。</summary>
+    private void OnMainLayoutUpdated(object? sender, EventArgs e)
+    {
+        if (!_resizeExpandedMessagesOnLayout)
+        {
+            return;
+        }
+
+        if (this.FindControl<Border>("MessagesPanel") is not { } panel || !IsMessagesExpanded(panel))
+        {
+            _resizeExpandedMessagesOnLayout = false;
+            return;
+        }
+
+        // 切样式发生在设置页时面板被隐藏,量面板父级的宽度拿到的是旧值;RootGrid 始终参与布局
+        var sidebarWidth = RootGrid.ColumnDefinitions[0].ActualWidth;
+        var hostWidth = RootGrid.Bounds.Width - sidebarWidth;
+        if (hostWidth <= 0 || sidebarWidth <= 0)
+        {
+            // 根网格还没按新列宽排过版,保留登记等下一次布局再算
+            return;
+        }
+
+        _resizeExpandedMessagesOnLayout = false;
+        // 切换样式要一步到位,不能沿用上次展开留下的 500ms 宽度过渡慢慢滑
+        panel.Transitions = null;
+        panel.Width = Math.Max(320, hostWidth - 20);
+    }
+
+    /// <summary>消息面板是否处于展开态:展开时横跨右侧内容网格的两列,停靠时只占第 1 列;比看宽度可靠,收起动画中宽度还没回到 312。</summary>
+    private static bool IsMessagesExpanded(Border panel)
+        => Grid.GetColumn(panel) == 0 && Grid.GetColumnSpan(panel) == 2;
+
     private MainViewModel? Vm => DataContext as MainViewModel;
 
     /// <summary>一条提示条刚摆上来:下一帧加上 in 类,让它从左上角外面"滑进来";到点再摘掉 in 类滑回去, 动画放完才把这条从列表里去掉。</summary>
@@ -1552,6 +1610,9 @@ public partial class MainWindow : Window
         {
             Grid.SetColumn(panel, 1);
             Grid.SetColumnSpan(panel, 1);
+            // 展开时改过外边距与对齐,收回要还原,否则贴右停靠会偏 2px
+            panel.Margin = new Avalonia.Thickness(0, 8, 10, 10);
+            panel.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch;
             panel.Width = 312;
             panel.ZIndex = 0;
         }

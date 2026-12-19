@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:ZincXManagerClient.ViewModels"
              xmlns:models="using:ZincXManagerClient.Models"
+             xmlns:controls="using:ZincXManagerClient.Controls"
              x:Class="ZincXManagerClient.Views.SettingsView"
              x:DataType="vm:SettingsViewModel"
              FontFamily="Microsoft YaHei UI, Microsoft YaHei, Segoe UI">
@@ -53,32 +54,6 @@
     </Style>
     <Style Selector="Button.subnav.selected /template/ ContentPresenter">
       <Setter Property="Background" Value="#FFFFFF"/>
-    </Style>
-
-    <!-- 连接方式(= ZXMC 模式)按钮:直角,未选中浅蓝,选中更蓝 -->
-    <Style Selector="Button.mode">
-      <Setter Property="Background" Value="{DynamicResource ThemeLight}"/>
-      <Setter Property="Foreground" Value="#14202B"/>
-      <Setter Property="BorderThickness" Value="0"/>
-      <Setter Property="CornerRadius" Value="0"/>
-      <Setter Property="Width" Value="70"/>
-      <Setter Property="Padding" Value="0,5"/>
-      <Setter Property="FontSize" Value="13"/>
-      <Setter Property="HorizontalContentAlignment" Value="Center"/>
-      <Setter Property="Cursor" Value="Hand"/>
-    </Style>
-    <Style Selector="Button.mode /template/ ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource ThemeLight}"/>
-      <Setter Property="CornerRadius" Value="0"/>
-    </Style>
-    <Style Selector="Button.mode:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource ThemeSecondary}"/>
-    </Style>
-    <Style Selector="Button.mode.selected /template/ ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource ThemeSecondary}"/>
-    </Style>
-    <Style Selector="Button.mode.selected">
-      <Setter Property="FontWeight" Value="SemiBold"/>
     </Style>
 
     <!-- 小按钮 -->
@@ -251,6 +226,12 @@
             </StackPanel>
             <Slider Grid.Column="1" Minimum="50" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True"
                     Value="{Binding OpacityPercent}" VerticalAlignment="Center"/>
+          </Grid>
+
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Grid.Column="0" Classes="label" Text="主界面样式" VerticalAlignment="Center"/>
+            <controls:SegmentedChoice Grid.Column="1" Options="经典|简洁" ItemWidth="92"
+                                      SelectedIndex="{Binding UiStyleIndex, Mode=TwoWay}" VerticalAlignment="Center"/>
           </Grid>
 
           <Rectangle Height="1" Fill="#66E3EEF4"/>

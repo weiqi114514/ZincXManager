@@ -95,6 +95,23 @@ public partial class SettingsViewModel : ViewModelBase
 
     partial void OnGlassEnabledChanged(bool value) => ThemeManager.ApplyGlass(value);
 
+    /// <summary>主界面样式:0 = 经典,1 = 简洁;切换后立即写盘并通知主窗。</summary>
+    [ObservableProperty]
+    public partial int UiStyleIndex { get; set; }
+
+    /// <summary>构造函数初始化 UiStyleIndex 时置 false,避免把读回的值再写盘或触发样式事件。</summary>
+    private bool _styleReady;
+
+    partial void OnUiStyleIndexChanged(int value)
+    {
+        if (!_styleReady)
+        {
+            return;
+        }
+
+        UiStyleManager.Set(value == 1 ? UiStyleManager.Compact : UiStyleManager.Classic);
+    }
+
     /// <summary>
     /// 官方服务端地址是不是"自定义"的。<c>false</c> = 用代码里写死的官方默认地址
     /// (<see cref="OfficialServer"/>,界面上的「官方服务端(默认)」那项)。
@@ -611,6 +628,9 @@ public partial class SettingsViewModel : ViewModelBase
         WallpaperPath = ClientConfig.GetOrEmpty(KeyWallpaper);
         GlassEnabled = ThemeManager.GlassEnabled;
         OpacityPercent = ThemeManager.SurfaceAlpha;
+        UiStyleManager.EnsureLoaded();
+        UiStyleIndex = UiStyleManager.IsCompact ? 1 : 0;
+        _styleReady = true;
         RefreshDataSources();
 
         foreach (var label in new[] { "个性化", "模式与数据源", "账户与安全", "下载", "高级", "关于" })

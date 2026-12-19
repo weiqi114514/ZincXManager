@@ -50,11 +50,6 @@ public partial class OobeWindow : Window
                 slot.Width = MeasureWidth("X");
             }
 
-            if (Vm is { } vm0)
-            {
-                MoveModeHighlight(vm0.ModeIndex, animate: false);
-            }
-
             StartWordAnimation();
         };
 
@@ -320,52 +315,16 @@ public partial class OobeWindow : Window
         }
     }
 
-    /// <summary>把联排按钮的高亮块移到第 index 个(每个 92 宽)</summary>
-    private void MoveModeHighlight(int index, bool animate = true)
+    /// <summary>选主界面侧边栏样式:经典 / 简洁。</summary>
+    private void OnSidebarPick(object? sender, PointerPressedEventArgs e)
     {
-        if (this.FindControl<Border>("ModeHighlight")?.RenderTransform is not TranslateTransform t)
+        if (Vm is null || sender is not Control c || c.Tag is not string tag)
         {
             return;
         }
 
-        const double step = 92;
-        var to = index * step;
-
-        if (!animate)
-        {
-            t.X = to;
-            return;
-        }
-
-        var from = t.X;
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
-        timer.Tick += (_, _) =>
-        {
-            var raw01 = Math.Min(1, watch.Elapsed.TotalMilliseconds / 180);
-            var e = EaseOutCubic(raw01);
-            t.X = from + (to - from) * e;
-            if (raw01 >= 1)
-            {
-                timer.Stop();
-                t.X = to;
-            }
-        };
-        timer.Start();
-    }
-
-    /// <summary>切换连接方式</summary>
-    private void OnModeClick(object? sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: string mode })
-        {
-            Vm?.SelectMode(mode);
-
-            if (Vm is { } vm)
-            {
-                MoveModeHighlight(vm.ModeIndex);
-            }
-        }
+        Vm.UiStyleIndex = tag == "compact" ? 1 : 0;
+        e.Handled = true;
     }
 
     /// <summary>提交登录。</summary>
@@ -400,7 +359,7 @@ public partial class OobeWindow : Window
             return;
         }
 
-        // 完成:把这次选的壁纸 / 配色 / 透明样式 / 消息分类写进 config,
+        // 完成:把这次选的壁纸 / 配色 / 透明样式 / 主界面样式 / 消息分类写进 config,
         // 然后收掉引导窗 —— 账号登录交给登录窗口(引导里不再要求登录)。
         Vm.Finish();
         ClientSession.Connect = Vm.Connect;

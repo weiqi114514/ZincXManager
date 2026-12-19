@@ -2,6 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:ZincXManagerClient.ViewModels"
         xmlns:models="using:ZincXManagerClient.Models"
+        xmlns:controls="using:ZincXManagerClient.Controls"
         x:Class="ZincXManagerClient.Views.OobeWindow"
         x:DataType="vm:OobeViewModel"
         Title="ZincXManagerClient · 首次使用"
@@ -128,22 +129,6 @@
     </Style>
     <Style Selector="Border.thumb.active">
       <Setter Property="BorderBrush" Value="{DynamicResource ThemePrimary}"/>
-    </Style>
-
-    <Style Selector="Button.mode">
-      <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="BorderThickness" Value="0"/>
-      <Setter Property="CornerRadius" Value="2"/>
-      <Setter Property="HorizontalAlignment" Value="Stretch"/>
-      <Setter Property="HorizontalContentAlignment" Value="Center"/>
-      <Setter Property="VerticalAlignment" Value="Center"/>
-      <Setter Property="Height" Value="28"/>
-      <Setter Property="FontSize" Value="13"/>
-      <Setter Property="Foreground" Value="{DynamicResource ThemePrimaryDark}"/>
-      <Setter Property="Cursor" Value="Hand"/>
-    </Style>
-    <Style Selector="Button.mode:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="Transparent"/>
     </Style>
 
     <Style Selector="TextBox.field">
@@ -273,6 +258,62 @@
         </Grid>
       </Grid>
 
+      <!-- 主界面样式(个性化) -->
+      <Grid Grid.Row="1" IsVisible="{Binding IsSidebar}" RowDefinitions="Auto,*">
+        <TextBlock Grid.Row="0" Classes="h2" Text="请选择你想要的侧边栏样式" HorizontalAlignment="Center" TextAlignment="Center"/>
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="28" HorizontalAlignment="Center" VerticalAlignment="Center">
+          <StackPanel Spacing="8">
+            <Border Classes="thumb" Classes.active="{Binding IsClassicStyle}" Tag="classic" PointerPressed="OnSidebarPick"
+                    Background="#F2FFFFFF">
+              <Grid ColumnDefinitions="44,*">
+                <Rectangle Grid.Column="0" Fill="#8FB6CF"/>
+                <Grid Grid.Column="0" RowDefinitions="Auto,*,Auto" Margin="8">
+                  <Border Grid.Row="0" Width="24" Height="10" CornerRadius="2" Background="#F2FAFD" HorizontalAlignment="Left"/>
+                  <StackPanel Grid.Row="1" Spacing="5" VerticalAlignment="Center">
+                    <Rectangle Height="4" Width="26" RadiusX="2" RadiusY="2" Fill="#E6F2F8" HorizontalAlignment="Left"/>
+                    <Rectangle Height="4" Width="20" RadiusX="2" RadiusY="2" Fill="#E6F2F8" HorizontalAlignment="Left"/>
+                    <Rectangle Height="4" Width="26" RadiusX="2" RadiusY="2" Fill="#E6F2F8" HorizontalAlignment="Left"/>
+                    <Rectangle Height="4" Width="16" RadiusX="2" RadiusY="2" Fill="#E6F2F8" HorizontalAlignment="Left"/>
+                  </StackPanel>
+                  <Ellipse Grid.Row="2" Width="12" Height="12" Fill="#F2FAFD" HorizontalAlignment="Left"/>
+                </Grid>
+                <StackPanel Grid.Column="1" Spacing="6" Margin="12" VerticalAlignment="Center">
+                  <Rectangle Height="6" Width="58" RadiusX="2" RadiusY="2" Fill="#8FB6CF" HorizontalAlignment="Left"/>
+                  <Rectangle Height="5" RadiusX="2" RadiusY="2" Fill="#C9DCE8"/>
+                  <Rectangle Height="5" RadiusX="2" RadiusY="2" Fill="#C9DCE8"/>
+                  <Rectangle Height="5" Width="84" RadiusX="2" RadiusY="2" Fill="#C9DCE8" HorizontalAlignment="Left"/>
+                </StackPanel>
+              </Grid>
+            </Border>
+            <TextBlock Classes="label" Text="经典" HorizontalAlignment="Center"/>
+          </StackPanel>
+          <StackPanel Spacing="8">
+            <Border Classes="thumb" Classes.active="{Binding IsCompactStyle}" Tag="compact" PointerPressed="OnSidebarPick"
+                    Background="#F2FFFFFF">
+              <Grid ColumnDefinitions="16,*">
+                <Rectangle Grid.Column="0" Fill="#8FB6CF"/>
+                <Grid Grid.Column="0" RowDefinitions="*,Auto" Margin="0,10,0,8">
+                  <StackPanel Grid.Row="0" Spacing="7" VerticalAlignment="Center" HorizontalAlignment="Center">
+                    <Rectangle Width="6" Height="6" RadiusX="1.5" RadiusY="1.5" Fill="#F2FAFD"/>
+                    <Rectangle Width="6" Height="6" RadiusX="1.5" RadiusY="1.5" Fill="#F2FAFD"/>
+                    <Rectangle Width="6" Height="6" RadiusX="1.5" RadiusY="1.5" Fill="#F2FAFD"/>
+                    <Rectangle Width="6" Height="6" RadiusX="1.5" RadiusY="1.5" Fill="#F2FAFD"/>
+                  </StackPanel>
+                  <Ellipse Grid.Row="1" Width="6" Height="6" Fill="#F2FAFD" HorizontalAlignment="Center"/>
+                </Grid>
+                <StackPanel Grid.Column="1" Spacing="6" Margin="12" VerticalAlignment="Center">
+                  <Rectangle Height="6" Width="48" RadiusX="2" RadiusY="2" Fill="#8FB6CF" HorizontalAlignment="Left"/>
+                  <Rectangle Height="5" RadiusX="2" RadiusY="2" Fill="#C9DCE8"/>
+                  <Rectangle Height="5" RadiusX="2" RadiusY="2" Fill="#C9DCE8"/>
+                  <Rectangle Height="5" Width="96" RadiusX="2" RadiusY="2" Fill="#C9DCE8" HorizontalAlignment="Left"/>
+                </StackPanel>
+              </Grid>
+            </Border>
+            <TextBlock Classes="label" Text="简洁" HorizontalAlignment="Center"/>
+          </StackPanel>
+        </StackPanel>
+      </Grid>
+
       <!-- ④ 消息分类 -->
       <Grid Grid.Row="1" IsVisible="{Binding IsMessages}" RowDefinitions="Auto,*">
         <TextBlock Grid.Row="0" Classes="h2" Text="添加你喜欢的消息分类"/>
@@ -297,21 +338,10 @@
         </StackPanel>
         <StackPanel Grid.Row="1" Spacing="12" VerticalAlignment="Center" HorizontalAlignment="Center" Width="380">
           <TextBlock Classes="label" Text="模式选择" HorizontalAlignment="Center"/>
-          <Border Background="{DynamicResource ThemeLight}" BorderBrush="{DynamicResource ThemeMuted}" BorderThickness="1" CornerRadius="3"
-                  HorizontalAlignment="Center" Padding="3">
-            <Grid x:Name="ModeGroup" ColumnDefinitions="92,92,92">
-              <!-- 高亮块:选哪个就滑到哪个下面 -->
-              <Border x:Name="ModeHighlight" Width="92" Height="28" HorizontalAlignment="Left" VerticalAlignment="Center"
-                      Background="{DynamicResource ThemeSecondary}" CornerRadius="2" IsHitTestVisible="False">
-                <Border.RenderTransform>
-                  <TranslateTransform X="0"/>
-                </Border.RenderTransform>
-              </Border>
-              <Button Grid.Column="0" Classes="mode" Content="SAOS" Tag="SAOS" Click="OnModeClick"/>
-              <Button Grid.Column="1" Classes="mode" Content="OS" Tag="OS" Click="OnModeClick"/>
-              <Button Grid.Column="2" Classes="mode" Content="OOS" Tag="OOS" Click="OnModeClick"/>
-            </Grid>
-          </Border>
+          <controls:SegmentedChoice x:Name="ModeChoice" Options="SAOS|OS|OOS"
+                                    ItemWidth="92"
+                                    SelectedIndex="{Binding ModeIndex, Mode=TwoWay}"
+                                    HorizontalAlignment="Center"/>
 
           <!-- 子服务端(OS / SAOS):填 czip / czport -->
           <StackPanel Spacing="6" IsVisible="{Binding IsZxmsMode}">
