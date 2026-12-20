@@ -2,6 +2,8 @@ using System;  // 基础类型 / 常用静态方法
 using System.Linq;  // LINQ 查询
 using System.Collections.Concurrent;  // 并发集合(多线程共享)
 using System.Net;  // IP 地址与网络端点
+using System.Net.Sockets;  // AddressFamily:判断 IPv6 字面量
+using System.Globalization;  // CultureInfo:端口号按不变区域性格式化
 using System.Text;  // 文本编码与 StringBuilder
 using System.Diagnostics;  // Stopwatch:首启计时
 using System.Threading;  // 线程 / 取消 / 定时
@@ -905,6 +907,89 @@ internal static partial class Program
             }
         };
         return api;
+    }
+
+    /// <summary>
+    /// 校验并归一化 config 模式里填的 zxmmapi：纯端口、host:port、[IPv6]、[IPv6]:port、裸主机名/IP。
+    /// </summary>
+    /// <param name="value">已去首尾空白的输入。</param>
+    /// <param name="normalized">校验通过时写回配置的值；纯端口补成 127.0.0.1:端口。</param>
+    /// <returns>格式合法返回 true。</returns>
+    private static bool IsValidZxmmApiAddress(string value, out string normalized)
+    {
+        normalized = "";
+        if (value.Length == 0 || value.Any(char.IsWhiteSpace))
+        {
+            return false;
+        }
+
+        static bool IsPort(string text, out int port)
+        {
+            port = 0;
+            if (text.Length == 0 || !text.All(char.IsAsciiDigit))
+            {
+                return false;
+            }
+
+            return int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out port) && port is >= 1 and <= 65535;
+        }
+
+        // 纯端口按回环地址补全：现场只填 21200 是默认用法
+        if (value.All(char.IsAsciiDigit))
+        {
+            if (!IsPort(value, out var port))
+            {
+                return false;
+            }
+
+            normalized = $"127.0.0.1:{port.ToString(CultureInfo.InvariantCulture)}";
+            return true;
+        }
+
+        if (value.StartsWith('['))
+        {
+            var end = value.IndexOf(']');
+            if (end < 0)
+            {
+                return false;
+            }
+
+            // 方括号只收 IPv6 字面量；省略端口时启动按默认 21200
+            if (!IPAddress.TryParse(value[1..end], out var address) || address.AddressFamily != AddressFamily.InterNetworkV6)
+            {
+                return false;
+            }
+
+            var tail = value[(end + 1)..];
+            if (tail.Length > 0 && (tail[0] != ':' || !IsPort(tail[1..], out _)))
+            {
+                return false;
+            }
+
+            normalized = value;
+            return true;
+        }
+
+        // 裸 IPv6 不带方括号时这里按最后一个冒号拆，host 含冒号会被 HostText 拒绝
+        var colon = value.LastIndexOf(':');
+        if (colon >= 0)
+        {
+            if (!IsPort(value[(colon + 1)..], out _) || !HostText.IsHost(value[..colon]))
+            {
+                return false;
+            }
+
+            normalized = value;
+            return true;
+        }
+
+        if (!HostText.IsHost(value))
+        {
+            return false;
+        }
+
+        normalized = value;
+        return true;
     }
 
     /// <summary>把 zxmmapi 的 host:port 拆开(支持 [::1]:21200);拆不出来时按 127.0.0.1:21200 兜底。</summary>
@@ -3384,6 +3469,12 @@ internal static partial class Program
             KeyDataSeparationList => ModuleRegistry.IsOn(ModuleIds.DataSeparation)
                 ? string.Join(",", DataSeparation.SeparatedKeys)
                 : config.MapGet(KeyDataSeparationList).Trim(),
+            KeyZxmmApi => config.MapGet(KeyZxmmApi).Trim() is { Length: > 0 } zxmmApi ? zxmmApi : DefaultZxmmApi,
+            KeyZxmmToken => config.MapGet(KeyZxmmToken).Trim(),
+            KeyPluginDeadloop => config.MapGet(KeyPluginDeadloop).Trim(),
+            KeyChatPort => config.MapGet(KeyChatPort).Trim(),
+            KeyChatSecret => config.MapGet(KeyChatSecret).Trim(),
+            KeyNetControlSecret => config.MapGet(KeyNetControlSecret).Trim(),
             _ => "",
         };
     }
@@ -3771,6 +3862,116 @@ internal static partial class Program
                 Logger.Log(LogLevel.Warning,
                     $"[数据分离] 分离键已写进 config = [{(keysText.Length == 0 ? "无" : keysText)}],重启 ZXMS 后生效");
                 return "";
+            }
+
+            case KeyZxmmApi:
+            {
+                if (!IsValidZxmmApiAddress(value, out var zxmmApi))
+                {
+                    return "要填 地址:端口(如 127.0.0.1:21200)、主机名或只填端口";
+                }
+
+                if (!WriteConfigEntry(config, KeyZxmmApi, zxmmApi, LogLevel.Warning))
+                {
+                    return "保存失败，请检查写入权限或值里的字符";
+                }
+
+                Logger.Log(LogLevel.Warning, $"[ZXMM] 接口地址已写进 config = {zxmmApi}，重启 ZXMS 后生效");
+                return zxmmApi;
+            }
+
+            case KeyZxmmToken:
+            {
+                if (value.Any(char.IsWhiteSpace) || value.Contains('|'))
+                {
+                    return "令牌不能含空格或 | 符号";
+                }
+
+                if (!WriteConfigEntry(config, KeyZxmmToken, value, LogLevel.Warning))
+                {
+                    return "保存失败，请检查写入权限或值里的字符";
+                }
+
+                Logger.Log(LogLevel.Warning, "[ZXMM] 令牌已写进 config，重启 ZXMS 后生效");
+                return value;
+            }
+
+            case KeyPluginDeadloop:
+            {
+                var deadloopScope = value.ToLowerInvariant();
+                if (deadloopScope is not (PluginDeadloopWhole or PluginDeadloopEnter))
+                {
+                    return "只能填 whole(全文扫)或 enter(只扫 Enter 方法体)";
+                }
+
+                if (!WriteConfigEntry(config, KeyPluginDeadloop, deadloopScope, LogLevel.Warning))
+                {
+                    return "保存失败，请检查写入权限或值里的字符";
+                }
+
+                Logger.Log(LogLevel.Warning, $"[插件] 死循环检测范围已写进 config = {deadloopScope}，重启 ZXMS 后生效");
+                return deadloopScope;
+            }
+
+            case KeyChatPort:
+            {
+                if (!int.TryParse(value, out var chatPort) || chatPort is < 1 or > 65535)
+                {
+                    return "端口范围 1-65535";
+                }
+
+                var chatPortText = chatPort.ToString(CultureInfo.InvariantCulture);
+                if (!WriteConfigEntry(config, KeyChatPort, chatPortText, LogLevel.Warning))
+                {
+                    return "保存失败，请检查写入权限或值里的字符";
+                }
+
+                Logger.Log(LogLevel.Warning, $"[聊天] 端口已写进 config = {chatPortText}，重启 ZXMS 后生效");
+                return chatPortText;
+            }
+
+            case KeyChatSecret:
+            {
+                if (value.Length < 16)
+                {
+                    return "至少 16 个字符";
+                }
+
+                var currentNetControlSecret = (config.MapGet(KeyNetControlSecret) ?? "").Trim();
+                if (string.Equals(value, currentNetControlSecret, StringComparison.Ordinal))
+                {
+                    return "不能与控制口密钥相同，请换一个";
+                }
+
+                if (!WriteConfigEntry(config, KeyChatSecret, value, LogLevel.Warning))
+                {
+                    return "保存失败，请检查写入权限或值里的字符";
+                }
+
+                Logger.Log(LogLevel.Warning, "[聊天] 聊天密钥已写进 config，重启 ZXMS 后生效");
+                return value;
+            }
+
+            case KeyNetControlSecret:
+            {
+                if (value.Length < NetControlAuth.MinimumSecretLength)
+                {
+                    return $"至少 {NetControlAuth.MinimumSecretLength} 个字符";
+                }
+
+                var currentChatSecret = (config.MapGet(KeyChatSecret) ?? "").Trim();
+                if (string.Equals(value, currentChatSecret, StringComparison.Ordinal))
+                {
+                    return "不能与聊天密钥相同，请换一个";
+                }
+
+                if (!WriteConfigEntry(config, KeyNetControlSecret, value, LogLevel.Warning))
+                {
+                    return "保存失败，请检查写入权限或值里的字符";
+                }
+
+                Logger.Log(LogLevel.Warning, "[聊天] 控制口密钥已写进 config，重启 ZXMS 后生效");
+                return value;
             }
 
             default:

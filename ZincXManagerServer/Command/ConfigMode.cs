@@ -66,6 +66,7 @@ internal static class ConfigMode
         ["minversion"] = true,
         ["data-separation-list"] = true,
         ["modules"] = true,
+        ["zxmmtoken"] = true,
     };
 
     private static readonly Dictionary<string, bool> ReadOnlyKeys = new(StringComparer.OrdinalIgnoreCase)
