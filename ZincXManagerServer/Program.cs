@@ -982,11 +982,12 @@ internal static partial class Program
             return true;
         }
 
-        // 裸 IPv6 不带方括号时这里按最后一个冒号拆，host 含冒号会被 HostText 拒绝
+        // 裸 IPv6 自带冒号，直接拒绝；IPv6 字面量必须写方括号
         var colon = value.LastIndexOf(':');
         if (colon >= 0)
         {
-            if (!IsPort(value[(colon + 1)..], out _) || !HostText.IsHost(value[..colon]))
+            var hostPart = value[..colon];
+            if (hostPart.Length == 0 || hostPart.Contains(':') || !IsPort(value[(colon + 1)..], out _) || !HostText.IsHost(hostPart))
             {
                 return false;
             }
@@ -3523,7 +3524,7 @@ internal static partial class Program
                 : config.MapGet(KeyDataSeparationList).Trim(),
             KeyZxmmApi => config.MapGet(KeyZxmmApi).Trim() is { Length: > 0 } zxmmApi ? zxmmApi : DefaultZxmmApi,
             KeyZxmmToken => config.MapGet(KeyZxmmToken).Trim(),
-            KeyPluginDeadloop => config.MapGet(KeyPluginDeadloop).Trim(),
+            KeyPluginDeadloop => ResolveDeadloopScope(config.MapGet(KeyPluginDeadloop)),
             KeyChatPort => config.MapGet(KeyChatPort).Trim(),
             KeyChatSecret => config.MapGet(KeyChatSecret).Trim(),
             KeyNetControlSecret => config.MapGet(KeyNetControlSecret).Trim(),
@@ -3929,7 +3930,7 @@ internal static partial class Program
                 }
 
                 Logger.Log(LogLevel.Warning, $"[ZXMM] 接口地址已写进 config = {zxmmApi}，重启 ZXMS 后生效");
-                return zxmmApi;
+                return "";
             }
 
             case KeyZxmmToken:
@@ -3945,7 +3946,7 @@ internal static partial class Program
                 }
 
                 Logger.Log(LogLevel.Warning, "[ZXMM] 令牌已写进 config，重启 ZXMS 后生效");
-                return value;
+                return "";
             }
 
             case KeyPluginDeadloop:
@@ -3962,7 +3963,7 @@ internal static partial class Program
                 }
 
                 Logger.Log(LogLevel.Warning, $"[插件] 死循环检测范围已写进 config = {deadloopScope}，重启 ZXMS 后生效");
-                return deadloopScope;
+                return "";
             }
 
             case KeyChatPort:
@@ -3979,7 +3980,7 @@ internal static partial class Program
                 }
 
                 Logger.Log(LogLevel.Warning, $"[聊天] 端口已写进 config = {chatPortText}，重启 ZXMS 后生效");
-                return chatPortText;
+                return "";
             }
 
             case KeyChatSecret:
@@ -4001,7 +4002,7 @@ internal static partial class Program
                 }
 
                 Logger.Log(LogLevel.Warning, "[聊天] 聊天密钥已写进 config，重启 ZXMS 后生效");
-                return value;
+                return "";
             }
 
             case KeyNetControlSecret:
@@ -4023,7 +4024,7 @@ internal static partial class Program
                 }
 
                 Logger.Log(LogLevel.Warning, "[聊天] 控制口密钥已写进 config，重启 ZXMS 后生效");
-                return value;
+                return "";
             }
 
             default:

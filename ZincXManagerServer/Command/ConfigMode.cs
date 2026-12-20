@@ -268,7 +268,8 @@ internal static class ConfigMode
         }
 
         Invalidate();
-        var shown = SensitiveKeys.Contains(item.Key) ? "******" : Program.ConfigValue(item.Key);
+        var actual = Program.ConfigValue(item.Key);
+        var shown = actual.Length == 0 ? "" : SensitiveKeys.Contains(item.Key) ? "******" : actual;
         Logger.Log(LogLevel.Info, $"{item.Key}({item.Cn})已设置为 {(shown.Length > 0 ? shown : "空")}");
         return true;
     }
