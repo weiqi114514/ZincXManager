@@ -906,6 +906,18 @@ internal static partial class Program
                 PushConsoleOutput(entry.Id, line);
             }
         };
+        // 模组连上后自报身份:自动登记/更新连接表(已存在则保留令牌/控制台模式/RCON 配置)
+        api.ServerIdentified += (id, name) =>
+        {
+            try
+            {
+                Zxms.ZxmmRegistry.RegisterFromIdentity(id, name, host, port);
+            }
+            catch (Exception ex)
+            {
+                Logger.Log(LogLevel.Warning, $"[ZXMM] 自动登记服务器 {id}({name}) 异常 → {ex.Message}");
+            }
+        };
         return api;
     }
 
@@ -1080,7 +1092,17 @@ internal static partial class Program
                 // 登记项自己带令牌就用它的,没填则跟全局 zxmmtoken
                 var api = new Zxmm.ZxmmApi(entryHost, entry.Port, entry.Token.Length > 0 ? entry.Token : _zxmmToken, _zxmmReconnect);
                 api.ServerIdentified += (id, name) =>
+                {
                     Logger.Log(LogLevel.Info, $"[ZXMM] 服务器 {entry.Id}({entry.Name}) 报上身份 {id}({name})");
+                    try
+                    {
+                        Zxms.ZxmmRegistry.RegisterFromIdentity(id, name, entryHost, entry.Port);
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.Log(LogLevel.Warning, $"[ZXMM] 自动登记服务器 {id}({name}) 异常 → {ex.Message}");
+                    }
+                };
                 // 这台服的持续输出推给按编号订阅的客户端(foreach 变量每轮新建,捕获安全)
                 api.ConsoleOutput += line => PushConsoleOutput(entry.Id, line);
                 api.Start();
@@ -1100,12 +1122,39 @@ internal static partial class Program
     }
 
     /// <summary>
-    /// configuration 阶段快判:能直接放行就什么都不做;不能就下发踢人,理由显示在客户端的连接界面。
+    /// 连接阶段放行回执:走收到这次连接事件的那条 ZXMM 通道,发 joinok|玩家名。
+    /// 发不出去只记 Warning,由模组按 check.offline 处理;异常不外抛。
+    /// </summary>
+    private static async Task NotifyJoiningAllowedAsync(Zxmm.ZxmmApi? api, string player)
+    {
+        if (api is null || string.IsNullOrWhiteSpace(player))
+        {
+            return;
+        }
+
+        try
+        {
+            if (!await api.NotifyJoiningAllowedAsync(player).ConfigureAwait(false))
+            {
+                Logger.Log(LogLevel.Warning, $"[ZXMM] 放行回执没发出去({player})，由模组按 check.offline 处理");
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Log(LogLevel.Warning, $"[ZXMM] 发送放行回执异常({player}) → {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// configuration 阶段快判:能放行就回一条 joinok(模组收到才让玩家继续进服);不能就下发踢人,理由显示在客户端的连接界面。
     ///
     /// <para>已绑定的玩家不再原地等 6021:发完登录请求就把人踢走,账号主人点「同意」后重进,
     /// 命中登录数组直接放行 —— 也就是「在 ZXMC 点完确认再进服务器」。</para>
+    ///
+    /// <para>只有放行分支发 joinok(登录数组 / 持久登录 / 登录确认模块关闭);白名单拒绝、封禁、未绑定、
+    /// 已绑定弹 621 等拒绝路径只走踢人。旧模组不发 joinok 也不认这行,两端都要升级。</para>
     /// </summary>
-    private static async Task HandlePlayerJoiningAsync(string player, string ip)
+    private static async Task HandlePlayerJoiningAsync(Zxmm.ZxmmApi zxmm, string player, string ip)
     {
         if (string.IsNullOrWhiteSpace(player))
         {
@@ -1164,12 +1213,14 @@ internal static partial class Program
         if (InLoginArray(player))
         {
             LoginStore.Log($"[配置阶段] 玩家 {player}({ip}) 在登录数组里,放行");
+            await NotifyJoiningAllowedAsync(zxmm, player);
             return;
         }
 
         if (!_confirmAlways && LoginStore.HasPersistentLogin(player, ip, _persistDays))
         {
             LoginStore.Log($"[配置阶段] 玩家 {player}({ip}) 在持久登录表里(同 IP),放行");
+            await NotifyJoiningAllowedAsync(zxmm, player);
             return;
         }
 
@@ -1194,6 +1245,7 @@ internal static partial class Program
             AddToLoginArray(player);
             LoginStore.AddPersistentLogin(player, ip);
             LoginStore.Log($"[配置阶段] 玩家 {player}({ip}) 放行(登录确认模块已关闭,不再弹窗确认)");
+            await NotifyJoiningAllowedAsync(zxmm, player);
             return;
         }
 
@@ -2284,13 +2336,13 @@ internal static partial class Program
         };
         zxmm.PlayerJoining += (player, ip) =>
         {
-            // configuration 阶段就来问一句:能放行就不回应,不能就踢(客户端显示理由、不会卡在加载界面)
+            // configuration 阶段就来问一句:能放行就回 joinok(走收到事件的这条通道),不能就踢(客户端显示理由、不会卡在加载界面)
             _ = Task.Run(async () =>
             {
                 try
                 {
                     LoginStore.CurrentScope.Value = DataSeparation.Scope("bind", zxmm.ServerId);
-                    await HandlePlayerJoiningAsync(player, ip);
+                    await HandlePlayerJoiningAsync(zxmm, player, ip);
                 }
                 catch (Exception ex)
                 {

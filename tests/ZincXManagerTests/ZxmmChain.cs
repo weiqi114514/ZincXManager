@@ -84,6 +84,27 @@ public sealed class FakeZxmm : IDisposable
         w.WriteLine($"evt|joining|{player}|{ip}");
     }
 
+    /// <summary>推一条身份自报行(真模组连上后先报自己是哪台服)。</summary>
+    public void SendIdentity(int id, string name)
+    {
+        var w = _writer ?? throw new InvalidOperationException("ZXMS 还没连上假 ZXMM");
+        w.WriteLine($"id|{id}|{name}");
+    }
+
+    /// <summary>推一条原始行(协议边界用例用,不拼前缀)。</summary>
+    public void SendRaw(string line)
+    {
+        var w = _writer ?? throw new InvalidOperationException("ZXMS 还没连上假 ZXMM");
+        w.WriteLine(line);
+    }
+
+    /// <summary>推一条放行回执(和真模组发出的 joinok|玩家名 同形)。</summary>
+    public void SendJoinOk(string player)
+    {
+        var w = _writer ?? throw new InvalidOperationException("ZXMS 还没连上假 ZXMM");
+        w.WriteLine($"joinok|{player}");
+    }
+
     /// <summary>是不是收到了含 key 的请求(看一眼，不消费)。</summary>
     public bool Contains(string key)
     {
@@ -290,6 +311,12 @@ public static class ZxmmChain
             r.Add("持久登录命中走的是放行分支", passed, "");
             r.Add("持久登录命中 → 不再弹窗", !probe.HasQueued(Protocol.LoginAsk), "队列里出现了 621");
 
+            // ④b connection 阶段再来一次:放行分支必须回 joinok,模组收到才让玩家继续进服(不回就等满 3 秒按 check.offline 拒绝)
+            fake.PushJoining("mcplayer", "/203.0.113.9:51517");
+            var joinOk = await fake.TakeAsync("joinok|mcplayer", 3000);
+            r.Add("持久登录命中 → 回 joinok 放行回执", joinOk == "joinok|mcplayer", joinOk ?? "没收到:" + fake.Dump());
+            r.Add("持久登录命中 → 不发 kick", await fake.TakeAsync("|kick|mcplayer", 1500) is null, fake.Dump());
+
             // ⑤ 再绑一个玩家(这个服 bindmax=2)→ 账号名下变成两个,旧玩家的免登录不受影响
             fake.PushJoined("mcplayer2", "/203.0.113.10:51519");
             var kickP2 = await fake.TakeAsync("|kick|mcplayer2", 8000);
@@ -344,6 +371,12 @@ public static class ZxmmChain
             var code2 = Regex.Match(kick3 ?? "", "绑定码：([A-Z2-9]{6})").Groups[1].Value;
             r.Add("解绑后再进服要重新绑定", code2.Length == 6, kick3 ?? "没收到:" + fake.Dump());
             r.Add("新绑定码与旧的不同", code2.Length == 6 && code2 != code1, code1 + " → " + code2);
+
+            // ⑦b 未绑定玩家走 connection 阶段:拒绝路径只踢人,不发 joinok
+            fake.PushJoining("unboundjoin", "/203.0.113.11:51521");
+            var kickJoin = await fake.TakeAsync("|kick|unboundjoin", 8000);
+            r.Add("未绑定玩家(joining) → 下发 kick", kickJoin is not null, kickJoin ?? "没收到:" + fake.Dump());
+            r.Add("未绑定玩家(joining) → 不发 joinok", !fake.Contains("joinok|unboundjoin"), fake.Dump());
         }
         catch (Exception ex)
         {
@@ -454,6 +487,146 @@ public static class ZxmmChain
             r.Add("间隔场景没跑起来", false, ex.Message);
         }
 
+        // ⑩ 自动登记:ZXMM 连上后自报身份 → 自动写入/更新 Data\ZXMMC.dat
+        try
+        {
+            const int czport5 = 21423;
+            const int zxmmPort5 = 21460;
+            var dir5 = Svc.PrepareBin(debugMs, Path.Combine(ws, "_zxt", "zxmm-auto"));
+            var regPath = Path.Combine(dir5, "Data", "ZXMMC.dat");
+
+            // 预写一台带令牌/RCON 配置的旧服:身份更新只能动名称与地址,这几项必须原样保留
+            Directory.CreateDirectory(Path.GetDirectoryName(regPath)!);
+            var legacyRow = $"880003|旧名|127.0.0.1|{zxmmPort5}|entrytok|1|10.0.0.9|25580|rconpw";
+            File.WriteAllText(regPath, "# ZXMM 连接表" + Environment.NewLine + legacyRow + Environment.NewLine, new UTF8Encoding(false));
+
+            using var fake5 = new FakeZxmm(zxmmPort5);
+            fake5.Start();
+
+            using var ms5 = Svc.Start(Path.Combine(dir5, "ZincXManagerServer.exe"), dir5, new Dictionary<string, string>
+            {
+                ["configver"] = "2",
+                ["connectOS"] = "0",
+                ["linkname"] = "0",
+                ["name"] = "CSharp-自动登记服",
+                ["czport"] = czport5.ToString(),
+                ["zxmmapi"] = "127.0.0.1:" + zxmmPort5,
+            });
+
+            r.Add("自动登记服监听 " + czport5, ms5.WaitPort(czport5));
+            r.Add("自动登记服连上假 ZXMM", await fake5.WaitConnectedAsync());
+
+            // 新增:编号 880001 不在表里 → 追加一行,缺省字段按模板补全
+            fake5.SendIdentity(880001, "测试服甲");
+            var expectA = $"880001|测试服甲|127.0.0.1|{zxmmPort5}||0||25575|";
+            r.Add("自动登记:身份行写入 ZXMMC.dat", await WaitFileAsync(regPath, expectA, 8000), ReadShared(regPath));
+            r.Add("自动登记:新服只有一行", CountDataLines(ReadShared(regPath), "880001|") == 1, ReadShared(regPath));
+            r.Add("自动登记:原有条目原样保留", ReadShared(regPath).Contains(legacyRow), ReadShared(regPath));
+
+            // 重连每轮都会报身份:同样的身份再报一次不写盘(字节与修改时间都不变)
+            var textBefore = ReadShared(regPath);
+            var timeBefore = File.GetLastWriteTimeUtc(regPath);
+            fake5.SendIdentity(880001, "测试服甲");
+            await Task.Delay(800);
+            var textAfter = ReadShared(regPath);
+            var timeAfter = File.GetLastWriteTimeUtc(regPath);
+            r.Add("重复身份不重复登记", CountDataLines(textAfter, "880001|") == 1, textAfter);
+            r.Add("重复身份不写盘(字节不变)", textAfter == textBefore, "before=" + textBefore.Length + " after=" + textAfter.Length);
+            r.Add("重复身份不写盘(修改时间不变)", timeAfter == timeBefore, timeBefore.ToString("O") + " → " + timeAfter.ToString("O"));
+
+            // 改名:原地更新,仍是一行,其余字段保留
+            fake5.SendIdentity(880001, "测试服乙");
+            var expectB = $"880001|测试服乙|127.0.0.1|{zxmmPort5}||0||25575|";
+            r.Add("同编号再报 → 名称更新", await WaitFileAsync(regPath, expectB, 8000), ReadShared(regPath));
+            r.Add("改名后仍只有一行", CountDataLines(ReadShared(regPath), "880001|") == 1, ReadShared(regPath));
+
+            // 已有条目(带令牌/模式/RCON):只改名称,三组配置字段原样保留
+            fake5.SendIdentity(880003, "新名");
+            var expectC = $"880003|新名|127.0.0.1|{zxmmPort5}|entrytok|1|10.0.0.9|25580|rconpw";
+            r.Add("已有条目改名 → 令牌/模式/RCON 保留", await WaitFileAsync(regPath, expectC, 8000), ReadShared(regPath));
+            r.Add("已有条目改名后仍只有一行", CountDataLines(ReadShared(regPath), "880003|") == 1, ReadShared(regPath));
+
+            // 非法身份:编号 0、空名称都不登记
+            fake5.SendIdentity(0, "零服");
+            fake5.SendRaw("id|880004|");
+            await Task.Delay(800);
+            var textEnd = ReadShared(regPath);
+            r.Add("编号 0 不登记", !textEnd.Contains("零服"), textEnd);
+            r.Add("空名称不登记", !textEnd.Contains("880004"), textEnd);
+        }
+        catch (Exception ex)
+        {
+            r.Add("自动登记场景没跑起来", false, ex.Message);
+        }
+
+        // ⑪ 登录确认模块关闭:已绑定玩家 connection 阶段直接放行并回 joinok
+        try
+        {
+            const int czport6 = 21424;
+            const int zxmmPort6 = 21462;
+            var dir6 = Svc.PrepareBin(debugMs, Path.Combine(ws, "_zxt", "zxmm-no-confirm"));
+
+            foreach (var stale in new[] { "PersistentLogin.txt", "loginlog.log" })
+            {
+                var path = Path.Combine(dir6, stale);
+                if (File.Exists(path)) { File.Delete(path); }
+            }
+            foreach (var staleDir in new[] { "Data", "User" })
+            {
+                var path = Path.Combine(dir6, staleDir);
+                if (Directory.Exists(path)) { Directory.Delete(path, true); }
+            }
+
+            using var fake6 = new FakeZxmm(zxmmPort6);
+            fake6.Start();
+
+            using var ms6 = Svc.Start(Path.Combine(dir6, "ZincXManagerServer.exe"), dir6, new Dictionary<string, string>
+            {
+                ["configver"] = "2",
+                ["connectOS"] = "0",
+                ["linkname"] = "0",
+                ["name"] = "CSharp-无确认服",
+                ["czport"] = czport6.ToString(),
+                ["zxmmapi"] = "127.0.0.1:" + zxmmPort6,
+                ["modules"] = "loginconfirm",
+            });
+
+            r.Add("无确认服监听 " + czport6, ms6.WaitPort(czport6));
+            r.Add("无确认服连上假 ZXMM", await fake6.WaitConnectedAsync());
+
+            using var probe6 = await Probe.ConnectAsync("127.0.0.1", czport6, "OS");
+            r.Add("无确认服探针注册账号", await probe6.RegisterAsync("ncprobe", "pw123456", "MACH-ZXMM6"), probe6.LastAck ?? "");
+            r.Add("无确认服探针登录账号", await probe6.LoginAsync("ncprobe", "pw123456", "MACH-ZXMM6", "Player", "zxms"), probe6.LastAck ?? "");
+            probe6.StartReader();
+
+            fake6.PushJoining("ncplayer", "/203.0.113.20:51520");
+            var kickNc = await fake6.TakeAsync("|kick|ncplayer", 8000);
+            var codeNc = Regex.Match(kickNc ?? "", "绑定码：([A-Z2-9]{6})").Groups[1].Value;
+            r.Add("无确认服:未绑定先拿绑定码", codeNc.Length == 6, kickNc ?? "没收到:" + fake6.Dump());
+            r.Add("无确认服:未绑定不发 joinok", !fake6.Contains("joinok|ncplayer"), fake6.Dump());
+
+            if (codeNc.Length == 6)
+            {
+                await probe6.SendAsync(31, Protocol.BindApply, Encoding.UTF8.GetBytes(codeNc));
+                var pendingNc = await probe6.TakeQueuedAsync(Protocol.BindAck, 8000);
+                var tokenNc = pendingNc?.Split('|') is { Length: > 1 } ncParts ? ncParts[1] : "";
+                await probe6.SendAsync(32, Protocol.BindConfirm, Encoding.UTF8.GetBytes(tokenNc));
+                var boundNc = await probe6.TakeQueuedAsync(Protocol.BindAck, 8000);
+                r.Add("无确认服:绑定成功", boundNc?.StartsWith("ok|ncplayer") == true, boundNc ?? "没收到回执");
+            }
+
+            fake6.PushJoining("ncplayer", "/203.0.113.20:51520");
+            var joinOkNc = await fake6.TakeAsync("joinok|ncplayer", 3000);
+            r.Add("登录确认模块关闭 → 已绑定玩家回 joinok", joinOkNc == "joinok|ncplayer", joinOkNc ?? "没收到:" + fake6.Dump());
+            r.Add("登录确认模块关闭 → 不发 kick", await fake6.TakeAsync("|kick|ncplayer", 1500) is null, fake6.Dump());
+            r.Add("登录确认模块关闭 → 走的是模块关闭放行分支",
+                await WaitFileAsync(Path.Combine(dir6, "loginlog.log"), "登录确认模块已关闭", 3000), "");
+        }
+        catch (Exception ex)
+        {
+            r.Add("登录确认关闭场景没跑起来", false, ex.Message);
+        }
+
         return r;
     }
 
@@ -461,6 +634,12 @@ public static class ZxmmChain
     private static int CountOf(string text, string player)
         => text.Split('\n', StringSplitOptions.RemoveEmptyEntries)
             .Count(line => line.TrimStart('\uFEFF').StartsWith(player + "|", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>数一下文件里以 prefix 开头的数据行(跳过 # 注释与空行)。</summary>
+    private static int CountDataLines(string text, string prefix)
+        => text.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Trim())
+            .Count(line => line.Length > 0 && line[0] != '#' && line.StartsWith(prefix, StringComparison.Ordinal));
 
     /// <summary>数一下绑定表里有几行挂的是这个玩家(绑定表一行是 `账号ID=玩家名`)。</summary>
     private static int CountBound(string text, string player)

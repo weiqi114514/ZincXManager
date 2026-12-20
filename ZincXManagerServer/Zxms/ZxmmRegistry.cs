@@ -85,6 +85,8 @@ internal static class ZxmmRegistry
         "#       2|二服-创造|127.0.0.1|21201|tok123|1|127.0.0.1|25575|rconpass",
         "# 以 # 开头的行为注释") + Environment.NewLine;
 
+    private static readonly object _lock = new();   //串行化登记/写回,身份回调与运维保存不能互相踩
+
     private static IReadOnlyList<ZxmmEntry> _all = Array.Empty<ZxmmEntry>();   //已载入的连接表(不可变)
 
     /// <summary>全部已登记的连接，按文件里的顺序排列；尚未载入时为空。</summary>
@@ -180,11 +182,97 @@ internal static class ZxmmRegistry
     /// <summary>把当前内存里的整张表写回文件（带注释模板）。</summary>
     public static void Save()
     {
-        if (WriteAll(FileName, BuildText(_all)))
+        lock (_lock)
         {
-            Logger.Log(LogLevel.Info, $"[控制台] 已写回连接表 {FileName} → {_all.Count} 台");
+            SaveLocked();
         }
     }
+
+    /// <summary>持锁时把整张表写回文件；写盘成功返回 true。调用方必须已持有 <see cref="_lock"/>。</summary>
+    private static bool SaveLocked()
+    {
+        if (!WriteAll(FileName, BuildText(_all)))
+        {
+            return false;
+        }
+
+        Logger.Log(LogLevel.Info, $"[控制台] 已写回连接表 {FileName} → {_all.Count} 台");
+        return true;
+    }
+
+    /// <summary>
+    /// ZXMM 连上后自报身份时自动登记/更新连接表：同编号只改名称与地址，令牌/控制台模式/RCON 字段保留。
+    /// <para>只在有变化时写盘；重连每轮都会报身份，无变化直接返回不写盘不打日志。</para>
+    /// </summary>
+    /// <param name="id">ZXMM 自报的服务器编号，必须大于 0。</param>
+    /// <param name="name">服务器名称，去空白后不能为空。</param>
+    /// <param name="host">ZXMM 主机，去空白后为空时按 127.0.0.1。</param>
+    /// <param name="port">ZXMM 专用通道端口，必须在 1-65535。</param>
+    /// <returns>新增或更新并成功写盘返回 true；非法输入、无变化或写盘失败返回 false。</returns>
+    public static bool RegisterFromIdentity(int id, string name, string host, int port)
+    {
+        if (id <= 0 || port is < 1 or > 65535)
+        {
+            return false;
+        }
+
+        var cleanName = CleanField(name);
+        if (cleanName.Length == 0)
+        {
+            return false;
+        }
+
+        var cleanHost = CleanField(host);
+        if (cleanHost.Length == 0)
+        {
+            cleanHost = "127.0.0.1";
+        }
+
+        lock (_lock)
+        {
+            var existing = Find(_all, id);
+            if (existing is not null)
+            {
+                if (existing.Name == cleanName && existing.Host == cleanHost && existing.Port == port)
+                {
+                    return false;
+                }
+
+                var oldName = existing.Name;
+                var oldHost = existing.Host;
+                var oldPort = existing.Port;
+                // 原地改:ZxmmConfigMode 可能握着这个对象;令牌/控制台模式/RCON 三组字段不动
+                existing.Name = cleanName;
+                existing.Host = cleanHost;
+                existing.Port = port;
+                Logger.Log(LogLevel.Info,
+                    $"[ZXMM] 自动更新服务器 {id}：名称 {oldName}→{cleanName}，地址 {oldHost}:{oldPort}→{cleanHost}:{port}");
+                return SaveLocked();   // 写盘失败时内存表保留新值,WriteAll 已记 Error
+            }
+
+            var list = new List<ZxmmEntry>(_all.Count + 1);
+            list.AddRange(_all);
+            list.Add(new ZxmmEntry
+            {
+                Id = id,
+                Name = cleanName,
+                Host = cleanHost,
+                Port = port,
+                Token = "",
+                ConsoleMode = ConsoleModeBridge,
+                RconHost = "",
+                RconPort = DefaultRconPort,
+                RconPassword = "",
+            });
+            _all = list.AsReadOnly();
+            Logger.Log(LogLevel.Info, $"[ZXMM] 自动登记服务器 {id}({cleanName}) → {cleanHost}:{port}（{FileName}）");
+            return SaveLocked();
+        }
+    }
+
+    /// <summary>身份自报字段进表前清洗：竖线换斜杠，换行换空格，去首尾空白。</summary>
+    private static string CleanField(string? text)
+        => (text ?? "").Trim().Replace('|', '/').Replace('\r', ' ').Replace('\n', ' ');
 
     /// <summary>旧表 <c>Data/Servers.txt</c>（编号|名称|端口|令牌）迁到新表，旧表改名留底。</summary>
     private static void Migrate(string defaultHost)
@@ -450,7 +538,7 @@ internal static class ZxmmRegistry
     private static string Field(string[] parts, int index)
         => parts.Length > index ? parts[index].Trim() : "";
 
-    private static ZxmmEntry? Find(List<ZxmmEntry> list, int id)
+    private static ZxmmEntry? Find(IReadOnlyList<ZxmmEntry> list, int id)
     {
         foreach (var item in list)
         {

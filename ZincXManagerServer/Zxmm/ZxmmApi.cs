@@ -18,10 +18,14 @@ namespace ZincXManagerServer.Zxmm;  // ZXMS 侧:与 ZXMM 的专用长连接
 /// ZXMM → ZXMS   evt|joined|玩家名|IP              (触发 <see cref="PlayerJoined"/>)
 /// ZXMS → ZXMM   req|id|方法|参数…                 (调 <see cref="KickAsync"/> 等方法)
 /// ZXMM → ZXMS   res|id|ok|结果 / res|id|err|原因   (方法返回)
+/// ZXMS → ZXMM   joinok|玩家名                    (连接阶段放行回执)
 /// </pre>
 ///
 /// <para>ZXMM 那边只是执行器,所有流程/判断都在 ZXMS。
 /// 30 秒一次 ping 探活:半开连接不探就永远发现不了(踢人会一直等 10 秒超时)。</para>
+///
+/// <para>兼容性:joinok 是后加的。旧 ZXMM 对首段不是 req 的行静默忽略;旧 ZXMS 不发 joinok。
+/// 两端都要升级才有放行回执,旧组合下玩家仍等满 3 秒按 check.offline 处理。</para>
 /// </summary>
 public sealed class ZxmmApi : IAsyncDisposable
 {
@@ -388,6 +392,50 @@ public sealed class ZxmmApi : IAsyncDisposable
     /// <summary>踢出玩家。返回"ZXMM 到底做了什么":Ok=false 表示没真的踢掉(人不在线/没连上)。</summary>
     public async Task<(bool Ok, string Result)> KickAsync(string player, string reason, CancellationToken ct = default)
         => await CallAsync("kick", ct, player, reason).ConfigureAwait(false);
+
+    /// <summary>
+    /// 连接阶段放行回执:告诉 ZXMM 这个玩家可以继续进服(joinok|玩家名)。
+    /// 不带请求 id、不等回执;发送失败只记日志返回 false,不抛。
+    /// </summary>
+    /// <param name="player">玩家名;空名不发。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>写出去了返回 true;通道没连上、名字为空或写入失败返回 false。</returns>
+    public async Task<bool> NotifyJoiningAllowedAsync(string player, CancellationToken ct = default)
+    {
+        var writer = _writer;
+        if (writer is null)
+        {
+            return false;
+        }
+
+        var name = (player ?? "").Trim().Replace('|', '/').Replace('\r', ' ').Replace('\n', ' ');
+        if (name.Length == 0)
+        {
+            return false;
+        }
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(2));
+        try
+        {
+            await _writeLock.WaitAsync(timeout.Token).ConfigureAwait(false);
+            try
+            {
+                await writer.WriteLineAsync(("joinok|" + name).AsMemory(), timeout.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _writeLock.Release();
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log($"[ZXMM] 发送放行回执失败({name}): {ex.Message}");
+            return false;
+        }
+    }
 
     /// <summary>
     /// 玩家主背包 36 格(0-8 快捷栏、9-35 背包)的快照,Result 是 JSON。

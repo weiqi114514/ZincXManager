@@ -92,7 +92,7 @@ public final class LoginCheckFeature {
             try {
                 ZxmmApi.pushJoining(name, ip);
 
-                // 有结论 = 不许进(理由由 ZXMS 给)
+                // 结论为空串 = 放行；非空 = 拒绝理由
                 String reason = future.get(WAIT_SECONDS, TimeUnit.SECONDS);
                 if (reason != null && !reason.isEmpty()) {
                     listener.disconnect(Component.literal(reason));

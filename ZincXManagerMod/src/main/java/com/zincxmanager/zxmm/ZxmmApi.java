@@ -45,10 +45,14 @@ import net.minecraft.world.item.Items;                       //导入Items(只�
  * ZXMM → ZXMS   evt|joined|玩家名|IP            玩家进服事件
  * ZXMS → ZXMM   req|id|方法|参数…                下发任务
  * ZXMM → ZXMS   res|id|ok|结果 / res|id|err|原因  任务结果
+ * ZXMS → ZXMM   joinok|玩家名                    (连接阶段放行回执，空结论=放行)
  * </pre>
  *
  * <p>ZXMM 这边**没有任何流程**：不查表、不判断、不缓存，只负责"上报进服"和"执行被调用的方法"。
  * ZXMS 没连上时什么都不做:不攒事件、不踢人、不提示 —— 玩家照常进服。</p>
+ *
+ * <p>兼容性：joinok 是后加的。旧 ZXMS 不发 joinok(玩家等满 3 秒按 check.offline 处理);
+ * 旧 ZXMM 对首段不是 req 的行静默忽略。两端都要升级才有放行回执。</p>
  */
 public final class ZxmmApi {
 
@@ -58,7 +62,7 @@ public final class ZxmmApi {
     /** 已连上的 ZXMS 连接(通常一条，重连瞬间可能有两条)。 */
     private static final List<Socket> LINKS = new CopyOnWriteArrayList<>();
 
-    /** 正在 configuration 阶段、等 ZXMS 结论的连接(名字小写 → 结论;有结论 = 不许进)。 */
+    /** 正在 configuration 阶段、等 ZXMS 结论的连接(名字小写 → 结论;空串 = 放行,非空 = 拒绝理由)。 */
     private static final Map<String, CompletableFuture<String>> LOGIN_WAITS = new ConcurrentHashMap<>();
 
     /** 当前 MinecraftServer(服务器启动后注入)。 */
@@ -123,6 +127,22 @@ public final class ZxmmApi {
     /** 结束等待(不管有没有结论)。 */
     public static void endLoginWait(String player) {
         LOGIN_WAITS.remove(player.toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * 放行回执:把还在等结论的登录等待以空串完成(空串 = 放行,非空 = 拒绝理由)。
+     * 只碰 LOGIN_WAITS;未知玩家/重复/已超时/已被踢的忽略,不碰 MC 状态,也不回任何行。
+     */
+    private static void allowLogin(String player) {
+        String name = player.trim();
+        if (name.isEmpty()) {
+            return;
+        }
+
+        var waiter = LOGIN_WAITS.remove(name.toLowerCase(Locale.ROOT));
+        if (waiter != null && waiter.complete("")) {
+            ZxmmMod.LOGGER.info("[ZXMM] ZXMS 已放行 {}，继续进服", name);
+        }
     }
 
     /** 把"玩家正在连接(configuration 阶段)"推给 ZXMS;没连上就什么都不做(不等待、不提示)。 */
@@ -226,6 +246,12 @@ public final class ZxmmApi {
      * @param line 收到的整行 {@code req|id|方法|参数…}
      */
     private static String execute(Object link, String line) {
+        // 放行回执不带请求 id,也不回任何行
+        if (line.startsWith("joinok|")) {
+            allowLogin(line.substring("joinok|".length()));
+            return null;
+        }
+
         String[] parts = line.split("\\|", -1);
 
         // 期望格式: req|id|方法|参数…
