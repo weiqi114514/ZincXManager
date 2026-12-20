@@ -10,10 +10,10 @@
 
 | 文件 | 管什么 | 关键位置 |
 | --- | --- | --- |
-| `ZxmmApi.java` | 监听、连接、行协议、12 个方法 | 分派 `:240-368`，主线程 `:917` |
+| `ZxmmApi.java` | 监听、连接、行协议、12 个方法 | 分派 `:248-398`，主线程 `:943` |
 | `ZxmmMod.java` | 模组入口与事件挂载 | 构造 `:42`，起监听 `:63` |
 | `ZxmmConfig.java` | 读配置、写配置模板 | 读 `:55`，写 `:126` |
-| `LoginCheckFeature.java` | 连接阶段问 ZXMS 要结论 | 判定 `:67-114` |
+| `LoginCheckFeature.java` | 连接阶段问 ZXMS 要结论 | 判定 `:67-116` |
 | `ConsoleBridge.java` | 执行控制台命令、订阅输出 | 执行 `:64`，订阅 `:115` |
 | `ConfigFileWriter.java` | 改服务器目录下的配置文件 | 写 `:36`，防越界 `:120` |
 
@@ -30,14 +30,14 @@
 | 症状 | 先看哪 |
 | --- | --- |
 | 玩家进不去，提示账号验证服务不可用 | ZXMS 是否在跑、`api.port` 是否对得上（`LoginCheckFeature.java:71-83`） |
-| 日志刷「拒绝未通过令牌校验的连接」 | 两边 `api.token` 是否一致（`ZxmmApi.java:185-188`） |
-| 踢了人，人还在 | 回执是不是 err；玩家是否还在登录阶段（`ZxmmApi.java:410-416`） |
+| 日志刷「拒绝未通过令牌校验的连接」 | 两边 `api.token` 是否一致（`ZxmmApi.java:196-208`） |
+| 踢了人，人还在 | 回执是不是 err；玩家是否还在登录阶段（`ZxmmApi.java:437-442`） |
 | 服务端启动崩在 mods.toml | `version` 是不是写成了 `bX.Y.Z`（`neoforge.mods.toml:9`） |
 | 改了配置文件不生效 | 模组只在启动时读一次（`ZxmmConfig.java:98`） |
 | ZXMS 改 server.properties 没效果 | 改完必须重启 MC |
 | ZXMS 改配置报路径被拒 | 只能传服务器目录下的相对路径（`ConfigFileWriter.java:120`） |
 | 控制台有输出，ZXMS 看不到 | 没订阅，先发 `console.tap` `1` |
 | 日志里 `[ZXMM]` 行反复刷 | 自己的回执行被转发，见 `ConsoleBridge.java:213` |
-| 事件没到 ZXMS | 断链时不上报、不攒队列（`ZxmmApi.java:101-104`） |
+| 事件没到 ZXMS | 断链时不上报、不攒队列（`ZxmmApi.java:105-108`） |
 | `runServer` 里模组不工作 | 用 jar 验证：`gradlew build` 后放 `run\mods` |
-| 日志出现「主线程任务没做完」 | 主线程卡顿，看 tick 耗时；这是运行期告警，不是启动失败（`ZxmmApi.java:930`） |
+| 日志出现「主线程任务没做完」 | 主线程卡顿，看 tick 耗时；这是运行期告警，不是启动失败（`ZxmmApi.java:956`） |

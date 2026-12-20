@@ -107,7 +107,7 @@ ZXMS 的协议号全在 `ZincXManagerShared\Network\Protocol.cs`。业务代码�
 | 公网客户端全被拒 | `config.ini` 的 `[net] netconnectarea`；搜 ZXMS 日志 `[网络] 连接地区配置无效`、`[网络] 国家库不可用`，搜聊天宿主日志 `[NetGuard] 连接地区配置无效`、`[NetGuard] 国家库缺失或无法打开`；查当前工作目录的 `NetConnect.dat`（不在 `Data\` 下） | 地区名单为空或非法、国家库缺失或损坏、来源 IP 命中的黑名单或地区不在名单；内网与回环不受地区名单限制，黑名单优先 |
 | 聊天 21300 被拒或控制端口未就绪 | 搜 `[NetGuard]` 日志；查 `[net] netconnectarea`、国家库、当前工作目录的 `NetConnect.dat`；查 `chatport` 与 `chatport+1` 是否都可用（`chatport=65535` 时控制端口实际取 65534：`ChatHostRunner.cs:79`、`ZincXManagerChat\Program.cs:53`） | 门卫拒绝（黑名单、地区名单为空或非法、国家库不可用、来源地区不在名单）；控制端口冲突或被占用 |
 | 聊天 401 | 查 `chatsecret` | 密钥改过，客户端要重新登录 |
-| 玩家进服卡约 3 秒 | 搜 `evt\|joining` 相关日志 | ZXMS 判定放行会回 `joinok`（`ZxmmApi.cs:403-438`），模组收到立刻放行；3 秒内没等到结论（含未连上、回执超时、拒绝路径）才按 `check.offline` 兜底：1 拒、0 放行（`LoginCheckFeature.java:67-116`） |
+| 玩家进服卡约 3 秒 | 搜 `evt\|joining` 相关日志 | ZXMS 判定放行会回 `joinok`（`ZxmmApi.cs:403-438`），模组收到立刻放行；ZXMS 没连上，或连上后 3 秒内没收到 `joinok` 或拒绝理由，才按 `check.offline` 兜底：1 拒、0 放行；收到拒绝理由直接断开，不读 `check.offline`（`ZxmmApi.java:437-442`、`LoginCheckFeature.java:67-116`） |
 | 玩家被踢且提示版本旧 | `forceupdate` 与 `minversion` 配置 | 门槛按 `VersionRules` 比（`VersionRules.cs:54`） |
 | 官方端起不来，退出码 2 | 官方端控制台 | 缺 `official.lic`（`Program.cs:1329`） |
 | ZXMS 连不上官方端 | `ozip`、`ozport`、`officialcheck` | 对端校验开启时非官方端会断开 |

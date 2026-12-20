@@ -10,14 +10,15 @@
 
 1. 玩家进服，模组发一行 `evt|joined|玩家名|IP`（登录阶段更早还有一行 `evt|joining|玩家名|IP`）
 2. ZXMS 自己比对登录数组与持久登录表，决定放行还是踢人；ZXMM 不判断、不缓存、不落盘
-3. 要踢人时 ZXMS 走同一个通道发 `req|<id>|kick|玩家名`，按回执收结果
+3. 放行时 ZXMS 走收到登录事件的同一条通道回 `joinok|玩家名`；模组收到就放行该玩家的登录等待，不回执
+4. 要踢人时 ZXMS 走同一个通道发 `req|<id>|kick|<玩家名>|<理由>`，按回执收结果
 
 | 回执 | 意思 | 谁看 |
 |---|---|---|
 | `res\|id\|ok\|结果` | 执行成功 | ZXMS |
 | `res\|id\|err\|原因` | 执行失败（例如踢不到人） | ZXMS |
 
-连不上的时候登录阶段的事件不攒队列，直接丢；ZXMS 那边按 `check.offline` 的语义兜底。
+连不上 ZXMS 时，登录阶段的事件不攒队列，直接丢，模组按 `check.offline` 处置：`1`（默认）拒绝登录，`0` 放行。连上了也一样要等结论：ZXMS 正常放行回 `joinok|玩家名`，模组收到就放行；ZXMS 要踢人时发 `kick` 带理由，模组收到理由直接断开，不读 `check.offline`；连上后 3 秒内没收到放行回执或拒绝理由，按 `check.offline` 处置。`check.offline` 解析为整数 `0` 才放行；缺项、非数字、其它值都按 `1`（拒绝）。
 
 ## 配置文件
 
@@ -43,7 +44,7 @@ check.enabled=true
 # 连不上 ZXMS 时：0 = 照常放行；1 = 拒绝登录（默认）。连上了但 3 秒没结论也按「连不上」算
 check.offline=1
 
-# 控制台执行方式：0 = ZXMM 桥接（21200 直接执行），1 = RCON。这里只上报给 ZXMS 对齐，ZXMM 不按它判断
+# 控制台执行方式：0 = ZXMM 桥接（21200 直接执行），1 = RCON。不在身份行上报，ZXMS 只从 Data\ZXMMC.dat 读；ZXMM 不按它判断
 console.mode=0
 ```
 
@@ -56,11 +57,11 @@ console.mode=0
 | 文件 | 作用 |
 |---|---|
 | ZxmmMod.java | NeoForge 主类：注册事件、启动 21200 监听 |
-| ZxmmApi.java | 21200 专用通道：收 `req` 分发方法、发 `evt`/`res`，改游戏状态回主线程 |
+| ZxmmApi.java | 21200 专用通道：收 `req` 分发方法、收 `joinok` 放行回执、发 `evt`/`res`，改游戏状态回主线程 |
 | ZxmmConfig.java | 读写 `config/zxmm.properties` |
 | ConsoleBridge.java | 替 ZXMS 执行一条服务器命令，把这段时间的日志当输出捞回来 |
 | ConfigFileWriter.java | 改服务器目录下某个配置文件里的一个键，键不存在就追加 |
-| LoginCheckFeature.java | configuration 阶段的登录检查，上报 `evt\|joining` |
+| LoginCheckFeature.java | configuration 阶段的登录检查，上报 `evt\|joining`，等 `joinok\|玩家名` 或 3 秒超时 |
 
 ## 怎么编译
 
@@ -109,11 +110,16 @@ org.gradle.java.home=G:/jdk21
 |---|---|---|
 | `hello\|令牌` | ZXMS → ZXMM | 令牌为空时不校验 |
 | `id\|本服编号\|本服名称` | ZXMM → ZXMS | 握手应答 |
+| `joinok\|玩家名` | ZXMS → ZXMM | 登录阶段放行回执：收到即放行，不回执 |
 | `evt\|joined\|玩家名\|IP` | ZXMM → ZXMS | 进服事件 |
-| `evt\|joining\|玩家名\|IP` | ZXMM → ZXMS | 登录阶段事件，ZXMS 在 3 秒内给结论 |
+| `evt\|joining\|玩家名\|IP` | ZXMM → ZXMS | 登录阶段事件，ZXMS 用 `joinok` 放行或发 `kick` 拒绝 |
 | `evt\|console\|文本` | ZXMM → ZXMS | 只在 `console.tap` 订阅后发 |
 | `req\|id\|方法\|参数…` | ZXMS → ZXMM | 调用方法 |
 | `res\|id\|ok\|结果` | ZXMM → ZXMS | 成功回执 |
 | `res\|id\|err\|原因` | ZXMM → ZXMS | 失败回执 |
+
+`joinok|玩家名` 不走 `req/res`：它是 ZXMS 在登录阶段主动推的放行回执，没有请求 id，ZXMM 收到就放行正在等结论的该玩家（玩家名不区分大小写），不回任何行。两端都要升级才有放行回执：旧 ZXMS 不发 `joinok`，旧 ZXMM 对首段不是 `req` 的行直接忽略。
+
+ZXMS 收到 `id|本服编号|本服名称` 后自动登记服务器到 `Data\ZXMMC.dat`：同编号只更新名称、地址、端口，保留令牌与控制台/RCON 配置；无变化不写盘。
 
 方法：`kick` / `list` / `info` / `say` / `online` / `console` / `config` / `console.tap` / `inv` / `give` / `take` / `ping`；其它名字回 `err|没有这个方法: x`。参数里的竖线发送前换成 `/`。

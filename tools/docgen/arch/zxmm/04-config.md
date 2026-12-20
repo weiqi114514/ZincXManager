@@ -16,12 +16,12 @@
 | `api.port` | `21200` | 监听端口 |
 | `api.token` | 空 | 共享令牌。填了就必须收到 `hello|令牌`，5 秒没有即断连；空则不校验 |
 | `check.enabled` | `true` | 总开关，`false` 则不上报进服 |
-| `check.offline` | `1` | 连不上 ZXMS：`0` 放行，`1` 拒绝 |
+| `check.offline` | `1` | ZXMS 没连上，或连上后 3 秒内没收到 `joinok` 或拒绝理由：`0` 放行，`1` 拒绝 |
 | `console.mode` | `0` | 控制台走哪条路，模组只读不用 |
 
-`check.offline` 只有明确写 `0` 才放行。写错、缺项都按 `1` 算（`ZxmmConfig.java:73-74`）。
+`check.offline` 只在 ZXMS 没连上，或连上后 3 秒内没收到 `joinok` 或拒绝理由时生效；收到拒绝理由直接断开，不读 `check.offline`（`LoginCheckFeature.java:96-100`）。解析为整数 `0` 才放行；缺项、非数字、其它值按 `1` 处理（`ZxmmConfig.java:73-74`）。
 
-`console.mode` 的注释说上报给 ZXMS 对齐。实际没有上报，身份行里没有这个字段（`ZxmmApi.java:193`）。
+`console.mode` 的注释说上报给 ZXMS 对齐。实际没有上报，身份行里没有这个字段（`ZxmmApi.java:213`）。
 
 已删的旧键有五个：`zxms.host`、`zxms.port`、`check.remember`、`check.failopen`、`check.grace`（`ZxmmConfig.java:24-25`）。
 
@@ -35,7 +35,7 @@
 
 ## 4.2 写 server.properties
 
-ZXMS 通过 `config` 方法让模组改文件（`ZxmmApi.java:274-286`）。
+ZXMS 通过 `config` 方法让模组改文件（`ZxmmApi.java:300-312`）。
 
 这条路径只能写。方法表里没有读文件的方法（见 [2.4](./02-channel.md#s-2-4)）。
 

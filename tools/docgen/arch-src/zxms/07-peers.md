@@ -112,7 +112,7 @@ ZXMS 听的 `czport` 在 `Program.cs:2303` 建服务端（传入网络守卫）�
 | 令牌 | `zxmmtoken` | 空串表示不校验；可留空（空串写盘，启动时不发 `hello`），非空不能含空白或 `|`，config 模式回执打码，重启生效（`:3936-3950`） |
 | 重连间隔 | `zxmm.reconnect` | 单位分钟，`0` = 不自动重连（`Program.cs:155`、`:158`） |
 
-重连策略在 `ZxmmApi.cs:47-51`：断开后等配置的分钟数再试，一次失败只发一次连接，不并发重试。间隔为 0 时日志写 `[ZXMM] 重连间隔为 0,不自动重连;要重连执行控制台命令:zxmm connect`（`:238-241`）。手动重连命令 `zxmm connect` 会打断等待，立刻试一次（`:99-120`）。
+重连策略在 `ZxmmApi.cs:47-51`：断开后等配置的分钟数再试，一次失败只发一次连接，不并发重试。间隔为 0 时日志写 `[ZXMM] 重连间隔为 0,不自动重连;要重连执行控制台命令:zxmm connect`（`:238-241`）。手动重连命令 `zxmm connect` 会打断等待，立刻试一次（`Reconnect()` 在 `:104-135`；`SetReconnectMinutes` 在 `:99-101`）。
 
 多台 MC 服的连接表在 `Data\ZXMMC.dat`，9 段：`Zxms\ZxmmRegistry.cs:58`、`:79-86`。收到模组身份行后自动登记或更新：`ZxmmRegistry.RegisterFromIdentity`（`Zxms\ZxmmRegistry.cs:212-271`）。默认通道在 `CreateZxmmApi` 订阅 `ServerIdentified` 登记，host、port 取 `zxmmapi` 配置（`Program.cs:910-920`）；按登记表逐台建连的通道也订阅，host、port 取该登记项的 Host 与 Port（`Program.cs:1095-1106`）。同 Id 原地只改名称、Host、Port，保留 Token、ConsoleMode、RconHost、RconPort、RconPassword；新 Id 追加一项，Token 为空、ConsoleMode 为 0、RconHost 为空、RconPort 为 25575、RconPassword 为空。编号不大于 0、端口不在 1-65535、名称清洗后为空都丢弃；Host 为空取 127.0.0.1；字段里的 `|` 换成 `/`，换行换成空格。无变化不写盘、不打日志。
 
@@ -137,7 +137,7 @@ ZXMS 听的 `czport` 在 `Program.cs:2303` 建服务端（传入网络守卫）�
 
 **方法都可用**：「未接线」指 ZXMS 侧当前没有调用方，不等于不能用，也不代表可以删；要用得先在 ZXMS 里补调用方。`PingAsync`（`:511`）本身也零调用，探活直呼的是 `CallAsync`。完整方法表见 [2.4 方法表](../zxmm/02-channel.md#s-2-4)。
 
-踢人不成功必须回 `err`，不能当成功：`KickAsync` 返回 `Ok=false` 表示人不在线或没连上（`:393` 注释）。
+踢人不成功必须回 `err`，不能当成功：`KickAsync` 返回 `Ok=false` 表示人不在线或没连上（`:392` 注释）。
 
 模组侧的监听、事件上报、主线程约束、配置项见 [模组通道](../zxmm/02-channel.md) 与 [模组事件](../zxmm/03-events.md)。
 

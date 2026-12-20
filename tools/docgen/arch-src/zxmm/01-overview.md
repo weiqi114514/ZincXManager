@@ -8,9 +8,9 @@
 
 它只做两件事：上报事件；执行被调用的方法。
 
-执行入口是 `ZxmmApi.execute`（`ZxmmApi.java:228`）。按方法名分派，一共 12 个方法，见 [2.4 方法表](./02-channel.md#s-2-4)。
+执行入口是 `ZxmmApi.execute`（`ZxmmApi.java:248`）。按方法名分派，一共 12 个方法，见 [2.4 方法表](./02-channel.md#s-2-4)。同一入口在分派前还识别 `joinok|玩家名` 放行回执，它不是方法（`:249-253`）。
 
-上报入口有三个：`pushJoined`（`ZxmmApi.java:101`）、`pushJoining`（`ZxmmApi.java:129`）、控制台行（`ConsoleBridge.java:202`）。
+上报入口有三个：`pushJoined`（`ZxmmApi.java:105`）、`pushJoining`（`ZxmmApi.java:149`）、控制台行（`ConsoleBridge.java:209-222`）。
 
 除此之外它不判断放行、不建名单、不落本地表。
 
@@ -22,14 +22,14 @@
 | --- | --- | --- |
 | 构造 | 读配置、挂事件总线 | `ZxmmMod.java:42-45` |
 | `ServerStartingEvent` | 重读配置 | `ZxmmMod.java:56` |
-| `ServerStartedEvent` | 起监听线程 | `ZxmmMod.java:63` 调 `ZxmmApi.java:85` |
+| `ServerStartedEvent` | 起监听线程 | `ZxmmMod.java:63` 调 `ZxmmApi.java:89` |
 | 玩家进服 | 推 `evt\|joined` | `ZxmmMod.java:75-88` |
 | 玩家连接中 | 推 `evt\|joining`，等结论 | `LoginCheckFeature.java:67` |
 | 服务器关闭 | 不做持久化 | — |
 
-监听线程叫 `zxmm-api`，是守护线程（`ZxmmApi.java:93`）。
+监听线程叫 `zxmm-api`，是守护线程（`ZxmmApi.java:97`）。
 
-每条连接再开一条 `zxmm-api-conn` 线程（`ZxmmApi.java:149`）。
+每条连接再开一条 `zxmm-api-conn` 线程（`ZxmmApi.java:169`）。
 
 模组不写运行期状态到磁盘。磁盘上只有两份东西：自己的配置文件，和被 ZXMS 要求写入的服务器配置文件。
 
@@ -41,12 +41,14 @@
 
 | 判定 | 在哪判 | 模组做什么 |
 | --- | --- | --- |
-| 白名单 | `Program.cs:1040-1050` | 收到 `kick` 才动手 |
-| 封禁 | `Program.cs:1062-1068` | 收到 `kick` 才动手 |
-| 登录数组与持久登录表 | `Program.cs:1072-1082` | 收到 `kick` 才动手 |
-| 未绑定发绑定码 | `Program.cs:1085-1097` | 收到 `kick` 才动手 |
-| 登录确认弹窗 | `Program.cs:1108-1127` | 收到 `kick` 才动手 |
-| 连接阶段放不放行 | `LoginCheckFeature.java:67-114` | 只等 ZXMS 的结论 |
+| 白名单 | `Program.cs:1175-1195` | 未命中收到 `kick` 才动手 |
+| 封禁 | `Program.cs:1199-1211` | 收到 `kick` 才动手 |
+| 登录数组与持久登录表 | `Program.cs:1214-1226` | 收到 `joinok` 就放行，不踢 |
+| 未绑定发绑定码 | `Program.cs:1229-1241` | 收到 `kick` 才动手 |
+| 登录确认弹窗 | `Program.cs:1254-1272` | 收到 `kick` 才动手 |
+| 连接阶段放不放行 | `LoginCheckFeature.java:67-116` | 只等 ZXMS 的结论：`joinok` 放行，`kick` 带理由断开 |
+
+模组不判断放行。它只按 ZXMS 的结论动作：收到 `joinok|玩家名` 把等待中的登录以空串完成并放行（`ZxmmApi.java:136-146`）；收到 `kick` 断开（`:437-442`）；3 秒内没结论按 `check.offline` 兜底。
 
 原因有三条。
 

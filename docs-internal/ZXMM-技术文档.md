@@ -27,6 +27,7 @@ ZXMM 是跑在 **Minecraft 服务端**里的模组，是整条链路里唯一接
         ┌──── 专用长连接 21200（只听 127.0.0.1）────┐
         │                                          │
   ZXMS ─┤ hello|令牌                    → 模组校验身份
+   │     │ joinok|玩家名                  → 模组放行回执
    │     │ evt|joined|玩家名|IP          ← 模组上报进服
    │     │ req|id|方法|参数…             → 模组执行
    │     └ res|id|ok/err|结果            ← 模组回执
@@ -76,7 +77,7 @@ ZXMM 是跑在 **Minecraft 服务端**里的模组，是整条链路里唯一接
 | `api.port` | `21200` | 专用通道端口 |
 | `api.token` | 空 | 与 ZXMS 的 `zxmmtoken` 一致的共享令牌。填了就必须收到 `hello\|令牌`，5 秒没有即断连；空 = 不校验 |
 | `check.enabled` | `true` | 总开关。`false` = 不上报进服事件（只有执行接口还活着，调试用） |
-| `check.offline` | `1` | 连不上 ZXMS 或 3 秒没结论：`0` 放行（未验证），`1` 拒绝。写错、缺项都按 `1` |
+| `check.offline` | `1` | ZXMS 没连上或 3 秒内没收到 `joinok` 或拒绝理由：`0` 放行（未验证），`1` 拒绝。解析为整数 `0` 才放行；缺项、非数字、其它值按 `1` |
 | `console.mode` | `0` | 控制台走哪条路；模组只读不用，也不上报 |
 
 **旧键已删除，且不迁移**：`zxms.host`、`zxms.port`、`check.remember`、`check.failopen`、`check.grace` 五个（`ZxmmConfig.java:24-25`）。模组启动时若发现旧键，按当前生效值重写一份带中文注释的文件；旧键里写的值不会被搬过来。
@@ -93,6 +94,7 @@ ZXMM 是跑在 **Minecraft 服务端**里的模组，是整条链路里唯一接
 | `id\|本服编号\|本服名称` | ZXMM → ZXMS | 连上后先发这一行报身份，ZXMS 读到的第一行永远是它 |
 | `evt\|joined\|玩家名\|IP` | ZXMM → ZXMS | 进服事件。**IP 是纯地址**（不带 `/`、不带端口） |
 | `evt\|joining\|玩家名\|IP` | ZXMM → ZXMS | 玩家还在连接阶段，问 ZXMS 放不放 |
+| `joinok\|玩家名` | ZXMS → ZXMM | 连接阶段放行回执，不是请求方法。ZXMS 判定放行后在同一条 21200 连接上发；不带请求 id，模组不回任何行（`ZxmmApi.java:249-253`） |
 | `evt\|console\|一行输出` | ZXMM → ZXMS | 订阅了 `console.tap` 才推；每行一条，不截断、不拼行 |
 | `req\|id\|方法\|参数…` | ZXMS → ZXMM | 下发任务，`id` 由 ZXMS 自增 |
 | `res\|id\|ok\|结果` | ZXMM → ZXMS | 任务成功 |
@@ -102,18 +104,18 @@ ZXMM 是跑在 **Minecraft 服务端**里的模组，是整条链路里唯一接
 
 | 方法 | 参数 | 返回 | ZXMS 是否调用 |
 |---|---|---|---|
-| `kick` | 玩家名, 理由 | `ok`=`已踢出`；`err`=`没有这个在线玩家` / `服务器主线程忙，踢人没执行` | 是，`Program.cs:690` |
-| `list` | — | `ok`=逗号分隔在线名单（空服给空串） | 未接线（封装 `ZxmmApi.cs:436`） |
-| `info` | 玩家名 | `ok`=`名\|维度\|X\|Y\|Z`；不在线给空串 | 未接线（封装 `:445`） |
-| `online` | 玩家名 | `ok`=`1`/`0` | 未接线（封装 `:452`） |
-| `say` | 文本 | `ok`=`已广播`；空内容回 `err` | 未接线（封装 `:459`） |
-| `ping` | — | `ok`=`pong` | 是，心跳直呼 `CallAsync("ping")`（`ZxmmApi.cs:274`） |
+| `kick` | 玩家名, 理由 | `ok`=`已踢出`；`err`=`没有这个在线玩家` / `服务器主线程忙，踢人没执行` | 是，`Program.cs:687` |
+| `list` | — | `ok`=逗号分隔在线名单（空服给空串） | 未接线（封装 `ZxmmApi.cs:484`） |
+| `info` | 玩家名 | `ok`=`名\|维度\|X\|Y\|Z`；不在线给空串 | 未接线（封装 `:493`） |
+| `online` | 玩家名 | `ok`=`1`/`0` | 未接线（封装 `:500`） |
+| `say` | 文本 | `ok`=`已广播`；空内容回 `err` | 未接线（封装 `:507`） |
+| `ping` | — | `ok`=`pong` | 是，心跳直呼 `CallAsync("ping")`（`ZxmmApi.cs:278`） |
 | `console` | 命令行 | `ok`=执行期间的输出（多行用 `⏎` 拼一行，超 2000 字截断并标总长度），空输出给 `已执行`；解析不过回 `err` | 是，`Zxms\ConsoleRouter.cs:149` |
 | `config` | 文件相对路径, 键, 值 | `ok`=改之前的值；路径越界回 `err` | 是，`Zxms\ConsoleRouter.cs:156` |
-| `console.tap` | `1`/`0` | `ok`=`持续输出已开`/`已关` | 是，`Program.cs:876` |
-| `inv` | 玩家名 | `ok`=背包 JSON，36 格 | 未接线（封装 `:397`，C# 名 `InventoryAsync`） |
-| `give` | 玩家名, 物品 ID, 数量, 可选格子 | `ok`=JSON；`err` 说明没给出去 | 未接线（封装 `:409`） |
-| `take` | 玩家名, 物品 ID, 数量, 可选格子 | `ok`=JSON；`err` 说明没取走 | 未接线（封装 `:426`） |
+| `console.tap` | `1`/`0` | `ok`=`持续输出已开`/`已关` | 是，`Program.cs:885` |
+| `inv` | 玩家名 | `ok`=背包 JSON，36 格 | 未接线（封装 `:445`，C# 名 `InventoryAsync`） |
+| `give` | 玩家名, 物品 ID, 数量, 可选格子 | `ok`=JSON；`err` 说明没给出去 | 未接线（封装 `:457`） |
+| `take` | 玩家名, 物品 ID, 数量, 可选格子 | `ok`=JSON；`err` 说明没取走 | 未接线（封装 `:474`） |
 | 其它 | — | `err`=`没有这个方法: x` | 不适用 |
 
 约定：
@@ -123,14 +125,14 @@ ZXMM 是跑在 **Minecraft 服务端**里的模组，是整条链路里唯一接
 - **新增方法要同时改两端**：Java `ZxmmApi.execute` 的 `switch` + C# `ZxmmApi` 的封装 + 测试套件 13。
 - **方法都可用**：标「未接线」的 7 个是 `list`、`info`、`online`、`say`、`inv`、`give`、`take`。「未接线」指 ZXMS 侧当前没有调用方，不等于不能用，也不代表可以删；要用得先在 ZXMS 里补调用方。
 - **复核**：`git grep -n 'CallAsync("' ZincXManagerServer/Zxmm/ZxmmApi.cs`
-- **`ping` 不走封装**：心跳里直接 `CallAsync("ping")`（`ZxmmApi.cs:274`），封装 `PingAsync`（`:463`）零调用。
+- **`ping` 不走封装**：心跳里直接 `CallAsync("ping")`（`ZxmmApi.cs:278`），封装 `PingAsync`（`:511`）零调用。
 
 ### 5.2 连接维护
 
 | 机制 | 行为 |
 |---|---|
-| 重连（ZXMS 侧） | 断开后按 `zxmm.reconnect` 分钟重连，默认 1；填 0 = 不自动重连，要人工执行 `zxmm connect`（`Program.cs:152`、`:155`、`:313`） |
-| 重连（模组侧） | 监听 bind/accept 失败每 3 秒重试一次，不会一辈子哑掉（`ZxmmApi.java:154-156`） |
+| 重连（ZXMS 侧） | 断开后按 `zxmm.reconnect` 分钟重连，默认 1；填 0 = 不自动重连，要人工执行 `zxmm connect`（`Program.cs:155`、`:158`、`:322`） |
+| 重连（模组侧） | 监听 bind/accept 失败每 3 秒重试一次，不会一辈子哑掉（`ZxmmApi.java:173-181`） |
 | 探活 | ZXMS 每 30 秒发一次 `ping`，没回 `pong` 就主动断开重连（半开连接不能只靠 10 秒超时发现） |
 | keepalive | 两端都开 `SO_KEEPALIVE`，对端进程被强杀时能尽快发现 |
 | 去重 | 重连重叠期同一条事件可能投两遍：连接层 2 秒内按「玩家名+IP」去重；ZXMS 侧再按"同一玩家已有待确认请求"去重 |
@@ -164,14 +166,21 @@ ZXMM 是跑在 **Minecraft 服务端**里的模组，是整条链路里唯一接
 
 断链时模组不攒事件、不补报：进服事件没人收就丢了，判定交给连接阶段的 `check.offline`。
 
+连接阶段的正常放行由 `joinok|玩家名` 回执：ZXMS 判定放行后立即在同一条 21200 连接上发，模组收到就放行，不等 3 秒（`ZxmmApi.java:136-146`、`:249-253`）。
+
 | 场景 | 行为 |
 |---|---|
-| 进服时 ZXMS 没连上 | 事件直接丢弃，不攒队列、不提示、不踢人（`ZxmmApi.java:101-104`） |
+| 进服时 ZXMS 没连上 | 连接阶段没连上按 `check.offline` 处置：`1`（默认）立即断开，理由「账号验证服务不可用，请稍后再试」；`0` 放行并告警（`LoginCheckFeature.java:71-83`）。`pushJoining` 在没连接时直接丢弃事件返回（`ZxmmApi.java:149-155`），不放行也不发踢人；`evt\|joined` 没连上直接丢弃（`ZxmmApi.java:105-108`），不攒队列、不提示 |
+| ZXMS 判定放行 | 发 `joinok\|玩家名`：登录数组命中、持久登录同 IP 命中、登录确认模块关闭三条分支（`Program.cs:1217`、`:1224`、`:1249`）。模组收到立刻放行（`ZxmmApi.java:136-146`）。`confirmalways=1` 时持久登录分支不命中 |
+| ZXMS 判定拒绝 | 只发 `kick`，不发 `joinok`：白名单、封禁、未绑定、已绑定待确认（`Program.cs:1175-1211`、`:1229-1241`、`:1253-1272`）。模组把踢出理由写进等待，登录处收到非空理由直接断开，不读 `check.offline`（`ZxmmApi.java:437-442`、`LoginCheckFeature.java:96-100`） |
+| 玩家名为空白 | 直接忽略，不发 `kick` 和 `joinok`（`Program.cs:1160-1163`）；模组 3 秒后按 `check.offline` 处置（`LoginCheckFeature.java:101-110`） |
 | 玩家还在连接阶段，ZXMS 没连上 | `check.offline=1`（默认）→ 断开，理由「账号验证服务不可用，请稍后再试」；`0` → 放行并告警（`LoginCheckFeature.java:71-83`） |
 | ZXMS 连上了但 3 秒没结论 | `check.offline=1` → 断开，理由「账号验证服务无响应，请稍后再试」；`0` → 放行并告警（`LoginCheckFeature.java:101-110`） |
 | 收到理由 | 直接断开，理由显示给玩家（`LoginCheckFeature.java:96-100`） |
 
-`check.offline` 只认字面的 `0`；写错、缺项都按 `1` 处理（`ZxmmConfig.java:73-74`）。
+ZXMS 发回执走收到这次 `evt|joining` 的那条通道：玩家名去首尾空白，`|` 换 `/`，回车换行换空格，空名不发；写超时 2 秒，写失败记日志并返回 false；未连上、空名直接返回 false，不打日志（`ZxmmApi.cs:403-438`：未连上 `:405-409`、空名 `:412-415`、写失败日志 `:433-437`；调用在 `Program.cs:1129-1147`）。旧 ZXMS 不发 `joinok`、旧 ZXMM 不认 `joinok`，两端都要升级（`ZxmmApi.cs:27-28`、`ZxmmApi.java:54-55`）。
+
+`check.offline` 只在 ZXMS 没连上，或连上后 3 秒内没收到 `joinok` 或拒绝理由时生效：`1` 拒、`0` 放行；收到拒绝理由直接断开，不读 `check.offline`（`LoginCheckFeature.java:71-83`、`:96-100`、`:101-110`）。未连上是当场判定，不是等满 3 秒。解析为整数 `0` 才放行；缺项、非数字、其它值按 `1` 处理（`ZxmmConfig.java:73-74`）。
 
 ---
 
@@ -287,4 +296,3 @@ ZXMM 是跑在 **Minecraft 服务端**里的模组，是整条链路里唯一接
 | 官方端 | `E:\report\ZincXManager-Official` |
 
 动手前先查文档，不要凭记忆写 API。
-
