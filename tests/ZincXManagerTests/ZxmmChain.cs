@@ -314,8 +314,8 @@ public static class ZxmmChain
             // ④b connection 阶段再来一次:放行分支必须回 joinok,模组收到才让玩家继续进服(不回就等满 3 秒按 check.offline 拒绝)
             fake.PushJoining("mcplayer", "/203.0.113.9:51517");
             var joinOk = await fake.TakeAsync("joinok|mcplayer", 3000);
-            r.Add("持久登录命中 → 回 joinok 放行回执", joinOk == "joinok|mcplayer", joinOk ?? "没收到:" + fake.Dump());
-            r.Add("持久登录命中 → 不发 kick", await fake.TakeAsync("|kick|mcplayer", 1500) is null, fake.Dump());
+            r.Add("登录数组命中 → 回 joinok 放行回执", joinOk == "joinok|mcplayer", joinOk ?? "没收到:" + fake.Dump());
+            r.Add("登录数组命中 → 不发 kick", await fake.TakeAsync("|kick|mcplayer", 1500) is null, fake.Dump());
 
             // ⑤ 再绑一个玩家(这个服 bindmax=2)→ 账号名下变成两个,旧玩家的免登录不受影响
             fake.PushJoined("mcplayer2", "/203.0.113.10:51519");
@@ -627,6 +627,64 @@ public static class ZxmmChain
             r.Add("登录确认关闭场景没跑起来", false, ex.Message);
         }
 
+        // ⑫ 持久登录单独命中:新服内存登录数组为空,只有 PersistentLogin.txt 同玩家同 IP 命中
+        try
+        {
+            const int czport7 = 21425;
+            const int zxmmPort7 = 21463;
+            const string persistPlayer = "persistonly";
+            const string persistIp = "203.0.113.30";
+            var dir7 = Svc.PrepareBin(debugMs, Path.Combine(ws, "_zxt", "zxmm-persist-only"));
+
+            // 模板 bin 可能带着开发机的真实数据,先清成干净起点
+            foreach (var stale in new[] { "PersistentLogin.txt", "loginlog.log" })
+            {
+                var path = Path.Combine(dir7, stale);
+                if (File.Exists(path)) { File.Delete(path); }
+            }
+            foreach (var staleDir in new[] { "Data", "User" })
+            {
+                var path = Path.Combine(dir7, staleDir);
+                if (Directory.Exists(path)) { Directory.Delete(path, true); }
+            }
+
+            // 默认 persistdays=30,写一天前的记录确保在有效期内;新服刚启动,内存登录数组里没有这个玩家
+            var confirmedAt = DateTime.Now.AddDays(-1);
+            var persistLine = $"{persistPlayer}|{persistIp}|{confirmedAt:yyyy}/{confirmedAt:MM}/{confirmedAt:dd} {confirmedAt:HH}:{confirmedAt:mm}:{confirmedAt:ss}";
+            File.WriteAllText(Path.Combine(dir7, "PersistentLogin.txt"), persistLine + Environment.NewLine, new UTF8Encoding(false));
+
+            using var fake7 = new FakeZxmm(zxmmPort7);
+            fake7.Start();
+
+            using var ms7 = Svc.Start(Path.Combine(dir7, "ZincXManagerServer.exe"), dir7, new Dictionary<string, string>
+            {
+                ["configver"] = "2",
+                ["connectOS"] = "0",
+                ["linkname"] = "0",
+                ["name"] = "CSharp-持久登录服",
+                ["czport"] = czport7.ToString(),
+                ["zxmmapi"] = "127.0.0.1:" + zxmmPort7,
+            });
+
+            r.Add("持久登录服监听 " + czport7, ms7.WaitPort(czport7));
+            r.Add("持久登录服连上假 ZXMM", await fake7.WaitConnectedAsync());
+
+            fake7.PushJoining(persistPlayer, "/" + persistIp + ":51530");
+            var joinOkPersist = await fake7.TakeAsync("joinok|" + persistPlayer, 3000);
+            r.Add("持久登录单独命中 → 回 joinok 放行回执", joinOkPersist == "joinok|" + persistPlayer, joinOkPersist ?? "没收到:" + fake7.Dump());
+            r.Add("持久登录单独命中 → 不发 kick", await fake7.TakeAsync("|kick|" + persistPlayer, 1200) is null, fake7.Dump());
+
+            var loginLog7 = Path.Combine(dir7, "loginlog.log");
+            var persistLogged = await WaitFileAsync(loginLog7, "在持久登录表里(同 IP)", 6000);
+            var logText7 = ReadShared(loginLog7);
+            r.Add("持久登录单独命中 → 登录日志记的是持久登录表分支", persistLogged, logText7.Trim());
+            r.Add("持久登录单独命中 → 登录日志里没有登录数组分支", !logText7.Contains("在登录数组里"), logText7.Trim());
+        }
+        catch (Exception ex)
+        {
+            r.Add("持久登录单独命中场景没跑起来", false, ex.Message);
+        }
+
         return r;
     }
 
@@ -690,5 +748,4 @@ public static class ZxmmChain
     }
 
 }
-
 
