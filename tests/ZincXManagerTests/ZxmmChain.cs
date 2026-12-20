@@ -1,8 +1,12 @@
 using System.Net;  // IPAddress
 using System.Net.Sockets;  // TcpListener
+using System.Diagnostics;  // Stopwatch：量 joinok 到达耗时
+using System.Reflection;  // 反射拿 _writeLock：制造"写锁被占"的边界
 using System.Text;  // UTF-8
 using System.Text.RegularExpressions;  // 绑定码
 using ZincXManagerShared.Network;  // 协议常量
+using ZincXManagerServer.Zxmm;  // ZxmmApi：进程内直连假 ZXMM 测 joinok 发送边界
+using ZincXManagerServer.Zxms;  // ZxmmRegistry：进程内直调自动登记边界
 using SocketClient = System.Net.Sockets.TcpClient;  // 和共享库的 TcpClient 区分开
 
 namespace ZincXManagerTests;
@@ -313,9 +317,20 @@ public static class ZxmmChain
 
             // ④b connection 阶段再来一次:放行分支必须回 joinok,模组收到才让玩家继续进服(不回就等满 3 秒按 check.offline 拒绝)
             fake.PushJoining("mcplayer", "/203.0.113.9:51517");
+            var swAllowed = Stopwatch.StartNew();
             var joinOk = await fake.TakeAsync("joinok|mcplayer", 3000);
+            var joinElapsed = swAllowed.ElapsedMilliseconds;
             r.Add("登录数组命中 → 回 joinok 放行回执", joinOk == "joinok|mcplayer", joinOk ?? "没收到:" + fake.Dump());
+            r.Add("登录数组命中 → joinok 在 3 秒窗口内到达(实测 " + joinElapsed + "ms)", joinOk == "joinok|mcplayer" && joinElapsed < 2500, "耗时 " + joinElapsed + "ms");
             r.Add("登录数组命中 → 不发 kick", await fake.TakeAsync("|kick|mcplayer", 1500) is null, fake.Dump());
+
+            // ④c 重复 joining(重连重叠 / 连点两次):每条事件各回一条 joinok,不踢人;模组侧多出来的回执无等待对象会静默忽略
+            fake.PushJoining("mcplayer", "/203.0.113.9:51517");
+            fake.PushJoining("mcplayer", "/203.0.113.9:51517");
+            var dupJoin1 = await fake.TakeAsync("joinok|mcplayer", 3000);
+            var dupJoin2 = await fake.TakeAsync("joinok|mcplayer", 3000);
+            r.Add("同一玩家连续两次 joining → 两次都回 joinok", dupJoin1 == "joinok|mcplayer" && dupJoin2 == "joinok|mcplayer", "第一次=" + (dupJoin1 ?? "无") + " 第二次=" + (dupJoin2 ?? "无"));
+            r.Add("重复 joining 不发 kick", await fake.TakeAsync("|kick|mcplayer", 1500) is null, fake.Dump());
 
             // ⑤ 再绑一个玩家(这个服 bindmax=2)→ 账号名下变成两个,旧玩家的免登录不受影响
             fake.PushJoined("mcplayer2", "/203.0.113.10:51519");
@@ -616,8 +631,11 @@ public static class ZxmmChain
             }
 
             fake6.PushJoining("ncplayer", "/203.0.113.20:51520");
+            var swNoConfirm = Stopwatch.StartNew();
             var joinOkNc = await fake6.TakeAsync("joinok|ncplayer", 3000);
+            var noConfirmElapsed = swNoConfirm.ElapsedMilliseconds;
             r.Add("登录确认模块关闭 → 已绑定玩家回 joinok", joinOkNc == "joinok|ncplayer", joinOkNc ?? "没收到:" + fake6.Dump());
+            r.Add("登录确认模块关闭 → joinok 在 3 秒窗口内到达(实测 " + noConfirmElapsed + "ms)", joinOkNc == "joinok|ncplayer" && noConfirmElapsed < 2500, "耗时 " + noConfirmElapsed + "ms");
             r.Add("登录确认模块关闭 → 不发 kick", await fake6.TakeAsync("|kick|ncplayer", 1500) is null, fake6.Dump());
             r.Add("登录确认模块关闭 → 走的是模块关闭放行分支",
                 await WaitFileAsync(Path.Combine(dir6, "loginlog.log"), "登录确认模块已关闭", 3000), "");
@@ -670,8 +688,11 @@ public static class ZxmmChain
             r.Add("持久登录服连上假 ZXMM", await fake7.WaitConnectedAsync());
 
             fake7.PushJoining(persistPlayer, "/" + persistIp + ":51530");
+            var swPersist = Stopwatch.StartNew();
             var joinOkPersist = await fake7.TakeAsync("joinok|" + persistPlayer, 3000);
+            var persistElapsed = swPersist.ElapsedMilliseconds;
             r.Add("持久登录单独命中 → 回 joinok 放行回执", joinOkPersist == "joinok|" + persistPlayer, joinOkPersist ?? "没收到:" + fake7.Dump());
+            r.Add("持久登录单独命中 → joinok 在 3 秒窗口内到达(实测 " + persistElapsed + "ms)", joinOkPersist == "joinok|" + persistPlayer && persistElapsed < 2500, "耗时 " + persistElapsed + "ms");
             r.Add("持久登录单独命中 → 不发 kick", await fake7.TakeAsync("|kick|" + persistPlayer, 1200) is null, fake7.Dump());
 
             var loginLog7 = Path.Combine(dir7, "loginlog.log");
@@ -683,6 +704,279 @@ public static class ZxmmChain
         catch (Exception ex)
         {
             r.Add("持久登录单独命中场景没跑起来", false, ex.Message);
+        }
+
+        // ⑬ 拒绝路径不发 joinok:白名单 / 封禁 / 已绑定弹 621 只踢人,回执只给三条放行分支
+        try
+        {
+            const int czport8 = 21426;
+            const int zxmmPort8 = 21464;
+            var dir8 = Svc.PrepareBin(debugMs, Path.Combine(ws, "_zxt", "zxmm-reject"));
+
+            // 模板 bin 可能带着开发机数据,先清成干净起点
+            foreach (var stale in new[] { "PersistentLogin.txt", "loginlog.log", "bans.json" })
+            {
+                var path = Path.Combine(dir8, stale);
+                if (File.Exists(path)) { File.Delete(path); }
+            }
+            foreach (var staleDir in new[] { "Data", "User" })
+            {
+                var path = Path.Combine(dir8, staleDir);
+                if (Directory.Exists(path)) { Directory.Delete(path, true); }
+            }
+
+            // 白名单开启:只有名单里的 bannedone / boundwait;notinwl 不在名单
+            Directory.CreateDirectory(Path.Combine(dir8, "Data"));
+            File.WriteAllText(Path.Combine(dir8, "Data", "Whitelist.txt"),
+                "bannedone" + Environment.NewLine + "boundwait" + Environment.NewLine, new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(dir8, "Data", "Whitelist.enabled"), "1", new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(dir8, "bans.json"),
+                "[{\"kind\":\"user\",\"value\":\"bannedone\",\"expireAt\":null,\"reason\":\"刷号\"}]", new UTF8Encoding(false));
+
+            using var fake8 = new FakeZxmm(zxmmPort8);
+            fake8.Start();
+
+            using var ms8 = Svc.Start(Path.Combine(dir8, "ZincXManagerServer.exe"), dir8, new Dictionary<string, string>
+            {
+                ["configver"] = "2",
+                ["connectOS"] = "0",
+                ["linkname"] = "0",
+                ["name"] = "CSharp-拒绝路径服",
+                ["czport"] = czport8.ToString(),
+                ["zxmmapi"] = "127.0.0.1:" + zxmmPort8,
+            });
+
+            r.Add("拒绝路径服监听 " + czport8, ms8.WaitPort(czport8));
+            r.Add("拒绝路径服连上假 ZXMM", await fake8.WaitConnectedAsync());
+
+            using var probe8 = await Probe.ConnectAsync("127.0.0.1", czport8, "OS");
+            r.Add("拒绝路径服探针注册账号", await probe8.RegisterAsync("rjprobe", "pw123456", "MACH-ZXMM8"), probe8.LastAck ?? "");
+            r.Add("拒绝路径服探针登录账号", await probe8.LoginAsync("rjprobe", "pw123456", "MACH-ZXMM8", "Player", "zxms"), probe8.LastAck ?? "");
+            probe8.StartReader();
+
+            // 白名单开启:不在名单里的玩家被踢,不发 joinok
+            fake8.PushJoining("notinwl", "/203.0.113.40:51601");
+            var wlKick = await fake8.TakeAsync("|kick|notinwl", 8000);
+            r.Add("白名单拒绝 → 下发 kick(理由:你未在白名单中)", wlKick is not null && wlKick.Contains("你未在白名单中"), wlKick ?? "没收到:" + fake8.Dump());
+            r.Add("白名单拒绝 → 不发 joinok", !fake8.Contains("joinok|notinwl"), fake8.Dump());
+
+            // 封禁:在名单里但被封的玩家被踢,不发 joinok
+            fake8.PushJoining("bannedone", "/203.0.113.41:51602");
+            var banKick = await fake8.TakeAsync("|kick|bannedone", 8000);
+            r.Add("封禁拒绝 → 下发 kick(理由:已被封禁:刷号)", banKick is not null && banKick.Contains("已被封禁") && banKick.Contains("刷号"), banKick ?? "没收到:" + fake8.Dump());
+            r.Add("封禁拒绝 → 不发 joinok", !fake8.Contains("joinok|bannedone"), fake8.Dump());
+
+            // 已绑定未确认(登录确认模块开着):621 发给账号主人 + 踢人,不发 joinok
+            fake8.PushJoining("boundwait", "/203.0.113.42:51603");
+            var bindKick = await fake8.TakeAsync("|kick|boundwait", 8000);
+            var codeRj = Regex.Match(bindKick ?? "", "绑定码：([A-Z2-9]{6})").Groups[1].Value;
+            r.Add("拒绝路径服:白名单内未绑定玩家拿绑定码", codeRj.Length == 6, bindKick ?? "没收到:" + fake8.Dump());
+            if (codeRj.Length == 6)
+            {
+                await probe8.SendAsync(41, Protocol.BindApply, Encoding.UTF8.GetBytes(codeRj));
+                var pendingRj = await probe8.TakeQueuedAsync(Protocol.BindAck, 8000);
+                var tokenRj = pendingRj?.Split('|') is { Length: > 1 } rjParts ? rjParts[1] : "";
+                await probe8.SendAsync(42, Protocol.BindConfirm, Encoding.UTF8.GetBytes(tokenRj));
+                var boundRj = await probe8.TakeQueuedAsync(Protocol.BindAck, 8000);
+                r.Add("拒绝路径服:绑定 boundwait 成功", boundRj?.StartsWith("ok|boundwait") == true, boundRj ?? "没收到回执");
+
+                fake8.PushJoining("boundwait", "/203.0.113.42:51603");
+                var askRj = await probe8.TakeQueuedAsync(Protocol.LoginAsk, 8000);
+                r.Add("已绑定未确认 → 账号主人收到 621", askRj is not null, askRj ?? "没收到");
+                var confirmKick = await fake8.TakeAsync("|kick|boundwait", 8000);
+                r.Add("已绑定未确认 → 下发 kick(登录请求已发送)", confirmKick is not null && confirmKick.Contains("登录请求已发送"), confirmKick ?? "没收到:" + fake8.Dump());
+                r.Add("已绑定未确认 → 不发 joinok", !fake8.Contains("joinok|boundwait"), fake8.Dump());
+            }
+
+            // 空白玩家名:ZXMS 直接忽略,不踢也不发 joinok
+            fake8.SendRaw("evt|joining||/203.0.113.43:51604");
+            await Task.Delay(600);
+            r.Add("空白玩家名 joining → 全程不出现任何 joinok", !fake8.Dump().Contains("joinok|"), fake8.Dump());
+        }
+        catch (Exception ex)
+        {
+            r.Add("拒绝路径场景没跑起来", false, ex.Message);
+        }
+
+        // ⑭ joinok 回执发送边界:进程内直连假 ZXMM 调 ZxmmApi.NotifyJoiningAllowedAsync
+        //    (服务端独立进程里没法注入写锁被占,所以这一组在测试进程内做)
+        try
+        {
+            const int apiPort = 21471;
+            using var fake9 = new FakeZxmm(apiPort);
+            fake9.Start();
+
+            await using var api9 = new ZxmmApi("127.0.0.1", apiPort, "", 0);
+            api9.Start();
+            r.Add("进程内 ZxmmApi 连上假 ZXMM", await fake9.WaitConnectedAsync());
+
+            // 名字清洗:首尾空白 trim,竖线换斜杠,回车/换行换空格
+            var sanitizedOk = await api9.NotifyJoiningAllowedAsync("  a|b\nc\r  ");
+            var sanitizedLine = await fake9.TakeAsync("joinok|", 3000);
+            r.Add("joinok 名字清洗:首尾 trim + |→/ + 换行→空格", sanitizedOk && sanitizedLine == "joinok|a/b c", "返回 " + sanitizedOk + " 行=" + (sanitizedLine ?? "无"));
+
+            // 空名 / 纯空白 / null 不发
+            var emptyOk = await api9.NotifyJoiningAllowedAsync("");
+            var blankOk = await api9.NotifyJoiningAllowedAsync("   ");
+            var nullOk = await api9.NotifyJoiningAllowedAsync(null!);
+            r.Add("空名/纯空白/null 不发 joinok 返回 false", !emptyOk && !blankOk && !nullOk, $"空={emptyOk} 空白={blankOk} null={nullOk}");
+            await Task.Delay(300);
+            r.Add("空名没有写出任何 joinok 行", !fake9.Contains("joinok|"), fake9.Dump());
+
+            // 写锁被占住:最多等 2 秒超时返回 false,不抛;锁释放后下一条恢复发送
+            var lockField = typeof(ZxmmApi).GetField("_writeLock", BindingFlags.NonPublic | BindingFlags.Instance);
+            var gate = lockField?.GetValue(api9) as SemaphoreSlim;
+            r.Add("能拿到 ZxmmApi._writeLock(反射)", gate is not null, lockField is null ? "字段没找到" : "");
+            if (gate is not null)
+            {
+                await gate.WaitAsync();
+                var swBlocked = Stopwatch.StartNew();
+                var blockedOk = await api9.NotifyJoiningAllowedAsync("blocked");
+                var blockedMs = swBlocked.ElapsedMilliseconds;
+                gate.Release();
+                r.Add("写锁被占 → 约 2 秒超时返回 false 不抛", !blockedOk && blockedMs >= 1800, "返回 " + blockedOk + " 耗时 " + blockedMs + "ms");
+                r.Add("写锁被占 → 超时的那条 joinok 没有写出", !fake9.Contains("joinok|blocked"), fake9.Dump());
+                var recoveredOk = await api9.NotifyJoiningAllowedAsync("recovered");
+                var recoveredLine = await fake9.TakeAsync("joinok|recovered", 3000);
+                r.Add("写锁释放后恢复:下一条 joinok 正常送达", recoveredOk && recoveredLine == "joinok|recovered", "返回 " + recoveredOk + " 行=" + (recoveredLine ?? "无"));
+            }
+
+            // 未连接的实例:直接返回 false 不抛
+            await using (var never = new ZxmmApi("127.0.0.1", 21472, "", 0))
+            {
+                var neverOk = await never.NotifyJoiningAllowedAsync("ghost");
+                r.Add("未连接的 ZxmmApi → 返回 false 不抛", !neverOk, "返回 " + neverOk);
+            }
+
+            // 断连后调用:返回 false 不抛
+            await api9.DisposeAsync();
+            var afterClose = await api9.NotifyJoiningAllowedAsync("afterclose");
+            r.Add("连接关闭后调用 → 返回 false 不抛", !afterClose, "返回 " + afterClose);
+        }
+        catch (Exception ex)
+        {
+            r.Add("joinok 回执边界场景没跑起来", false, ex.Message);
+        }
+
+        // ⑮ ZXMMC.dat 自动登记边界:进程内直调 ZxmmRegistry(非法身份 / 清洗 / 保留字段 / 写失败 / 并发)
+        try
+        {
+            var unitRoot = Path.Combine(ws, "_zxt", "zxmm-reg-unit");
+            if (Directory.Exists(unitRoot)) { Directory.Delete(unitRoot, true); }
+            Directory.CreateDirectory(unitRoot);
+            var oldCwd = Directory.GetCurrentDirectory();
+            var regFile = Path.Combine(unitRoot, "Data", "ZXMMC.dat");
+            try
+            {
+                Directory.SetCurrentDirectory(unitRoot);
+                ZxmmRegistry.Load("127.0.0.1");
+
+                // 非法身份:编号 <= 0、端口越界、空名/纯空白名一律拒绝
+                var badIds = new[] { (0, "零服"), (-5, "负服") };
+                var badIdResults = badIds.Select(x => ZxmmRegistry.RegisterFromIdentity(x.Item1, x.Item2, "127.0.0.1", 21200)).ToArray();
+                var badPorts = new[] { 0, 65536 }.Select(p => ZxmmRegistry.RegisterFromIdentity(9, "越界端口", "127.0.0.1", p)).ToArray();
+                var badNames = new[] { "", "   ", "\r\n" }.Select(n => ZxmmRegistry.RegisterFromIdentity(9, n, "127.0.0.1", 21200)).ToArray();
+                r.Add("自动登记:编号 0 / 负数被拒", badIdResults.All(x => !x) && ZxmmRegistry.All.Count == 0, string.Join(",", badIdResults) + " 条目数=" + ZxmmRegistry.All.Count);
+                r.Add("自动登记:端口 0 / 65536 被拒", badPorts.All(x => !x) && ZxmmRegistry.All.Count == 0, string.Join(",", badPorts));
+                r.Add("自动登记:空名 / 纯空白 / 仅换行被拒", badNames.All(x => !x) && ZxmmRegistry.All.Count == 0, string.Join(",", badNames));
+
+                // 端口边界 1 与 65535、主机空白回落 127.0.0.1
+                var okLow = ZxmmRegistry.RegisterFromIdentity(1, "边界低", "", 1);
+                var okHigh = ZxmmRegistry.RegisterFromIdentity(2, "边界高", "   ", 65535);
+                ZxmmRegistry.TryGet(1, out var e1);
+                ZxmmRegistry.TryGet(2, out var e2);
+                var okBounds = okLow && okHigh && e1 is not null && e2 is not null;
+                r.Add("自动登记:端口 1 / 65535 接受,空主机回落 127.0.0.1",
+                    okBounds && e1!.Host == "127.0.0.1" && e1.Port == 1 && e2!.Host == "127.0.0.1" && e2.Port == 65535,
+                    okBounds ? $"1→{e1!.Host}:{e1.Port} 2→{e2!.Host}:{e2.Port}" : "注册失败");
+
+                // 新条目默认字段 + 写入格式
+                r.Add("自动登记:新条目默认 令牌空 / 模式 0 / RCON 端口 25575 / RCON 主机与密码空",
+                    okBounds && e1!.Token == "" && e1.ConsoleMode == 0 && e1.RconHost == "" && e1.RconPort == 25575 && e1.RconPassword == "",
+                    okBounds ? $"{e1!.Token}|{e1.ConsoleMode}|{e1.RconHost}|{e1.RconPort}|{e1.RconPassword}" : "");
+                r.Add("自动登记:盘上写出的新条目行格式正确",
+                    ReadShared(regFile).Contains("1|边界低|127.0.0.1|1||0||25575|" + Environment.NewLine), ReadShared(regFile));
+
+                // 名字清洗:| → /、换行 → 空格、首尾去空白;主机去空白
+                var okClean = ZxmmRegistry.RegisterFromIdentity(3, "  名字|带|竖\n换  ", " 10.0.0.5 ", 21200);
+                ZxmmRegistry.TryGet(3, out var e3);
+                r.Add("自动登记:名字 | → /、换行 → 空格、首尾 trim,主机 trim",
+                    okClean && e3!.Name == "名字/带/竖 换" && e3.Host == "10.0.0.5",
+                    okClean ? $"Name=[{e3!.Name}] Host=[{e3.Host}]" : "注册失败");
+
+                // 超长名(300 字)可存、不截断
+                var longName = new string('长', 300);
+                var okLong = ZxmmRegistry.RegisterFromIdentity(5, longName, "127.0.0.1", 21210);
+                ZxmmRegistry.TryGet(5, out var e5);
+                r.Add("自动登记:300 字超长名可存不截断", okLong && e5 is not null && e5.Name == longName && e5.Name.Length == 300, "实际长度 " + (e5?.Name.Length ?? -1));
+
+                // 重复同一身份:返回 false、不写盘(字节与 mtime 不变)
+                var sameBefore = ReadShared(regFile);
+                var sameTime = File.GetLastWriteTimeUtc(regFile);
+                await Task.Delay(50);
+                var sameAgain = ZxmmRegistry.RegisterFromIdentity(1, "边界低", "", 1);
+                r.Add("自动登记:同身份重复登记返回 false 且不写盘",
+                    !sameAgain && ReadShared(regFile) == sameBefore && File.GetLastWriteTimeUtc(regFile) == sameTime,
+                    "返回 " + sameAgain + " mtime " + sameTime.ToString("O"));
+
+                // 已有条目带令牌/模式/RCON:更新名称/主机/端口,其余保留
+                File.WriteAllText(regFile,
+                    "# ZXMM 连接表" + Environment.NewLine +
+                    $"77|旧令牌名|127.0.0.1|21200|entrytok|1|10.0.0.9|25580|rconpw{Environment.NewLine}",
+                    new UTF8Encoding(false));
+                ZxmmRegistry.Load("127.0.0.1");
+                var okUpd = ZxmmRegistry.RegisterFromIdentity(77, "改后名", "10.1.1.1", 21201);
+                ZxmmRegistry.TryGet(77, out var e77);
+                r.Add("自动登记:同 Id 更新名称/主机/端口",
+                    okUpd && e77!.Name == "改后名" && e77.Host == "10.1.1.1" && e77.Port == 21201,
+                    okUpd ? $"{e77!.Name} {e77.Host}:{e77.Port}" : "更新失败");
+                r.Add("自动登记:同 Id 更新保留 Token/ConsoleMode/RCON 三组字段",
+                    e77!.Token == "entrytok" && e77.ConsoleMode == 1 && e77.RconHost == "10.0.0.9" && e77.RconPort == 25580 && e77.RconPassword == "rconpw",
+                    $"{e77.Token}|{e77.ConsoleMode}|{e77.RconHost}|{e77.RconPort}|{e77.RconPassword}");
+                r.Add("自动登记:保留字段原样写回盘上",
+                    ReadShared(regFile).Contains($"77|改后名|10.1.1.1|21201|entrytok|1|10.0.0.9|25580|rconpw{Environment.NewLine}"), ReadShared(regFile));
+
+                // 写盘失败(文件只读):不抛、返回 false;内存保留新值;恢复可写后 Save 落盘
+                File.SetAttributes(regFile, FileAttributes.ReadOnly);
+                bool okFail;
+                try
+                {
+                    okFail = ZxmmRegistry.RegisterFromIdentity(77, "只读时新名", "10.1.1.1", 21201);
+                }
+                finally
+                {
+                    File.SetAttributes(regFile, FileAttributes.Normal);
+                }
+                ZxmmRegistry.TryGet(77, out var eAfterFail);
+                r.Add("自动登记写盘失败:返回 false 不抛、内存保留新值", !okFail && eAfterFail!.Name == "只读时新名", "返回 " + okFail + " 内存名=" + eAfterFail!.Name);
+                r.Add("自动登记写盘失败:盘上还是旧内容,临时文件已清理",
+                    ReadShared(regFile).Contains("改后名") && !ReadShared(regFile).Contains("只读时新名") && !File.Exists(regFile + ".tmp"),
+                    ReadShared(regFile));
+                ZxmmRegistry.Save();
+                r.Add("自动登记写失败后恢复:Save 把内存新值落盘",
+                    ReadShared(regFile).Contains("只读时新名"), ReadShared(regFile));
+
+                // 并发登记 20 台不同编号:锁串行化,全部进内存表且全部落盘不丢行
+                var baseCount = ZxmmRegistry.All.Count;
+                Parallel.For(0, 20, i =>
+                {
+                    ZxmmRegistry.RegisterFromIdentity(1000 + i, "并发服" + i, "127.0.0.1", 22000 + i);
+                });
+                var textConc = ReadShared(regFile);
+                r.Add("自动登记并发:20 台全部进内存表", ZxmmRegistry.All.Count == baseCount + 20, $"before={baseCount} after={ZxmmRegistry.All.Count}");
+                r.Add("自动登记并发:20 行全部落到盘上,无重复",
+                    Enumerable.Range(1000, 20).All(i => CountDataLines(textConc, i + "|并发服" + (i - 1000) + "|") == 1), textConc);
+                ZxmmRegistry.Load("127.0.0.1");
+                r.Add("自动登记落盘可重新载入:20 台都在", Enumerable.Range(1000, 20).All(i => ZxmmRegistry.TryGet(i, out _)), "重载后 " + ZxmmRegistry.All.Count + " 台");
+            }
+            finally
+            {
+                Directory.SetCurrentDirectory(oldCwd);
+            }
+        }
+        catch (Exception ex)
+        {
+            r.Add("自动登记边界场景没跑起来", false, ex.Message);
         }
 
         return r;
@@ -748,4 +1042,3 @@ public static class ZxmmChain
     }
 
 }
-
