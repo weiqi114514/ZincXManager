@@ -836,6 +836,8 @@ public partial class MainWindow : Window
             Background = Brush.Parse("#C62828"),
             Foreground = Brushes.White,
             BorderThickness = new Thickness(0),
+            HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+            VerticalContentAlignment = Avalonia.Layout.VerticalAlignment.Center,
             Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand),
         };
         button.Click += async (_, _) => await UnbindOneAsync(player);
