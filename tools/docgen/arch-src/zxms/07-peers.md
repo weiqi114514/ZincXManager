@@ -85,35 +85,36 @@ ZXMS 听的 `czport` 在 `Program.cs:2303` 建服务端（传入网络守卫）�
 
 | 方向 | 行 | 说明 |
 |---|---|---|
-| ZXMS → ZXMM | `hello\|令牌` | 模组配了令牌才有这一步（`:17`、发送在 `:200`） |
-| ZXMM → ZXMS | `id\|本服编号\|本服名称` | 模组连上后先报身份（`:291-295`） |
-| ZXMM → ZXMS | `evt\|joined\|玩家名\|IP` | 玩家进服（`:359-385`） |
-| ZXMM → ZXMS | `evt\|joining\|玩家名\|IP` | 玩家还在登录阶段（`:322-338`） |
-| ZXMM → ZXMS | `evt\|console\|文本` | 控制台持续输出（`:341-355`） |
+| ZXMS → ZXMM | `hello\|令牌` | 模组配了令牌才有这一步（`:17`、发送在 `:202-206`） |
+| ZXMM → ZXMS | `id\|本服编号\|本服名称` | 模组连上后先报身份（`:295-310`） |
+| ZXMM → ZXMS | `evt\|joined\|玩家名\|IP` | 玩家进服（`:363-389`） |
+| ZXMM → ZXMS | `evt\|joining\|玩家名\|IP` | 玩家还在登录阶段（`:325-342`） |
+| ZXMM → ZXMS | `evt\|console\|文本` | 控制台持续输出（`:344-360`） |
+| ZXMS → ZXMM | `joinok\|玩家名` | 连接阶段放行回执，不是请求方法：登录数组命中、持久登录同 IP 命中、登录确认模块关闭三条正常放行分支发这一行，模组收到立刻放行，不回行（`:403-438`；识别 `ZxmmApi.java:249-253`） |
 | ZXMS → ZXMM | `req\|id\|方法\|参数…` | 调方法（`:19`） |
 | ZXMM → ZXMS | `res\|id\|ok\|结果` | 调用成功 |
 | ZXMM → ZXMS | `res\|id\|err\|原因` | 调用失败 |
 
 四条实现约定：
 
-1. 参数里的竖线发送前换成 `/`，回车换行换成空格：`ZxmmApi.cs:497`。
-2. 回执超时 10 秒：`:513`。
-3. 30 秒一次 `ping` 探活，没回 `pong` 就断开重连：`:255`、`:262`。
-4. `evt|joined` 在 2 秒内同名同 IP 只算一次，防重连重叠：`:364-371`。
+1. 参数里的竖线发送前换成 `/`，回车换行换成空格：`ZxmmApi.cs:545`。
+2. 回执超时 10 秒：`:561`。
+3. 30 秒一次 `ping` 探活，没回 `pong` 就断开重连：`:266`、`:278`。
+4. `evt|joined` 在 2 秒内同名同 IP 只算一次，防重连重叠：`:369-375`。
 
-文件头注释只列了 `evt|joined` 一条事件，实际还处理 `evt|joining` 与 `evt|console`：`:322`、`:341`。
+文件头注释列了 `hello`、`evt|joined`、`req`、`res` 与 `joinok`（`:17-22`）；`evt|joining` 与 `evt|console` 不在头注释里，照样处理（`:325`、`:344`）。放行回执 `joinok` 在拆字段前单独识别，不进请求分派；不发回执、不回请求行（`ZxmmApi.java:136-146`、`:249-253`）。
 
 ### 连接参数
 
 | 参数 | 来源 | 说明 |
 |---|---|---|
-| 地址 | `zxmmapi` | 默认 `127.0.0.1:21200`（`Program.cs:143`） |
-| 令牌 | `zxmmtoken` | 空串表示不校验 |
-| 重连间隔 | `zxmm.reconnect` | 单位分钟，`0` = 不自动重连（`:151`） |
+| 地址 | `zxmmapi` | 默认 `127.0.0.1:21200`（`Program.cs:146`）；config 模式可改：纯端口补成 `127.0.0.1:端口`，可填 `主机:端口`、裸主机名/IPv4、`[IPv6]`、`[IPv6]:端口`，重启生效（`:930-1006`、`:3920-3934`） |
+| 令牌 | `zxmmtoken` | 空串表示不校验；可留空（空串写盘，启动时不发 `hello`），非空不能含空白或 `|`，config 模式回执打码，重启生效（`:3936-3950`） |
+| 重连间隔 | `zxmm.reconnect` | 单位分钟，`0` = 不自动重连（`Program.cs:155`、`:158`） |
 
-重连策略在 `ZxmmApi.cs:43-44`：断开后等配置的分钟数再试，一次失败只发一次连接，不并发重试。间隔为 0 时日志写 `[ZXMM] 重连间隔为 0,不自动重连;要重连执行控制台命令:zxmm connect`（`:237`）。手动重连命令 `zxmm connect` 会打断等待，立刻试一次（`:99-120`）。
+重连策略在 `ZxmmApi.cs:47-51`：断开后等配置的分钟数再试，一次失败只发一次连接，不并发重试。间隔为 0 时日志写 `[ZXMM] 重连间隔为 0,不自动重连;要重连执行控制台命令:zxmm connect`（`:238-241`）。手动重连命令 `zxmm connect` 会打断等待，立刻试一次（`:99-120`）。
 
-多台 MC 服的连接表在 `Data\ZXMMC.dat`，9 段：`Zxms\ZxmmRegistry.cs:58`、`:79-86`。
+多台 MC 服的连接表在 `Data\ZXMMC.dat`，9 段：`Zxms\ZxmmRegistry.cs:58`、`:79-86`。收到模组身份行后自动登记或更新：`ZxmmRegistry.RegisterFromIdentity`（`Zxms\ZxmmRegistry.cs:212-271`）。默认通道在 `CreateZxmmApi` 订阅 `ServerIdentified` 登记，host、port 取 `zxmmapi` 配置（`Program.cs:910-920`）；按登记表逐台建连的通道也订阅，host、port 取该登记项的 Host 与 Port（`Program.cs:1095-1106`）。同 Id 原地只改名称、Host、Port，保留 Token、ConsoleMode、RconHost、RconPort、RconPassword；新 Id 追加一项，Token 为空、ConsoleMode 为 0、RconHost 为空、RconPort 为 25575、RconPassword 为空。编号不大于 0、端口不在 1-65535、名称清洗后为空都丢弃；Host 为空取 127.0.0.1；字段里的 `|` 换成 `/`，换行换成空格。无变化不写盘、不打日志。
 
 ### 方法封装与调用点
 
@@ -121,22 +122,22 @@ ZXMS 听的 `czport` 在 `Program.cs:2303` 建服务端（传入网络守卫）�
 
 | 方法 | 封装 | ZXMS 是否调用 |
 |---|---|---|
-| `kick` | `:389` | 是，`Program.cs:690` |
-| `list` | `:436` | 未接线 |
-| `info` | `:445` | 未接线 |
-| `say` | `:459` | 未接线 |
-| `online` | `:452` | 未接线 |
-| `console` | `:470` | 是，`Zxms\ConsoleRouter.cs:149` |
-| `config` | `:478` | 是，`Zxms\ConsoleRouter.cs:156` |
-| `console.tap` | `:474` | 是，`Program.cs:876` |
-| `inv` | `:397` | 未接线（C# 名 `InventoryAsync`） |
-| `give` | `:409` | 未接线 |
-| `take` | `:426` | 未接线 |
-| `ping` | `:463` | 是，探活直呼 `CallAsync("ping")`（`:274`），不经 `PingAsync` |
+| `kick` | `:393` | 是，`Program.cs:687` |
+| `list` | `:484` | 未接线 |
+| `info` | `:493` | 未接线 |
+| `say` | `:507` | 未接线 |
+| `online` | `:500` | 未接线 |
+| `console` | `:518` | 是，`Zxms\ConsoleRouter.cs:149` |
+| `config` | `:526` | 是，`Zxms\ConsoleRouter.cs:156` |
+| `console.tap` | `:522` | 是，`Program.cs:885` |
+| `inv` | `:445` | 未接线（C# 名 `InventoryAsync`） |
+| `give` | `:457` | 未接线 |
+| `take` | `:474` | 未接线 |
+| `ping` | `:511` | 是，探活直呼 `CallAsync("ping")`（`:278`），不经 `PingAsync` |
 
-**方法都可用**：「未接线」指 ZXMS 侧当前没有调用方，不等于不能用，也不代表可以删；要用得先在 ZXMS 里补调用方。`PingAsync`（`:463`）本身也零调用，探活直呼的是 `CallAsync`。完整方法表见 [2.4 方法表](../zxmm/02-channel.md#s-2-4)。
+**方法都可用**：「未接线」指 ZXMS 侧当前没有调用方，不等于不能用，也不代表可以删；要用得先在 ZXMS 里补调用方。`PingAsync`（`:511`）本身也零调用，探活直呼的是 `CallAsync`。完整方法表见 [2.4 方法表](../zxmm/02-channel.md#s-2-4)。
 
-踢人不成功必须回 `err`，不能当成功：`KickAsync` 返回 `Ok=false` 表示人不在线或没连上（`:388` 注释）。
+踢人不成功必须回 `err`，不能当成功：`KickAsync` 返回 `Ok=false` 表示人不在线或没连上（`:393` 注释）。
 
 模组侧的监听、事件上报、主线程约束、配置项见 [模组通道](../zxmm/02-channel.md) 与 [模组事件](../zxmm/03-events.md)。
 

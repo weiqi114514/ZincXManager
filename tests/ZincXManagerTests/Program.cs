@@ -1311,6 +1311,11 @@ if (SuiteFilter.Want()) {
     await ZincXManagerTests.PluginDataSuite.RunAsync(results, Ws, DebugMs);
 }
 
+// ================= 套件 52:config 模式设置六键(zxmmapi / zxmmtoken / plugin.deadloop / chatport / chatsecret / netcontrolsecret,真起 ZXMS) =================
+if (SuiteFilter.Want()) {
+    await ZincXManagerTests.ConfigModeSixKeysSuite.RunAsync(results, Ws, DebugMs);
+}
+
 // ================= 汇总 =================
 Console.WriteLine();
 Console.WriteLine("================= 总表 =================");
@@ -1335,7 +1340,7 @@ return totalFail == 0 ? 0 : 1;
 internal static class SuiteFilter
 {
     /// <summary>套件总数(与 Program.cs 里的套件块数量一致)。</summary>
-    public const int TotalSuites = 51;
+    public const int TotalSuites = 52;
 
     private static HashSet<int>? _only;   // 选中的套件编号;null = 全跑
     private static int _cursor;           // 当前套件块序号,每调用一次 Want 前进一格

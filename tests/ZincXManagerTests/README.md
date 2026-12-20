@@ -1,6 +1,6 @@
 # ZXM 全量测试（ZincXManagerTests）
 
-> C# 写的命令行回归，共 51 个套件。通过 ProjectReference 引用同仓 Shared / Server / Generator，按需起真实 ZXMS、ZXMOS、ZXMC 进程，走真实协议。
+> C# 写的命令行回归，共 52 个套件。通过 ProjectReference 引用同仓 Shared / Server / Generator，按需起真实 ZXMS、ZXMOS、ZXMC 进程，走真实协议。
 
 ## 怎么跑
 
@@ -10,13 +10,13 @@
 4. 单套件：`dotnet run -c Debug --no-build -- --only 46`；子集：`dotnet run -c Debug --no-build -- --only 45,46,47`。
 5. 看总表末行「合计:通过 N / 失败 M　套件 K」。
 
-退出码（`Program.cs:21`、`:1330`）：
+退出码（`Program.cs:21`、`:1335`）：
 
 | 码 | 含义 |
 |---|---|
 | 0 | 全部通过 |
 | 1 | 至少一条失败（Fatal 也计一条） |
-| 2 | `--only` 参数缺失或套件号越界（`Program.cs:1358-1362`、`:1378-1382`、`:1385-1389`） |
+| 2 | `--only` 参数缺失或套件号越界（`Program.cs:21`、`:1363-1367`、`:1383-1394`） |
 
 前置条件：
 
@@ -28,10 +28,10 @@
 ## 套件注册约定
 
 - 套件号 = `Program.cs` 里 `if (SuiteFilter.Want())` 块的出现顺序，每块产出一条 `SuiteResult`。
-- `Want()` 不管执行与否都推进序号，子集编号不会串位（`Program.cs:1397-1401`）。
-- 新增套件块必须同步 `SuiteFilter.TotalSuites`（当前 51，`Program.cs:1338`）。漏改后果：`--only` 把它判成越界（`Program.cs:1378-1382`）。
+- `Want()` 不管执行与否都推进序号，子集编号不会串位（`Program.cs:1402-1406`）。
+- 新增套件块必须同步 `SuiteFilter.TotalSuites`（当前 52，`Program.cs:1343`）。`--only` 接受的套件号范围是 1 到 52；漏改后果：`--only` 把新套件判成越界（`Program.cs:1383-1386`）。
 - 套件显示名带编号前缀，便于总表和 `--only` 对照。
-- 子集运行会在总表前打印「（子集：第 N 套件）」（`Program.cs:1318`、`:1347`）。
+- 子集运行会在总表前打印「（子集：第 N 套件）」（`Program.cs:1323`、`:1352`）。
 
 ## 套件清单
 
@@ -87,7 +87,8 @@
 | 48 | ZFile 写入语义 | 段位边界、替换保真、编码、拒写；40 条，纯进程内 |
 | 49 | config 模式专属指令 | #help 列配置模式专属指令、#grouplist 逐行「组名 N个配置项」与 #list 一致、异常参数与退出；29 条，真起 ZXMS |
 | 50 | 网络安全 NetGuard | 黑白名单 / 地区 / 限额 / 聊天策略 / 控制口；真起进程 + 真 Socket，纯逻辑进程内 |
-| 51 | 插件数据与日志 | PluginLog / PluginData、API 边界、路径越界、并发、启动目录；159 条，纯进程内 + 真起 ZXMS |
+| 51 | 插件数据与日志 | PluginLog / PluginData、API 边界、路径越界、并发、启动目录；203 条，纯进程内 + 真起 ZXMS |
+| 52 | Config mode 六键设置 | 真起 ZXMS 走 `config` 模式设 `zxmmapi` / `zxmmtoken` / `plugin.deadloop` / `chatport` / `chatsecret` / `netcontrolsecret`，核对回执、落盘、元数据、打码与拒绝矩阵；重启后验连接与令牌；116 条，`ConfigModeSixKeysSuite.cs` |
 
 ## 基础设施（Infra.cs）
 
@@ -125,12 +126,12 @@
 - 异常路径：`#help extra` / `#grouplist extra` 回 Warning「用法:#help（不带参数）」「用法:#grouplist（不带参数）」且不打正文；`#grouplist` 尾随空格按无参处理，正文与正常调用逐字相同；`#nosuch` 回既有未知命令提示「[Command] 未知命令: #nosuch 输入 help 查看可用命令」；`#list 没有这个组名` 回「没有这个分组:没有这个组名（#list 看全部）」；`exitc` 退出，退出后两次 `#grouplist` 正文一致且与配置模式内一致；查询前后 config.ini 字节不变（共享读）。
 - 关模块+半加载进程：`msg` 与 `fn.plugin` 两组同时从 `#grouplist` 组名和 `#list` 组头消失；其余组序列 == 默认进程去掉 `msg`、`fn.plugin` 后逐项一致（`ConfigModeSuite.cs:294-309`）。
 - 29 条构成：默认进程 23 条 + 关模块+半加载进程 6 条。返工新增 3 条独立锚点断言（zxms 排序、config.ini 段序、`#list zxms`），删去 3 条重复断言（合计相等、掩码单独计数、默认含 msg / 关后不含），总数不变。
-- 未覆盖：无可见组时回「没有配置项」仅静态确认（`ConfigMode.cs:310`）；全程控制台指令，无 GUI 操作步骤。
+- 未覆盖：无可见组时回「没有配置项」仅静态确认（`ConfigMode.cs:313`）；全程控制台指令，无 GUI 操作步骤。
 
 ## 套件 50
 
-- 50 `NetGuardSuite`：网络安全线（黑白名单 / 地区 / 限额 / 聊天策略 / 控制口），290 条断言（运行期记录数，2026-12-19 全量实测）。
-- 文件：`NetGuardSuite.cs`（入口与纯逻辑段，514 行）、`NetGuardSuite.Startup.cs`（启动配置与迁移，683 行）、`NetGuardSuite.Zxms.cs`（真实 ZXMS 与聊天宿主，516 行）、`NetGuardSuite.Chat.cs`（独立聊天宿主，616 行）、`NetGuardKit.cs`（进程 / HTTP / 原始 TCP 辅助，237 行；独立 NetGuardKit，不依赖 `Infra.cs`）。
+- 50 `NetGuardSuite`：网络安全线（黑白名单 / 地区 / 限额 / 聊天策略 / 控制口），377 条断言（运行期记录数，2026-12-20 全量实测）。
+- 文件：`NetGuardSuite.cs`（入口与纯逻辑段，550 行）、`NetGuardSuite.Startup.cs`（启动配置与迁移，697 行）、`NetGuardSuite.Zxms.cs`（真实 ZXMS 与聊天宿主，520 行）、`NetGuardSuite.Chat.cs`（独立聊天宿主，716 行）、`NetGuardKit.cs`（进程 / HTTP / 原始 TCP 辅助，238 行；独立 NetGuardKit，不依赖 `Infra.cs`）。
 - 三条线（`NetGuardSuite.cs:10-15`）：正常与异常行为走真实进程、真实 Socket；纯逻辑（地区名单 / 地址归类 / 限额 / 策略 / 签名 / 存储 / 守卫）进程内直测；易用性量操作步数。只读被测对象，自起临时目录与临时端口，结束清理。
 - 纯逻辑段 `RunPureAsync`：249 个官方地区码、`cn, us` 规范化保序去重、非法码与空项拒绝、默认 `CN`；内网与公网地址边界、IPv4 映射 IPv6 归一；`NormalPayloadLimit` 10 MiB 与 `AutoBanPayloadLength` 200 MiB、`Classify` 边界（Allow / Disconnect / AutoBan）；`Packet` 头全大端与往返；策略判定、控制面签名、`NetConnect.dat` 存取、守卫发布与订阅。
 - 独立聊天宿主段（`NetGuardSuite.Chat.cs`）：正常启动与策略控制口 `/_net/health`、`/_net/policy`；控制口验签、格式、限额；聊天自身 HTTP 令牌鉴权不受 NetGuard 影响；拉黑回环后旧连接被 Abort、新连接被拒、控制口仍活；旧启动参数 / 缺密钥 / 缺国家库 / 端口冲突；地区配置 fail-closed 与 `--defer-policy` / 推送切换。
@@ -140,7 +141,7 @@
 
 ## 套件 51
 
-- 51 `PluginDataSuite`：验插件 API 的数据与日志面、启动目录。日志、API 边界、ctx 日志、PluginData 读写接口、路径边界与并发为纯进程内；启动目录由真起 ZXMS 的进程用例覆盖。159 条断言（Windows 运行期记录数；非 Windows 跳过尾点别名一条，为 158 条），文件 1059 行（`PluginDataSuite.cs`）。
+- 51 `PluginDataSuite`：验插件 API 的数据与日志面、启动目录。日志、API 边界、ctx 日志、PluginData 读写接口、路径边界与并发为纯进程内；启动目录由真起 ZXMS 的进程用例覆盖。203 条断言（Windows 运行期记录数；非 Windows 跳过尾点别名一条，为 202 条），文件 1111 行（`PluginDataSuite.cs`）。
 - 日志（`RunLogCases`）：`PluginLog` 写 `logs\plg\<id>\<id>-yyyy-MM-dd_HH-mm-ss.log`；构造不建目录、不提前给文件路径；首次写入后 `FilePath` 指向真实文件；行格式 `[等级] [时分秒] [类/线程] [<id>] 消息`（日志等级 Debug / Trace / Info / Warn / Error / Fatal，`Write` 的 Warning 记为 Warn）；同 id 多实例共用一个文件并追加；与主日志分写互不串；不同 id 分目录。
 - API 边界（`RunApiBoundaryCases`）：外部动态程序集调 `Logger.Log`、`Logger.EchoToConsole`、`PluginLog.Log` 必须编译失败，派生 `Logger` 调 `Emit` 报 CS0122；`PluginLog` 与 `PluginData` 的实例入口可用；`PluginLoadContext.IsHostAssembly` 与 `BuildLibMap` 排除 9 个宿主 / 契约程序集名（7 个友元 + 现行契约 + 旧契约名 `ZincXManager.PluginApi`），保留正常自定义库，含冒名 dll 的目录包可打开。
 - ctx 日志（`RunHostCtxLogCase`）：`PluginHost.TryEnter` 注入的 `ctx.Logger.Info` 与 `ctx.Log` 写同一份插件日志（行内类名分别为插件类与 `PluginHost`）；`ctx.Log(null)` 记 `(null)`；超长行按 `PluginHost.LogMaxChars` 截断并以省略号结尾；与直接 `new PluginLog(id)` 共享文件内容。
@@ -154,8 +155,20 @@
 - 根目录与启动（`RunRootLayoutCase`、`RunStartupProcessCases`）：`PluginDataStore.EnsureRoots` 建出 `Plugin\` 与 `Data\Plugin\`；插件配置路径仍为 `Config\<id>.ini`；真起 ZXMS 两次——模块开（端口 21960）与模块关（`modules=nav.friends,wd.bind,msg`，端口 21961）——均监听端口并输出「启动成功」，自动创建 `Plugin\` 与 `Data\Plugin\`。
 - 未覆盖：`Temp\.cache` 与 `Temp\.tools` 的实际落盘、不可写回退与告警由套件 35 覆盖，本套件不重复。
 
+## 套件 52
+
+- 52 `ConfigModeSixKeysSuite`：验 config 模式设置六键 `zxmmapi` / `zxmmtoken` / `plugin.deadloop` / `chatport` / `chatsecret` / `netcontrolsecret`，真起 ZXMS 发控制台命令并核对回执、落盘值与元数据。116 条，文件 1013 行（`ConfigModeSixKeysSuite.cs:22`、`:51-77`）。单跑 `--only 52` 实测 116 通过 / 0 失败（约 45 秒，含多次起 ZXMS；日志 `_qa\zxmmapi-config-test\sixkeys\only52-2.log`）。
+- 进程与端口：临时目录 `Ws\_zxt\config-sixkeys`，ZXMS 客户端接入端口 21841；首启聊天端口 23141，`zxmmapi` 先写旧值 `127.0.0.1:21971`（`ConfigModeSixKeysSuite.cs:24-32`、`:61-63`、`:761-770`）。P1 结束前写 `chatport 23144`、`zxmmapi 21200`（落盘 `127.0.0.1:21200`）、非空 `zxmmtoken`，P2/P3 重启读取；重启时假 ZXMM TCP 接收端绑 `127.0.0.1:21200`（`:539-559`、`:650-666`、`:947-1012`）。
+- P1 正常链路：六键启动后自动补全并带元数据；`config` 一次进入配置模式；`zxmmapi 21200` 回执与落盘为 `127.0.0.1:21200`，日志带「重启 ZXMS 后生效」（`:97-149`）。`zxmmapi` 接受矩阵 12 项：裸端口 `0080` → `127.0.0.1:80`、`1`、`65535`，`地址:端口`、主机名、IPv4、`[IPv6]`、`[IPv6]:port`；拒绝矩阵 22 项（含非法端口、裸 IPv6、方括号 IPv4、竖线、空格、超长主机名），拒绝时回设置失败、原值与文件字节不变（`:151-226`）。
+- 六键规则：`zxmmtoken` 可设非空，也可留空（回执「已设置为 空」、落盘 `zxmmtoken=`），拒空格与 `|`；`plugin.deadloop` 只接受 whole / enter，大小写不敏感并写小写；`chatport` 取 1 到 65535，重复设置只留一行最新值；`chatsecret` 至少 16 字符，`netcontrolsecret` 至少 32 字符，两者不能相同（互查拒绝）；所有成功写入保留 `&` 元数据（`:228-419`）。
+- 异常路径：缺参数的五个键回用法提示；只读键 `ozname` / `servercode` / `configver` 与不存在键仍拒绝且不改文件；`exitc` 后直接输设置命令不生效，重新 `config` 可继续；`config.ini.lock` 被占用时回设置失败并明说保存失败，等锁超时后返回（实测不短于 1.5 秒、小于 8 秒），文件字节不变、进程不崩，释放锁后重试成功；连发两条 `chatport` 两条回执都成功、最终值为第二条且文件单行（`:421-537`）。
+- 回执与打码：敏感键非空成功回执为 `******`，空 `zxmmtoken` 回「已设置为 空」；`#list` 六键显示规范化值与三个 `******`；令牌/密钥命令与 `#list` 的非回显输出、P1 磁盘日志（除 `[ConfigSet] > ` 输入回显行）不含 7 个敏感值明文；P2 启动输出不含令牌明文（`:561-643`、`:685-686`）。
+- 重启生效（P2/P3）：启动日志读出「专用通道地址:127.0.0.1:21200」，假 TCP 接收端收到连接；`zxmmtoken` 非空时收到 `hello|令牌`。P2 里再把令牌留空后 P3 重启不发 hello，日志为「令牌校验:关」；手工把 `plugin.deadloop` 写成 `bogus` 后 P3 启动告警「按 whole 使用」、配置表显示 whole，再设 `ENTER` 修正为 enter 并保留元数据（`:650-755`）。
+- 易用性观察：正常 `help` 列出 `config` 入口；按表中中文名「ZXMM 接口地址 21200」输入被当未知键（中文名含空格），只记录不阻断（`:111-114`、`:593-602`）。
+
 ## 回归基线
 
+2026-12-20 全量（六键修复合入后）：通过 3065 / 失败 1 / 套件 52 / 约 885 秒；唯一失败在套件 5「官方验证(证书/证明)」：`OfficialLicense.Sign` 抛 `[致命] InvalidCipherTextException: pad block corrupted`（`OfficialLicenseCases.cs:96`），属私钥口令环境红，与六键修复无关；套件 5 恢复后预计 3076 通过 / 0 失败 / 52 套件。日志 `_qa\zxmmapi-config-test\sixkeys\full-regression.log`（本地留存，`_qa\` 不入库）。
 2026-12-19 全量（两线合入后）：通过 2723 / 失败 0 / 套件 51 / EXIT 0 / 耗时未记录（日志无计时行）；日志 `_qa\sec-r2\final-full.txt`（本地留存，`_qa\` 不入库）。
 2026-12-18 23:06 全量（旧基线，返工后测试二进制）：通过 2274 / 失败 0 / 套件 49 / EXIT 0 / 约 9 分 25 秒。
 2026-12-13 20:57 全量（旧基线）：通过 2233 / 失败 0 / 套件 48 / EXIT 0 / 约 10 分钟。
@@ -168,8 +181,8 @@
 接入套件 46 / 47 / 48 之前的 45 套件基线（历史对照）：
 2026-12-11 21:29 全量：通过 2061 / 失败 0 / 套件 45 / EXIT 0 / 461.2 秒。
 
-当前基线：2723 通过 / 0 失败 / 51 套件（2026-12-19 实测，EXIT 0，耗时未记录）；以后以最近一次真实全量回归为准，别照抄旧数字。
-2233/48 与 2274/49 都是旧基线：2233/48 为 48 套件时的旧基线，2274/49 是接入套件 50 / 51 之前的最后一轮全量；并入后的全量数字以实跑为准。
+当前基线：3065 通过 / 1 失败 / 52 套件（2026-12-20 实测，约 885 秒；唯一失败为套件 5 私钥口令环境红，与本轮无关；套件 5 恢复后预计 3076 通过 / 0 失败 / 52 套件）；以后以最近一次真实全量回归为准，别照抄旧数字。
+2723/51、2274/49 与 2233/48 都是旧基线：2723/51 是接入套件 52 之前的最后一轮全量，2274/49 是接入套件 50 / 51 之前的最后一轮全量，2233/48 为 48 套件时的旧基线；并入后的全量数字以实跑为准。
 
 ## 踩过的坑（别重复）
 

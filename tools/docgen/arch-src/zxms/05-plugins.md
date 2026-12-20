@@ -62,7 +62,7 @@
 
 第 5 道门的细节：
 
-- 扫描范围由配置键 `plugin.deadloop` 决定，取 `whole` 或 `enter`：`Program.cs:314`、解析在 `:241-274`。
+- 扫描范围由配置键 `plugin.deadloop` 决定，取 `whole` 或 `enter`：`Program.cs:323`、解析在 `:254-269`。
 - `enter` 只扫入口方法体，`whole` 扫全文。
 - 线程体不在扫描范围：`PluginDeadLoopScan.cs:66`。
 - 命中的包不编译也不加载；唯一放行方式是在控制台执行 `plugins enable <id> -f`。

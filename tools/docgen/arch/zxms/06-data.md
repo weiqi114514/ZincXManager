@@ -8,13 +8,13 @@
 
 | 路径 | 内容 | 谁在用 |
 |---|---|---|
-| `config.ini` | 本服配置，35 个键（见本章 6.4） | `Program.cs:1688`、`:1900`、打开在 `:1707` |
+| `config.ini` | 本服配置，36 个键（见本章 6.4） | `Program.cs:2036-2041`（加载）、`:1825`（迁移入口）、打开在 `:1846` |
 | `countdataseparationkey.ini` | 键号→数据名对照表 | `Zxms\DataSeparation.cs:24` |
 | `Data\separation-state.ini` | 多服分离的迁移状态 | `Zxms\SeparationMigration.cs:19` |
 | `Data\SS-<服ID>\` | 分离后的每服数据目录 | `Zxms\SeparationMigration.cs:430` |
-| `Data\ZXMMC.dat` | ZXMM 连接表，9 段表头 | `Zxms\ZxmmRegistry.cs:58` |
+| `Data\ZXMMC.dat` | ZXMM 连接表，9 段表头；ZXMS 连上 ZXMM 收到身份行后自动登记或更新（同 Id 保留令牌与 RCON 配置，无变化不写盘） | `Zxms\ZxmmRegistry.cs:58`、`:212-271` |
 | `Data\chat\` | 聊天宿主数据目录 | `Chat\ChatStartup.cs:66` |
-| `NetConnect.dat`（进程当前工作目录） | 网络黑名单：手动加入与大包自动封禁同存一份，与账号封禁 `bans.json` 分开；不在 `Data\` 下，ZXMS 按当前工作目录解析绝对路径，聊天宿主启动时使用 ZXMS 传入的同一路径 | `Program.cs:281`、`:1879`、`Chat\ChatStartup.cs:70`、`Security\NetGuard\NetConnectStore.cs:37-40`、`:51-57`、`:115-129` |
+| `NetConnect.dat`（进程当前工作目录） | 网络黑名单：手动加入与大包自动封禁同存一份，与账号封禁 `bans.json` 分开；不在 `Data\` 下，ZXMS 按当前工作目录解析绝对路径，聊天宿主启动时使用 ZXMS 传入的同一路径 | `Program.cs:283`、`:2018`、`Chat\ChatStartup.cs:70`、`Security\NetGuard\NetConnectStore.cs:37-40`、`:51-57`、`:115-129` |
 | `Data\GeoLite2-Country.mmdb` | 离线国家库（GeoLite2 Country）。不是内嵌资源：构建时从 `Security\NetGuard\Data\` 复制到输出与发布目录的 `Data\`，运行时从磁盘读；缺失或损坏时拒绝公网连接 | `IpCountryDb.cs:19`、`:22-37`、`ZincXManagerShared.csproj:39-41` |
 | `Data\NOTICE-GeoLite2.txt` | 国家库许可说明，随构建复制到 `Data\` | `ZincXManagerShared.csproj:44-46` |
 | `Plugin\` | 插件包（zip 或目录），`.dis` 为关闭态；启动自动创建 | `Plugins\PluginRegistry.cs:26`、`:154`、`:165` |
@@ -23,9 +23,9 @@
 | `Temp\.cache` | 插件编译产物 | `Plugins\PluginCompiler.cs:171`、`:878-879` |
 | `Temp\.tools` | 契约程序集副本；不可写时回落到宿主目录（`AppContext.BaseDirectory`）并在主日志记 Warning `[plugin] Temp/.tools 不可写，改用宿主目录：…`，两处都不可用报 `E130` | `Plugins\PluginCompiler.cs:888`、`:895-906` |
 | `logs\plg\<id>\` | 插件日志，文件名 `<id>-<yyyy-MM-dd_HH-mm-ss>.log` | `Plugins\API\PluginLog.cs:20` |
-| `logs\MLog\` | 服务端日志，文件名 `ZXMS<yyyy-MM-dd_HH-mm-ss>.log` | `Program.cs:404` |
-| `logs\CClient\` | 客户端接入日志 | `Program.cs:411` |
-| `logs\Cmd\` | 控制台命令日志 | `Program.cs:412` |
+| `logs\MLog\` | 服务端日志，文件名 `ZXMS<yyyy-MM-dd_HH-mm-ss>.log` | `Program.cs:407` |
+| `logs\CClient\` | 客户端接入日志 | `Program.cs:414` |
+| `logs\Cmd\` | 控制台命令日志 | `Program.cs:415` |
 
 业务数据文件：
 
@@ -111,7 +111,7 @@
 | 范围 | 中文名后的 `%` | 取值约束，见下表 |
 | 说明 | 范围之后 | 一句提示，给人看 |
 
-- 中文名标记用 `&`，不用 `#`。`#` 与 `;` 只用于整行注释：`Program.cs:1642`。
+- 中文名标记用 `&`，不用 `#`。`#` 与 `;` 只用于整行注释：`Program.cs:1784`。
 - 元数据起点只认「行首或空白之后的 `&`」：`ZxmConfigSyntax.cs:174-183`。
 - 只写 `%范围` 不写中文名也认：`:206-219`。
 
@@ -135,30 +135,47 @@
 
 ### config 模式与配置指令
 
-- 启动时扫一次配置文件生成配置项列表，进 config 模式不再扫：`Command\ZxmsCommands.cs:283-293`（`config` 注册处）。
+- 启动时扫一次配置文件生成配置项列表，进 config 模式不再扫：`Command\ZxmsCommands.cs:281-293`（`config` 注册处），预热在 `:295`。
 - `#list` 打印全部配置项，`#list <分组名>` 只打印一组：`Command\ZxmsCommands.cs:296-302`。
-- 表格渲染在 `Command\ConfigMode.cs:325-372`：
+- 表格渲染在 `Command\ConfigMode.cs:328-375`：
 
 | 元素 | 形态 | 行 |
 |---|---|---|
-| 组头 | `---<组名>---` | `:353` |
-| 表头 | 中文名 16 列 / 键名 17 列 / 当前值 34 列 / 类型 18 列 / 说明 | `:354` |
-| 组尾 | `---<组名>-END---` | `:363` |
-| 敏感键 | 当前值显示 `******`；键表在 `:78-83` | `:359` |
+| 组头 | `---<组名>---` | `:356` |
+| 表头 | 中文名 16 列 / 键名 17 列 / 当前值 34 列 / 类型 18 列 / 说明 | `:357` |
+| 组尾 | `---<组名>-END---` | `:366` |
+| 敏感键 | 当前值显示 `******`；键表在 `:79-85` | `:362` |
 
-- 分组顺序：空组名归 `zxms`，组按 config.ini 段首次出现的行号排，`zxms` 固定最后：`Command\ConfigMode.cs:313-317`。
-- `#help` 列出配置模式四条专属指令，排版同正常 help：`Command\ZxmsCommands.cs:304-313`、`Command\ConfigMode.cs:23-41`、`:289-301`。四条依次为 `#grouplist`、`#help`、`#list`、`#list <分组名>`；首行「可用命令:」，两空格缩进，命令列补到 20 列，空行后是「输入 exitc 退出配置模式」。
-- `#grouplist` 逐行列出 `<组名> <数量>个配置项`：`Command\ZxmsCommands.cs:315-324`、`Command\ConfigMode.cs:303-311`。数量含只读项与敏感项；模块禁用或半加载的组整组隐藏（`:319-321`）；无可见组回「没有配置项」。
+- 分组顺序：空组名归 `zxms`，组按 config.ini 段首次出现的行号排，`zxms` 固定最后：`Command\ConfigMode.cs:316-320`。
+- `#help` 列出配置模式四条专属指令，排版同正常 help：`Command\ZxmsCommands.cs:304-313`、`Command\ConfigMode.cs:23-41`、`:293-304`。四条依次为 `#grouplist`、`#help`、`#list`、`#list <分组名>`；首行「可用命令:」，两空格缩进，命令列补到 20 列，空行后是「输入 exitc 退出配置模式」。
+- `#grouplist` 逐行列出 `<组名> <数量>个配置项`：`Command\ZxmsCommands.cs:315-324`、`Command\ConfigMode.cs:307-314`。数量含只读项与敏感项；模块禁用或半加载的组整组隐藏（筛选 `:309-311`，判定 `:323-324`）；无可见组回「没有配置项」。
 - `#help`、`#grouplist` 注册在全局命令表，正常命令模式也能用。带参数只回用法：`#help extra` 回 `[Warn] 用法:#help（不带参数）`，`#grouplist extra` 回 `[Warn] 用法:#grouplist（不带参数）`，不打正文（`Command\ZxmsCommands.cs:306-310`、`:317-321`）。插件配置模式（`config <插件ID>`）不支持四条 `#` 指令，按插件配置键处理（`:443-492`）。
-- 模块没开启的组不显示：`Command\ConfigMode.cs:342-345`。
-- 分组名写错：`没有这个分组:xxx（#list 看全部）`，见 `:329-335`。
-- 指定组被模块关掉：`分组 xxx 的模块没开启,现在不显示:#list 看全部`，见 `:366-369`。
+- 模块没开启的组不显示：`Command\ConfigMode.cs:345-348`。
+- 分组名写错：`没有这个分组:xxx（#list 看全部）`，见 `:332-338`。
+- 指定组被模块关掉：`分组 xxx 的模块没开启,现在不显示:#list 看全部`，见 `:369-372`。
 
 插件配置沿用同一套配置项规则，分组由插件开发者自定；上述四条 `#` 指令只在正常命令模式与全局配置模式可用，插件配置模式不支持。插件配置的落盘位置见 [第 5 章 5.7](./05-plugins.md#s-5-7)。
 
+### config 模式能设置哪些键
+
+- 除只读 3 键外的 33 键都可写（分组所属模块被禁用或半加载时整组改不了，`Command\ConfigMode.cs:235-239`）：32 键走 `SetConfigItem` 的 `switch (key.ToLowerInvariant())`（`Program.cs:3546`，case 标签 `:3548-4008`；成功返回空串、失败返回原因串，整段 `:3536-4033`）；`modules`（`Program.cs:296` 的 `ModuleRegistry.KeyModules`）由 `Command\ConfigMode.cs:256-261` 特判走 `SetModules`。`ConfigMode.Items` 从已加载的 config 表逐项取（`Command\ConfigMode.cs:100-120`），写进 config 表的键才找得到。本轮 d5bed2c 把原来缺的 6 个键补进表与 `SetConfigItem`：`zxmmapi`、`zxmmtoken`、`plugin.deadloop`、`chatport`、`chatsecret`、`netcontrolsecret`。
+- `ozname`、`servercode`、`configver` 是只读项（`Command\ConfigMode.cs:72-77`），输入后回「`{key}({cn})是只读项,不能改`」（`:222-226`）。表里没有注册的键名（如 `nosuchkey`）在 `Command\ConfigMode.cs:206-217` 就回「没有这个配置项:{name}(只能改表里已有的,不能新增;输入 exitc 退出后可看配置表)」；`SetConfigItem` 的 default 同为「没有这个配置项:{key}(不能新增)」（`Program.cs:4030-4031`）。
+- 设置成功立即写盘；回执取 `Program.ConfigValue` 的实际值后再输出（`Command\ConfigMode.cs:270-273`）：空值打「已设置为 空」；`SensitiveKeys` 里的 `oshash`、`chatsecret`、`netcontrolsecret`、`zxmmtoken`（`:79-85`）非空打 `******`；其它键打实际值。`[ConfigSet] >` 行的明文输入回显是既有行为，未改。
+- 六个补齐键写盘后都记「重启 ZXMS 后生效」，不热更新（`Program.cs:3920-4028`）。
+
+| 键 | 校验与写盘规则 |
+|---|---|
+| `zxmmapi` | 校验并归一化在 `IsValidZxmmApiAddress`（`Program.cs:930-1006`），case 在 `:3920-3934`。纯数字端口（如 `21200`）补成 `127.0.0.1:21200` 写盘；端口 1–65535，越界拒绝。`host:port`、裸主机名/IPv4、`[IPv6]`、`[IPv6]:端口` 按原值写盘（`host:port` 的端口是 1–65535 的纯数字，主机按 `HostText.IsHost` 判定，`HostText.cs:19-67`；方括号里只收 IPv6 字面量）。拒绝空串、含空白、`http://…`、`:21200`、`127.0.0.1:abc`、`a:b`、端口越界、裸 IPv6（`::1:21200`）、`[::1]x`；失败回「要填 地址:端口(如 127.0.0.1:21200)、主机名或只填端口」。省略端口时启动按 21200 连（`SplitZxmmApiAddress`，`:1009-1045`）。 |
+| `zxmmtoken` | 可留空（在 `AllowEmptyKeys` 里，`Command\ConfigMode.cs:64-70`）：空值写盘，启动时不发 `hello`（`Zxmm\ZxmmApi.cs:202-204`）。非空不能含空白或 `|`，否则回「令牌不能含空格或 | 符号」（`Program.cs:3936-3950`）。敏感键，回执打 `******`，清空回执显示「空」。 |
+| `plugin.deadloop` | 只收 `whole`、`enter`，不区分大小写，写盘转小写；其它值回「只能填 whole(全文扫)或 enter(只扫 Enter 方法体)」（`Program.cs:3952-3967`）。读取时空值取 `whole` 且不告警；非空非法值记 `Warn` 并取 `whole`（`ResolveDeadloopScope`，`:254-269`，仅 `value.Length > 0` 才告警，`:263-266`）。 |
+| `chatport` | 整数 1–65535，写成十进制文本；非整数或越界回「端口范围 1-65535」（`Program.cs:3969-3984`）。 |
+| `chatsecret` | 至少 16 个字符，否则回「至少 16 个字符」；不能与当前 `netcontrolsecret` 相同（当前值去首尾空白后按 Ordinal 比较），否则回「不能与控制口密钥相同，请换一个」（`Program.cs:3986-4006`）。敏感键，回执打码。 |
+| `netcontrolsecret` | 至少 32 个字符（`NetControlAuth.MinimumSecretLength`，`ZincXManagerShared\Security\NetGuard\NetControlAuth.cs:15`），否则回「至少 32 个字符」；不能与当前 `chatsecret` 相同（当前值去首尾空白后按 Ordinal 比较），否则回「不能与聊天密钥相同，请换一个」（`Program.cs:4008-4028`）。敏感键，回执打码。 |
+
+
 ## 6.4 配置键全表 {#s-6-4}
 
-35 个键，10 个组。定义在 `Program.cs:284-321`（数组声明在 `:284`，35 条在 `:286-320`），记录结构是 `ConfigSpec(Key, Group, Cn, Range, Note, DefaultValue)`（`:278`）。`net` 组的键名常量在 `Program.cs:280`，排在 `backgetcount`（`:301`）之后、`packetrate`（`:303`）之前，定义行是 `:302`。
+36 个键，10 个组。定义在 `Program.cs:286-324`（数组声明在 `:286`，36 条在 `:288-323`），记录结构是 `ConfigSpec(Key, Group, Cn, Range, Note, DefaultValue)`（`:280`）。`net` 组的键名常量在 `Program.cs:282`，排在 `backgetcount`（`:303`）之后、`packetrate`（`:305`）之前，定义行是 `:304`。
 
 | 组 | 键数 | 管什么 |
 |---|---|---|
@@ -168,7 +185,7 @@
 | `guard` | 5 | 速率、对端校验、强制更新 |
 | `machine` | 1 | 机器码必填 |
 | `bind` | 3 | 绑定上限、免确认 |
-| `account` | 3 | 每机账号上限、官方账号密文、聊天密钥 |
+| `account` | 4 | 每机账号上限、官方账号密文、聊天密钥、控制口密钥 |
 | `data` | 2 | 多服数据分离 |
 | `zxmm` | 3 | 模组通道 |
 | `fn.plugin` | 1 | 插件死循环检测 |
@@ -182,7 +199,7 @@
 | `connectOS` | 连接官方端 | `%0~1` | 启动时连 ZXMOS |
 | `czport` | 客户端端口 | `%1~65535` | 重启生效 |
 | `ozip` | 官方端地址 | `%string` | ZXMOS 的 IP 或域名 |
-| `ozport` | 官方端端口 | `%1~65535` | 说明为空（`Program.cs:291` 的 Note 为空串） |
+| `ozport` | 官方端端口 | `%1~65535` | 说明为空（`Program.cs:293` 的 Note 为空串） |
 | `osuser` | 官方账号名 | `%string/32c` | 本端在 ZXMOS 的账号 |
 | `squarename` | 广场名称 | `%string/24c` | 客户端广场卡片名 |
 | `modules` | 模块开关 | `%string` | 禁用名单；改完重启 |
@@ -207,12 +224,12 @@
 
 取值与生效规则（解析在 `AreaList.TryParse`，`AreaList.cs:24-48`；读取在 `NetPolicyBootstrap.Load`，`NetPolicyBootstrap.cs:19-71`）：
 
-- 新装：配置文件不存在时按规格建全表，`netconnectarea` 取默认值 `AreaList.DefaultCode` 即 `CN`（`AreaList.cs:7`、`Program.cs:302`、`:1783-1785`）。名单只收 ISO 3166-1 正式二字母码，转大写去重保序（`AreaList.cs:9-48`）。
-- 旧扁平配置升级：迁移时丢掉组外的旧 `netconnectarea` 值，在 `[net]` 段写空占位，不把旧值当允许名单（`Program.cs:1765-1766`、`:1791-1797`）。
-- 已有分组格式但缺这个键：启动补项写空占位，不写默认值（`Program.cs:1834-1837`）。
+- 新装：配置文件不存在时按规格建全表，`netconnectarea` 取默认值 `AreaList.DefaultCode` 即 `CN`（`AreaList.cs:7`、`Program.cs:304`、`:1917-1925`；新装按 `ConfigSpecs` 建全表，缺值取 `spec.DefaultValue`，见 `:1923`）。名单只收 ISO 3166-1 正式二字母码，转大写去重保序（`AreaList.cs:9-48`）。
+- 旧扁平配置升级：迁移时丢掉组外的旧 `netconnectarea` 值，在 `[net]` 段写空占位，不把旧值当允许名单（`Program.cs:1903-1905`、`:1930-1936`）。
+- 已有分组格式但缺这个键：启动补项写空占位，不写默认值（`Program.cs:1964`、`:1973-1976`）。
 - 空名单按配置无效处理，拒绝所有非内网连接；内网与回环放行，黑名单优先于一切放行（`NetConnectionPolicy.cs:82-96`、`NetPolicyBootstrap.cs:67-69`）。
-- 非法地区码（含空项、三字母码、非字母字符）：守卫记 Error `[网络] 连接地区配置无效：{原因} 已拒绝外网连接，请修正 config.ini 的 [net] netconnectarea 后重启。`，公网连接全部拒绝（`Program.cs:1861-1867`、`AreaList.cs:32-40`）。`[net]` 内重复的 `netconnectarea` 同样判无效（`NetPolicyBootstrap.cs:52-53`）。
-- 离线国家库缺失、打不开或类型不对：`IpCountryDb` 记 Warning `[网络] 国家库不可用：{原因}`（`IpCountryDb.cs:33-37`），守卫记 Error `[网络] 国家库不可用，拒绝公网连接：{路径}`（`Program.cs:1873-1877`）；查询阶段`DatabaseUnavailable` 严格拒绝。库损坏导致查询抛异常时记 `[网络] 查询国家库失败：{原因}` 并释放库，之后同样拒绝（`IpCountryDb.cs:47-64`）。
+- 非法地区码（含空项、三字母码、非字母字符）：守卫记 Error `[网络] 连接地区配置无效：{原因} 已拒绝外网连接，请修正 config.ini 的 [net] netconnectarea 后重启。`，公网连接全部拒绝（`Program.cs:2005`、`AreaList.cs:32-40`）。`[net]` 内重复的 `netconnectarea` 同样判无效（`NetPolicyBootstrap.cs:52-53`）。
+- 离线国家库缺失、打不开或类型不对：`IpCountryDb` 记 Warning `[网络] 国家库不可用：{原因}`（`IpCountryDb.cs:33-37`），守卫记 Error `[网络] 国家库不可用，拒绝公网连接：{路径}`（`Program.cs:2015`）；查询阶段`DatabaseUnavailable` 严格拒绝。库损坏导致查询抛异常时记 `[网络] 查询国家库失败：{原因}` 并释放库，之后同样拒绝（`IpCountryDb.cs:47-64`）。
 - 地区码不在名单：`CountryNotAllowed`；国家库里查不到记录：`UnknownLocation`；都拒绝（`NetConnectionPolicy.cs:92-95`）。
 
 ### guard 组（5）
@@ -239,13 +256,14 @@
 | `persistdays` | 免确认天数 | `%0~3650` | 0 = 不限期 |
 | `confirmalways` | 每次都要确认 | `%0~1` | 1 = 不看持久登录表 |
 
-### account 组（3）
+### account 组（4）
 
 | 键 | 中文名 | 范围 | 说明 |
 |---|---|---|---|
 | `account.maxper` | 每机账号上限 | `%0~65535` | 0 = 不限；改完重启 |
 | `oshash` | 官方账号密文 | `%hex` | 下次连接生效 |
 | `chatsecret` | 聊天密钥 | `%string` | 自动生成，不要乱改 |
+| `netcontrolsecret` | 控制口密钥 | `%string` | 自动生成，改完重启 |
 
 ### data 组（2）
 
@@ -258,8 +276,8 @@
 
 | 键 | 中文名 | 范围 | 说明 |
 |---|---|---|---|
-| `zxmmapi` | ZXMM 接口地址 | `%string` | 默认 `127.0.0.1:21200` |
-| `zxmmtoken` | ZXMM 令牌 | `%string` | 与模组侧一致 |
+| `zxmmapi` | ZXMM 接口地址 | `%string` | 说明为空（`Program.cs:320` 的 Note 为空串）；未配置时按默认 `127.0.0.1:21200`（`:146`、`:3525`） |
+| `zxmmtoken` | ZXMM 令牌 | `%string` | 说明为空（`Program.cs:321` 的 Note 为空串）；可留空，空串启动时不发 `hello` |
 | `zxmm.reconnect` | 重连间隔（分钟） | `%0~25565` | 0 = 不自动重连 |
 
 ### fn.plugin 组（1）
@@ -268,7 +286,7 @@
 |---|---|---|---|
 | `plugin.deadloop` | 死循环检测范围 | `%string/16c` | `whole` = 全文扫；`enter` = 只扫 `Enter` 方法体 |
 
-`plugin.deadloop` 的取值解析在 `Program.cs:242-275`。写错时按 `whole` 使用，并告警 `[配置] plugin.deadloop 值无效，按 whole 使用`。
+`plugin.deadloop` 的取值解析在 `Program.cs:254-269`（`ResolveDeadloopScope`）。不区分大小写；config 模式写盘时转小写并只收 `whole`、`enter`（`SetConfigItem` 在 `:3952-3967`）。读取时空值取 `whole` 且不告警；非空非法值记 `Warn` 并取 `whole`（`:263-266`）。
 
 配置里有重复键时拒绝启动：
 
@@ -276,9 +294,9 @@
 [CONFIG]配置里有重复的键 {key}(第 {a} 行与第 {b} 行),拒绝加载:删掉其中一行再启动
 ```
 
-见 `Program.cs:1617-1634`，随后退出进程。
+见 `Program.cs:1756-1772`，随后退出进程。
 
-`netconnectarea` 不在通用重复键检查内（`Program.cs:1619-1620` 把它排除），它的重复由 `[net]` 分组解析单独判为无效（`NetPolicyBootstrap.cs:52-53`），结果是拒绝公网而不是拒绝启动。
+`netconnectarea` 不在通用重复键检查内（`Program.cs:1758-1759` 把它排除），它的重复由 `[net]` 分组解析单独判为无效（`NetPolicyBootstrap.cs:52-53`），结果是拒绝公网而不是拒绝启动。
 
 ## 6.5 多服分离 {#s-6-5}
 
@@ -300,23 +318,24 @@
 | 缺项自动补 | 启动时问一次并写回 | 当次启动 |
 | `config` 模式改一项 | 改完立即写盘 | 能立刻生效的立刻生效 |
 | `config` 模式改 `netconnectarea` | 校验 → 写 `config.ini` → 回读 → 替换守卫策略 → 推送聊天宿主 | 当场 |
+| `config` 模式改六个补齐键（`zxmmapi`、`zxmmtoken`、`plugin.deadloop`、`chatport`、`chatsecret`、`netcontrolsecret`） | 校验通过后立即写 `config.ini`（`SetConfigItem`，`Program.cs:3920-4028`） | 重启 ZXMS 后生效，不热更新 |
 | `module on/off/half/full` | 只改 `config.ini` | 重启后 |
 | 插件文件名变化 | 命令当场处理 | 当场 |
 
-`netconnectarea` 热改链路（`Program.cs:3403-3423`，配置模式调用 `SetConfigItem`）：
+`netconnectarea` 热改链路（`Program.cs:3548-3568`，配置模式调用 `SetConfigItem`）：
 
-1. 用 `AreaList.TryParse` 校验并规范化；非法直接返回错误文案，不写盘（`:3404`）。
-2. 守卫未启动回「网络守卫未启动，启动后重试」（`:3405`）。
-3. 同名键只要不在 `[net]` 组就拒绝，回「连接地区不在 [net]，请修正配置后重启」；避免 ZFile 按全文件匹配改到组外同名键（`:3407-3411`）。
-4. 写盘失败回「保存连接地区失败，请检查写入权限」（`:3414-3415`）。
-5. 写完用 `NetPolicyBootstrap.Load` 回读；回读无效或与刚写的名单不一致，回「连接地区未生效，请检查 [net] 配置」，不宣称生效（`:3417-3419`）。
-6. 回读一致才调 `guard.ReplaceAreas` 替换策略，记 `[网络] 连接地区已更新：{名单}`，返回成功（`:3421-3423`）。策略变更经 `PolicyChanged` 事件交给聊天策略客户端重推（`NetGuardService.cs:37-42`、`:93-123`、`ChatStartup.cs:88-90`）。
+1. 用 `AreaList.TryParse` 校验并规范化；非法直接返回错误文案，不写盘（`:3549`）。
+2. 守卫未启动回「网络守卫未启动，启动后重试」（`:3550`）。
+3. 同名键只要不在 `[net]` 组就拒绝，回「连接地区不在 [net]，请修正配置后重启」；避免 ZFile 按全文件匹配改到组外同名键（`:3552-3556`）。
+4. 写盘失败回「保存连接地区失败，请检查写入权限」（`:3559-3560`）。
+5. 写完用 `NetPolicyBootstrap.Load` 回读；回读无效或与刚写的名单不一致，回「连接地区未生效，请检查 [net] 配置」，不宣称生效（`:3562-3564`）。
+6. 回读一致才调 `guard.ReplaceAreas` 替换策略，记 `[网络] 连接地区已更新：{名单}`，返回成功（`:3566-3568`）。策略变更经 `PolicyChanged` 事件交给聊天策略客户端重推（`NetGuardService.cs:39-40`、`:185-190`；订阅在 `Program.cs:2019`，推送在 `Chat\ChatStartup.cs:91-96`）。
 
 三条落地规则：
 
 1. 手工改配置文件必须先停进程。`ZFile` 把文件整份读进内存（`:572`），写盘是整份回写（`:1295-1307`）。运行期手改会被下一次回写覆盖。
-2. 端口与模块开关改完要重启。`czport` 的说明写「重启生效」，`modules` 写「改完重启」：`Program.cs:289`、`:294`。
-3. `account.maxper` 改完要重启：`Program.cs:310`。登录与注册各有一处判定，文案分别是 `MachineQuota.LoginDenied` 与 `MachineQuota.RegisterDenied`（`Program.cs:1456`、`Program.ModuleHandlers.cs:161`）。
+2. 端口与模块开关改完要重启。`czport` 的说明写「重启生效」，`modules` 写「改完重启」：`Program.cs:291`、`:296`。
+3. `account.maxper` 改完要重启：`Program.cs:312`。登录与注册各有一处判定，文案分别是 `MachineQuota.LoginDenied` 与 `MachineQuota.RegisterDenied`（`Program.cs:1595`、`Program.ModuleHandlers.cs:161-165`）。
 
 插件配置文件另走一套：整份读进内存，写盘先落 `.tmp` 再改名：`Plugins\PluginConfigStore.cs:12`。
 

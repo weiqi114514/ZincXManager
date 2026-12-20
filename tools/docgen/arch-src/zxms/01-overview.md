@@ -45,11 +45,11 @@ ZXMM 模组不属于这一层。它只上报事件、只执行被调用的方法
 
 21000 的默认值是 21000（`Program.cs:169`），监听地址是 `IPAddress.Any`（`Program.cs:2303`），启动日志写 `0.0.0.0:{czport}`（`Program.cs:2384`）。
 
-21200 由模组监听，ZXMS 是发起方。默认目标 `127.0.0.1:21200`（`Program.cs:144`、`ZxmmApi.cs:86`），键名 `zxmmapi`。
+21200 由模组监听，ZXMS 是发起方。默认目标 `127.0.0.1:21200`（`Program.cs:146`、`ZxmmApi.cs:90`），键名 `zxmmapi`；`config` 模式可改，写盘后重启 ZXMS 生效。
 
 21300 的默认值来自偏移：`czport` 加 300（`ChatStartup.cs:36` 的 `ChatPortOffset`）。聊天宿主先看 `chatport`，值在 1 到 65535 之间就用它；缺失或非法时按偏移算并写回配置（`ChatStartup.cs:113-130`，写回在 `:127`），偏移结果超过 65535 时取 65235（`:123-126`）。
 
-21301 是聊天回环控制口。`ChatHostRunner` 未显式收到控制端口时取 `port + 1`，`port` 不小于 65535 时取 65534（`ChatHostRunner.cs:79`）；聊天宿主自己的默认值同样如此（`ZincXManagerChat\Program.cs:53`），且拒绝控制端口等于聊天端口（`:70-74`）。控制口只绑 `IPAddress.Loopback`，聊天口绑 `IPAddress.Any`（`:122-123`）。自定义 `chatport` 时，`chatport` 与控制口都要能监听：ZXMS 拉起后探活控制口，未通过即报 `聊天宿主控制端口 {ControlPort} 未通过探活` 并停掉宿主（`ChatHostRunner.cs:139-150`、`ChatStartup.cs:69-74`）。
+21301 是聊天回环控制口。`ChatHostRunner` 未显式收到控制端口时取 `port + 1`，`port` 不小于 65535 时取 65534（`ChatHostRunner.cs:88`）；聊天宿主自己的默认值同样如此（`ZincXManagerChat\Program.cs:53`），且拒绝控制端口等于聊天端口（`:70-74`）。控制口只绑 `IPAddress.Loopback`，聊天口绑 `IPAddress.Any`（`:122-123`）。自定义 `chatport` 时，`chatport` 与控制口都要能监听：ZXMS 拉起后探活控制口，未通过即报 `聊天宿主控制端口 {ControlPort} 未通过探活` 并停掉宿主（`ChatHostRunner.cs:139-150`、`ChatStartup.cs:69-74`）。
 
 25575 是 MC 默认 RCON 端口，写在每台服的一行里（`ZxmmRegistry.cs:64`）。控制台模式 1 才用 RCON，模式 0 走 ZXMM 桥接（`ConsoleRouter.cs:12`、`ConsoleRouter.cs:137`）。
 
