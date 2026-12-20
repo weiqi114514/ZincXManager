@@ -467,9 +467,11 @@ public partial class OobeViewModel : ViewModelBase, IDisposable
         var proof = ZincXManagerShared.Account.LoginProof.Compute(hash, nonce);
         // 最后一段是本端版本号:服务端开了强制更新时会拿它判断要不要拒登录 / 踢下线
         var version = ZincXManagerClient.Services.UpdateService.CurrentVersion;
-        var payload = register
+        var legacyPayload = register
             ? $"{UserName.Trim()}|{hash}|{MachineCode.ValueForLogin}|{nonce}|{proof}|{version}"
             : $"{UserName.Trim()}|{hash}|{Level}|{side}|{MachineCode.ValueForLogin}||{nonce}|{proof}|{version}|0";
+        // OOS 直连 ZXMOS,不附新设备身份;本地 ZXMS 才在旧字段后追加带来源的信封。
+        var payload = Mode == "OOS" ? legacyPayload : DeviceIdentity.AppendToPayload(legacyPayload);
 
         if (!await _connect.SendAsync(type, payload))
         {

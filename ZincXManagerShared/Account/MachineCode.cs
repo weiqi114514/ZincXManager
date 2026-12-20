@@ -82,7 +82,7 @@ public static class MachineCode
     /// 取不到返回 null。
     /// </summary>
     [SupportedOSPlatform("windows")]
-    private static byte[]? ReadSmbiosTable()
+    internal static byte[]? ReadSmbiosTable()
     {
         try
         {
@@ -147,7 +147,7 @@ public static class MachineCode
     }
 
     /// <summary>从字符串集起点跳过整段,返回下一个结构的偏移;越界返回 -1。</summary>
-    private static int SkipSmbiosStructure(byte[] table, int stringStart)
+    internal static int SkipSmbiosStructure(byte[] table, int stringStart)
     {
         if (stringStart >= table.Length) return -1;
 
@@ -197,7 +197,7 @@ public static class MachineCode
         => ReadFirstLine("/sys/class/dmi/id/board_serial") ?? ReadFirstLine("/sys/class/dmi/id/product_serial");
 
     /// <summary>读一个文本文件的首行内容(已去首尾空白);不存在、读不到、内容为空都返回 null。</summary>
-    private static string? ReadFirstLine(string path)
+    internal static string? ReadFirstLine(string path)
     {
         try
         {
@@ -241,7 +241,7 @@ public static class MachineCode
     }
 
     /// <summary>跑一个只读子进程取标准输出;5 秒没结束就当取不到(杀掉子进程)。</summary>
-    private static string? RunCommand(string fileName, string arguments)
+    internal static string? RunCommand(string fileName, string arguments)
     {
         try
         {
