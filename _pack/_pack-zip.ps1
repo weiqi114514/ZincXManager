@@ -21,7 +21,8 @@ param(
     [int]$WaitMinutes = 10,
     [string]$OutRoot,      # 产物目录，默认 <脚本目录>\out
     [string]$FastRoot,     # 解包镜像目录，默认 <脚本目录>\Fastout
-    [string]$WorkRoot      # 中间物目录，默认 <脚本目录>\.work
+    [string]$WorkRoot,     # 中间物目录，默认 <脚本目录>\.work
+    [string]$RcodesignPath = '/home/exit/codesign/apple-codesign-0.29.0-x86_64-unknown-linux-musl/rcodesign'
 )
 
 . (Join-Path $PSScriptRoot '_pack-common.ps1')
@@ -70,9 +71,9 @@ function Add-ZxmsRuntimeLib {
     Ok "引用集 $($dlls.Count) 个 dll -> lib\"
 }
 
-# macOS 客户端落成 .app（与桌面「产物」一致），可选 WSL 里 rcodesign ad-hoc 签名
+# macOS 客户端落成 .app（与桌面「产物」一致）；只组装，签名由 Invoke-MacAdhocSign 负责
 function New-MacBundle {
-    param([string]$PublishDir, [string]$WorkDir, [string]$Version, [switch]$NoSign)
+    param([string]$PublishDir, [string]$WorkDir, [string]$Version)
 
     if (Test-Path $WorkDir) { Remove-Item $WorkDir -Recurse -Force }
     $bundle = Join-Path $WorkDir 'ZincXManager.app'
@@ -103,34 +104,286 @@ function New-MacBundle {
 "@
     [IO.File]::WriteAllText((Join-Path $contents 'Info.plist'), $plist, (New-Object System.Text.UTF8Encoding($false)))
     [IO.File]::WriteAllText((Join-Path $contents 'PkgInfo'), 'APPL????', (New-Object System.Text.UTF8Encoding($false)))
-
-    if ($NoSign) { Warn "mac 包未签名（-NoSign）"; return $bundle }
-    $wsl = Get-Command wsl -ErrorAction SilentlyContinue
-    if (-not $wsl) { Warn '本机没有 wsl，mac 包未签名'; return $bundle }
-
-    $rc = '/home/exit/codesign/apple-codesign-0.29.0-x86_64-unknown-linux-musl/rcodesign'
-    $probe = & wsl -e bash -lc "test -x $rc && echo yes || echo no" 2>$null
-    if (($probe | Out-String).Trim() -ne 'yes') { Warn "WSL 里没有 rcodesign，mac 包未签名"; return $bundle }
-
-    # /mnt/e 是 drvfs，chmod 无效；必须在 WSL 原生盘上签名
-    $wslWork = "/tmp/zxm-pack-$([guid]::NewGuid().ToString('N').Substring(0,8))"
-    $winPath = (Resolve-Path $bundle).Path
-    $drive = $winPath.Substring(0, 1).ToLower()
-    $wslSrc = "/mnt/$drive" + ($winPath.Substring(2) -replace '\\', '/')
-    & wsl -e bash -lc "rm -rf $wslWork && mkdir -p $wslWork && cp -a '$wslSrc' $wslWork/ && chmod -R u+rwX,go+rX $wslWork/ZincXManager.app && $rc sign $wslWork/ZincXManager.app >/dev/null 2>&1; test -f $wslWork/ZincXManager.app/Contents/_CodeSignature/CodeResources && echo SIGNED" 2>&1 | Out-Null
-    $sig = & wsl -e bash -lc "test -f $wslWork/ZincXManager.app/Contents/_CodeSignature/CodeResources && echo SIGNED || echo NOSIG" 2>$null
-    if (($sig | Out-String).Trim() -ne 'SIGNED') { Warn 'rcodesign 未产出 CodeResources，mac 包按未签名交付'; return $bundle }
-
-    Remove-Item $bundle -Recurse -Force
-    $wslParent = $wslSrc -replace '/ZincXManager\.app$', ''
-    & wsl -e bash -lc "cp -a $wslWork/ZincXManager.app '$wslParent/'" 2>&1 | Out-Null
-    & wsl -e bash -lc "rm -rf $wslWork" 2>&1 | Out-Null
-    if (-not (Test-Path (Join-Path $bundle 'Contents\_CodeSignature\CodeResources'))) {
-        Warn '签名结果没回写到本地，mac 包按未签名交付'
-        return $bundle
-    }
-    Ok 'mac 包已 ad-hoc 签名'
     return $bundle
+}
+
+# ---------------- macOS Ad-hoc 签名 ----------------
+# 任何一步失败都抛错，不降级为 Warn；签名与自检都在 WSL 原生盘上的副本做，通过后才回拷。
+$script:MachOScanPy = @'
+import os, sys, struct, json
+
+THIN = (0xFEEDFACE, 0xFEEDFACF, 0xCEFAEDFE, 0xCFFAEDFE)
+FAT_BIG = (0xCAFEBABE, 0xCAFEBABF)
+FAT_LITTLE = (0xBEBAFECA, 0xBFBAFECA)
+
+
+def macho_slices(full):
+    if os.path.islink(full) or not os.path.isfile(full):
+        return None
+    try:
+        size = os.path.getsize(full)
+        if size < 4:
+            return None
+        with open(full, 'rb') as f:
+            head = f.read(8)
+            magic = struct.unpack('>I', head[:4])[0]
+            if magic in THIN:
+                return magic, 1
+            if magic not in FAT_BIG and magic not in FAT_LITTLE:
+                return None
+            if len(head) < 8:
+                return None
+            endian = '>' if magic in FAT_BIG else '<'
+            count = struct.unpack(endian + 'I', head[4:8])[0]
+            if count < 1 or count > 64:
+                return None
+            is64 = magic in (0xCAFEBABF, 0xBFBAFECA)
+            entry_size = 32 if is64 else 20
+            header_size = 8 + count * entry_size
+            if size < header_size:
+                return None
+            for i in range(count):
+                f.seek(8 + i * entry_size)
+                raw = f.read(entry_size)
+                if is64:
+                    _, _, offset, length, _, _ = struct.unpack(endian + 'IIQQII', raw)
+                else:
+                    _, _, offset, length, _ = struct.unpack(endian + 'IIIII', raw)
+                if length <= 0 or offset < header_size or offset + length > size:
+                    return None
+                f.seek(offset)
+                slice_magic = struct.unpack('>I', f.read(4))[0]
+                if slice_magic not in THIN:
+                    return None
+            return magic, count
+    except (OSError, struct.error):
+        return None
+
+
+def main():
+    root = sys.argv[1]
+    found = []
+    if os.path.islink(root):
+        pass
+    elif os.path.isfile(root):
+        r = macho_slices(root)
+        if r:
+            found.append({'path': '.', 'slices': r[1], 'magic': '%08x' % r[0]})
+    elif os.path.isdir(root):
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(d for d in dirnames if not os.path.islink(os.path.join(dirpath, d)))
+            for name in sorted(filenames):
+                full = os.path.join(dirpath, name)
+                if os.path.islink(full):
+                    continue
+                r = macho_slices(full)
+                if r:
+                    rel = os.path.relpath(full, root).replace(os.sep, '/')
+                    found.append({'path': rel, 'slices': r[1], 'magic': '%08x' % r[0]})
+    else:
+        sys.stderr.write('not found: %s\n' % root)
+        sys.exit(2)
+    print(json.dumps(found))
+
+
+main()
+'@
+
+# wsl.exe -d <distro> -- <FilePath> <Arguments...>，不经过 shell，参数原样传递
+function Invoke-WslCapture {
+    param(
+        [Parameter(Mandatory)][string]$FilePath,
+        [string[]]$Arguments = @()
+    )
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = 'wsl.exe'
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    $psi.CreateNoWindow = $true
+    $psi.ArgumentList.Add('-d')
+    $psi.ArgumentList.Add((Get-WslDistro))
+    $psi.ArgumentList.Add('--')
+    $psi.ArgumentList.Add($FilePath)
+    foreach ($a in $Arguments) { $psi.ArgumentList.Add([string]$a) }
+    $p = [System.Diagnostics.Process]::Start($psi)
+    try {
+        $outTask = $p.StandardOutput.ReadToEndAsync()
+        $errTask = $p.StandardError.ReadToEndAsync()
+        $p.WaitForExit()
+        $stdout = $outTask.GetAwaiter().GetResult()
+        $stderr = $errTask.GetAwaiter().GetResult()
+        $code = $p.ExitCode
+    } finally { $p.Dispose() }
+    return [pscustomobject]@{ ExitCode = $code; Stdout = $stdout; Stderr = $stderr }
+}
+
+function Assert-MacSignTool {
+    param([string]$RcodesignPath = $script:RcodesignPath)
+    if ($NoSign) { return }
+    if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
+        throw '找不到命令 wsl.exe，无法调用 rcodesign 做 macOS Ad-hoc 签名；确需未签名产物请显式加 -NoSign'
+    }
+    $distro = Get-WslDistro
+    $chk = Invoke-WslCapture -FilePath 'test' -Arguments @('-x', $RcodesignPath)
+    if ($chk.ExitCode -ne 0) {
+        throw "WSL($distro) 里找不到可执行的 rcodesign：$RcodesignPath（test -x exit=$($chk.ExitCode)）"
+    }
+    $ver = Invoke-WslCapture -FilePath $RcodesignPath -Arguments @('--version')
+    if ($ver.ExitCode -ne 0) {
+        $detail = (($ver.Stdout + "`n" + $ver.Stderr).Trim() -split "`n" | Select-Object -Last 5) -join ' '
+        throw "rcodesign --version 失败：$RcodesignPath（exit=$($ver.ExitCode)）：$detail"
+    }
+    $v = ($ver.Stdout.Trim() -split "`n" | Select-Object -First 1)
+    Ok "macOS 签名工具就绪：$v（$RcodesignPath）"
+}
+
+function Invoke-WslRcodesign {
+    param(
+        [Parameter(Mandatory)][string]$RcodesignPath,
+        [Parameter(Mandatory)][string[]]$Arguments
+    )
+    $r = Invoke-WslCapture -FilePath $RcodesignPath -Arguments $Arguments
+    $text = ($r.Stdout + "`n" + $r.Stderr).Trim()
+    if ($r.ExitCode -ne 0) {
+        $tail = (($text -split "`n") | Select-Object -Last 12) -join "`n"
+        throw "rcodesign $($Arguments -join ' ') 失败（exit=$($r.ExitCode)）：$tail"
+    }
+    return [pscustomobject]@{ ExitCode = $r.ExitCode; Stdout = $r.Stdout; Stderr = $r.Stderr; Text = $text }
+}
+
+function Get-MacMachOList {
+    param([Parameter(Mandatory)][string]$Path)
+    $isWsl = $Path.StartsWith('/')
+    if ($isWsl) {
+        $wslRoot = $Path.TrimEnd('/')
+        $winRoot = $null
+    } else {
+        if (-not (Test-Path -LiteralPath $Path)) { throw "路径不存在：$Path" }
+        $winRoot = (Resolve-Path -LiteralPath $Path).Path
+        $wslRoot = To-WslPath $winRoot
+    }
+    $pyWin = Join-Path $script:WorkRoot 'tmp\zxm-macho-scan.py'
+    $pyDir = Split-Path $pyWin -Parent
+    if (-not (Test-Path -LiteralPath $pyDir)) { New-Item -ItemType Directory -Path $pyDir -Force | Out-Null }
+    [IO.File]::WriteAllText($pyWin, $script:MachOScanPy, (New-Object System.Text.UTF8Encoding($false)))
+    $r = Invoke-WslCapture -FilePath 'python3' -Arguments @((To-WslPath $pyWin), $wslRoot)
+    if ($r.ExitCode -ne 0) {
+        throw "扫描 Mach-O 失败（exit=$($r.ExitCode)）：$((($r.Stderr + ' ' + $r.Stdout).Trim()))"
+    }
+    $json = $r.Stdout.Trim()
+    if (-not $json) { throw "扫描 Mach-O 没有输出：$Path" }
+    $items = @($json | ConvertFrom-Json)
+    $out = foreach ($it in $items) {
+        $rel = [string]$it.path
+        $full = if ($rel -eq '.') { if ($isWsl) { $wslRoot } else { $winRoot } } else { if ($isWsl) { "$wslRoot/$rel" } else { Join-Path $winRoot ($rel -replace '/', '\') } }
+        [pscustomobject]@{
+            RelativePath = $rel
+            Slices       = [int]$it.slices
+            Magic        = [string]$it.magic
+            WslPath      = if ($isWsl) { $full } else { To-WslPath $full }
+            WindowsPath  = if ($isWsl) { $null } else { $full }
+        }
+    }
+    return @($out)
+}
+
+function Test-MacAdhocSignature {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][ValidateSet('Bundle', 'Binary')][string]$Kind,
+        [string]$RcodesignPath = $script:RcodesignPath
+    )
+    $isWsl = $Path.StartsWith('/')
+    if ($Kind -eq 'Bundle') {
+        if ($isWsl) {
+            $cr = "$($Path.TrimEnd('/'))/Contents/_CodeSignature/CodeResources"
+            $chk = Invoke-WslCapture -FilePath 'test' -Arguments @('-s', $cr)
+            if ($chk.ExitCode -ne 0) { throw "bundle 缺少签名文件或为空：Contents/_CodeSignature/CodeResources（$Path）" }
+        } else {
+            $cr = Join-Path $Path 'Contents\_CodeSignature\CodeResources'
+            if (-not (Test-Path -LiteralPath $cr)) { throw "bundle 缺少签名文件：Contents/_CodeSignature/CodeResources（$Path）" }
+            if ((Get-Item -LiteralPath $cr).Length -le 0) { throw "bundle 的 CodeResources 为空（$Path）" }
+        }
+    }
+    $list = @(Get-MacMachOList -Path $Path)
+    if ($list.Count -eq 0) { throw "没有找到 Mach-O 文件：$Path" }
+    foreach ($m in $list) {
+        $sig = Invoke-WslRcodesign -RcodesignPath $RcodesignPath -Arguments @('print-signature-info', $m.WslPath)
+        $text = $sig.Text
+        if ($text -cmatch 'CMS error|Error:') {
+            $hit = ($text -split "`n" | Where-Object { $_ -cmatch 'CMS error|Error:' } | Select-Object -First 1)
+            throw "签名校验失败：$($m.RelativePath) 输出含错误：$($hit.Trim())"
+        }
+        $hits = ([regex]::Matches($text, [regex]::Escape('CodeSignatureFlags(ADHOC)'))).Count
+        if ($hits -ne $m.Slices) {
+            throw "签名校验失败：$($m.RelativePath) 有 $($m.Slices) 个切片，ADHOC 标记出现 $hits 次"
+        }
+    }
+    return $list
+}
+
+function Invoke-MacAdhocSign {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][ValidateSet('Bundle', 'Binary')][string]$Kind,
+        [string]$RcodesignPath = $script:RcodesignPath
+    )
+    if ($Path.StartsWith('/')) { throw "Invoke-MacAdhocSign 只接受 Windows 路径：$Path" }
+    if (-not (Test-Path -LiteralPath $Path)) { throw "签名目标不存在：$Path" }
+    $winPath = (Resolve-Path -LiteralPath $Path).Path
+    $wslSrc = To-WslPath $winPath
+    $leaf = Split-Path $winPath -Leaf
+
+    $srcList = @(Get-MacMachOList -Path $winPath)
+    if ($Kind -eq 'Bundle') {
+        $required = @('Contents/MacOS/ZincXManagerClient', 'Contents/MacOS/libAvaloniaNative.dylib', 'Contents/MacOS/libHarfBuzzSharp.dylib', 'Contents/MacOS/libSkiaSharp.dylib')
+        $have = @($srcList | ForEach-Object { $_.RelativePath })
+        foreach ($req in $required) {
+            if ($have -notcontains $req) { throw "bundle 缺少必需的 Mach-O：$req（$winPath）" }
+        }
+    } elseif ($srcList.Count -eq 0) {
+        throw "不是 Mach-O 文件：$winPath"
+    }
+
+    # /mnt 是 drvfs，chmod 无效；必须在 WSL 原生盘上签名
+    $stage = "/tmp/zxm-sign-$([guid]::NewGuid().ToString('N'))"
+    $staged = "$stage/$leaf"
+    try {
+        $mk = Invoke-WslCapture -FilePath 'mkdir' -Arguments @('-p', $stage)
+        if ($mk.ExitCode -ne 0) { throw "创建 WSL 临时目录失败（$stage）：$($mk.Stderr.Trim())" }
+        $cp = Invoke-WslCapture -FilePath 'cp' -Arguments @('-a', $wslSrc, $staged)
+        if ($cp.ExitCode -ne 0) { throw "复制签名副本失败（$wslSrc -> $staged）：$($cp.Stderr.Trim())" }
+        $ch = Invoke-WslCapture -FilePath 'chmod' -Arguments @('-R', 'u+rwX', $staged)
+        if ($ch.ExitCode -ne 0) { throw "chmod 签名副本失败（$staged）：$($ch.Stderr.Trim())" }
+
+        Invoke-WslRcodesign -RcodesignPath $RcodesignPath -Arguments @('sign', $staged) | Out-Null
+        Test-MacAdhocSignature -Path $staged -Kind $Kind -RcodesignPath $RcodesignPath | Out-Null
+
+        if ($Kind -eq 'Bundle') { Remove-Item -LiteralPath $winPath -Recurse -Force }
+        $back = Invoke-WslCapture -FilePath 'cp' -Arguments @('-a', $staged, $wslSrc)
+        if ($back.ExitCode -ne 0) { throw "签名结果回拷失败（$staged -> $wslSrc）：$($back.Stderr.Trim())" }
+        if (-not (Test-Path -LiteralPath $winPath)) { throw "签名结果回拷后目标不存在：$winPath" }
+
+        if ($Kind -eq 'Binary') {
+            $sum = Invoke-WslCapture -FilePath 'sha256sum' -Arguments @($staged, $wslSrc)
+            if ($sum.ExitCode -ne 0) { throw "回拷后计算 SHA256 失败：$((($sum.Stderr + ' ' + $sum.Stdout).Trim()))" }
+            $hashes = @($sum.Stdout -split "`n" | Where-Object { $_.Trim() } | ForEach-Object { ($_ -split '\s+')[0].ToLower() })
+            if ($hashes.Count -lt 2) { throw "回拷后 SHA256 输出不完整：$($sum.Stdout.Trim())" }
+            if ($hashes[0] -ne $hashes[1]) { throw "回拷后 SHA256 不一致（临时 $($hashes[0]) / 落盘 $($hashes[1])）：$winPath" }
+        }
+
+        Test-MacAdhocSignature -Path $winPath -Kind $Kind -RcodesignPath $RcodesignPath | Out-Null
+        Ok "macOS Ad-hoc 签名完成：$winPath"
+        return $winPath
+    } finally {
+        try {
+            $rm = Invoke-WslCapture -FilePath 'rm' -Arguments @('-rf', $stage)
+            if ($rm.ExitCode -ne 0) { Warn "清理 WSL 签名临时目录失败（exit=$($rm.ExitCode)）：$stage" }
+        } catch { Warn "清理 WSL 签名临时目录失败：$stage" }
+    }
 }
 
 # ---------------- Fastout 镜像 ----------------
@@ -180,6 +433,8 @@ if ($ver.Drift.Count -gt 0) {
     if (-not $AllowVersionDrift) { throw $msg + '；先统一或加 -AllowVersionDrift' }
     Warn $msg
 }
+if ($NoSign) { Warn '显式 -NoSign，本次产物未做脚本签名' }
+Assert-MacSignTool
 
 $verOut = Join-Path $script:OutRoot $ver.Version
 if (-not (Test-Path $verOut)) { New-Item -ItemType Directory -Path $verOut -Force | Out-Null }
@@ -220,6 +475,7 @@ foreach ($rid in $Rids) {
             continue
         }
 
+        if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
         $sw = [Diagnostics.Stopwatch]::StartNew()
         $pubDir = Join-Path $script:WorkRoot "publish\$name-$rid"
         try {
@@ -289,7 +545,7 @@ foreach ($rid in $Rids) {
             $srcDir = $pubDir
             $zipSrc = $pubDir
             if ($name -eq 'ZXMC' -and $plat -eq 'macOS') {
-                $bundle = New-MacBundle -PublishDir $pubDir -WorkDir (Join-Path $script:WorkRoot "macbundle\$rid") -Version $ver.Version -NoSign:$NoSign
+                $bundle = New-MacBundle -PublishDir $pubDir -WorkDir (Join-Path $script:WorkRoot "macbundle\$rid") -Version $ver.Version
                 $srcDir = $bundle
                 $zipSrc = Split-Path $bundle -Parent
             }
@@ -300,6 +556,19 @@ foreach ($rid in $Rids) {
                 'ZXMOS' { if ($plat -eq 'win') { 'ZincXManagerOServer.exe' } else { 'ZincXManagerOServer' } }
                 'ZXMTL' { if ($plat -eq 'win') { 'ZincXManagerLicTool.exe' } else { 'ZincXManagerLicTool' } }
                 'Tests' { 'ZincXManagerTests.exe' }
+            }
+            if ($plat -eq 'macOS' -and -not $NoSign) {
+                if ($name -eq 'ZXMC') {
+                    Invoke-MacAdhocSign -Path $bundle -Kind Bundle | Out-Null
+                } else {
+                    $mainExe = Join-Path $pubDir $exe
+                    Invoke-MacAdhocSign -Path $mainExe -Kind Binary | Out-Null
+                    foreach ($m in @(Get-MacMachOList -Path $pubDir)) {
+                        if ($m.WindowsPath -and $m.WindowsPath -ne $mainExe) {
+                            Invoke-MacAdhocSign -Path $m.WindowsPath -Kind Binary | Out-Null
+                        }
+                    }
+                }
             }
             $exec = @()
             if ($zipSrc -eq $pubDir -and $exe) { $exec += $exe }
@@ -318,7 +587,7 @@ foreach ($rid in $Rids) {
             }
             $zipLen = (Get-Item $zipPath).Length
             Copy-Fastout -Product $name -FastName $p.Fast -Rid $rid -SrcDir $zipSrc -Version $ver.Version -TopLevelOnly:($name -eq 'Tests')
-            $st = if ($degraded) { '降级' } else { '成功' }
+            $st = if ($degraded) { '降级' } elseif ($plat -eq 'macOS' -and $NoSign) { '未签名（-NoSign）' } else { '成功' }
             $note = if ($degraded) { "{0:N0}s（非AOT）" -f $sw.Elapsed.TotalSeconds } else { "{0:N0}s" -f $sw.Elapsed.TotalSeconds }
             Add-Result $name $rid $zipName $zipLen $cnt $st $note
             Ok "[$name] $zipName  $([math]::Round($zipLen/1MB,1)) MB / $cnt 条目"
@@ -327,6 +596,7 @@ foreach ($rid in $Rids) {
             $where = ($_.ScriptStackTrace -split "`n" | Select-Object -First 1)
             if ($where) { $msg = "$msg（$($where.Trim())）" }
             if ($msg.Length -gt 220) { $msg = $msg.Substring(0, 220) + '…' }
+            if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue }
             Add-Result $name $rid $zipName 0 0 '失败' $msg
             Bad "[$name] $msg"
         }
