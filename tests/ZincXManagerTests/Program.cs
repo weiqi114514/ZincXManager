@@ -3,11 +3,19 @@ using System.Text;  // 文本编码与 StringBuilder
 using System.Text.Json;  // JsonDocument:检查落盘文件是不是完整 JSON
 using ZincXManagerTests;  // 测试项目自身命名空间
 
-const string Ws = @"G:\文档\deepseek-harness\default-workspace";
-const string DebugMs = @"E:\report\ZincXManager\ZincXManagerServer\bin\Debug\net10.0";
-const string DebugOs = @"E:\report\ZincXManager-Official\ZincXManagerOServer\bin\Debug\net10.0";
-const string LicTool = @"E:\report\ZincXManager-Official\ZincXManagerLicTool\bin\Debug\net10.0\ZincXManagerLicTool.exe";
-const string DebugChat = @"E:\report\ZincXManager\ZincXManagerChat\bin\Debug\net10.0";
+// 测试产物和编译输出默认仍指向原开发机的目录；换机器时可用环境变量覆盖，不必改源码。
+// 例: ZXM_TEST_WS=<仓库>\_qa、ZXM_TEST_DEBUG_MS=<仓库>\ZincXManagerServer\bin\Debug\net10.0。
+static string TestPath(string variable, string fallback)
+{
+    var value = Environment.GetEnvironmentVariable(variable);
+    return string.IsNullOrWhiteSpace(value) ? fallback : value;
+}
+
+var Ws = TestPath("ZXM_TEST_WS", @"G:\文档\deepseek-harness\default-workspace");
+var DebugMs = TestPath("ZXM_TEST_DEBUG_MS", @"E:\report\ZincXManager\ZincXManagerServer\bin\Debug\net10.0");
+var DebugOs = TestPath("ZXM_TEST_DEBUG_OS", @"E:\report\ZincXManager-Official\ZincXManagerOServer\bin\Debug\net10.0");
+var LicTool = TestPath("ZXM_TEST_LIC_TOOL", @"E:\report\ZincXManager-Official\ZincXManagerLicTool\bin\Debug\net10.0\ZincXManagerLicTool.exe");
+var DebugChat = TestPath("ZXM_TEST_DEBUG_CHAT", @"E:\report\ZincXManager\ZincXManagerChat\bin\Debug\net10.0");
 
 var results = new List<SuiteResult>();
 
@@ -1378,6 +1386,11 @@ if (SuiteFilter.Want()) {
     ZincXManagerTests.ZFileProbeSuite.RunAsync(results);
 }
 
+// ================= 套件 49:设备身份(兜底来源 / 可信名单 / 热更新 / 旧数据兼容 / 转发剥离) =================
+if (SuiteFilter.Want()) {
+    await ZincXManagerTests.DeviceIdentitySuite.RunAsync(results, Ws, DebugMs);
+}
+
 // ================= 汇总 =================
 Console.WriteLine();
 Console.WriteLine("================= 总表 =================");
@@ -1402,7 +1415,7 @@ return totalFail == 0 ? 0 : 1;
 internal static class SuiteFilter
 {
     /// <summary>套件总数(与 Program.cs 里的套件块数量一致)。</summary>
-    public const int TotalSuites = 48;
+    public const int TotalSuites = 49;
 
     private static HashSet<int>? _only;   // 选中的套件编号;null = 全跑
     private static int _cursor;           // 当前套件块序号,每调用一次 Want 前进一格
