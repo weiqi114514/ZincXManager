@@ -165,6 +165,8 @@ public static class DeviceIdentitySuite
         r.Add("信任 3,5 时选来源 3 并带来源前缀", token == Z(3, H3) && selected == 3, "selected=" + selected + " token=" + token);
         token = DeviceIdentity.SelectMachineToken(all, "LEGACY-IGNORED", DeviceIdentity.SourceBit(2), out selected);
         r.Add("只信任 2 时选来源 2 并带来源前缀", token == Z(2, H2) && selected == 2, "selected=" + selected + " token=" + token);
+        token = DeviceIdentity.SelectMachineToken(all, "LEGACY-IGNORED", DeviceIdentity.SourceBit(2) | DeviceIdentity.SourceBit(3), out selected);
+        r.Add("信任 2,3 时来源 2 优先于来源 3", token == Z(2, H2) && selected == 2, "selected=" + selected + " token=" + token);
         token = DeviceIdentity.SelectMachineToken(all, "LEGACY-IGNORED", 0, out selected);
         r.Add("空信任名单不选任何候选", token is null && selected == 0, "selected=" + selected);
 
