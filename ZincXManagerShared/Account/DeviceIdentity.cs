@@ -311,10 +311,14 @@ public static class DeviceIdentity
         if (cached is not null) return cached;
         lock (EnvelopeLock)
         {
-            _cachedLoginEnvelope ??= BuildEnvelope(CollectCandidates());
+            _cachedLoginEnvelope ??= BuildLoginEnvelope(CloudInstanceIdProvider.Shared);
             return _cachedLoginEnvelope;
         }
     }
+
+    /// <summary>按指定云实例来源构建登录信封(不缓存)。测试和诊断可注入假 provider;传 null 表示不采集来源 2。</summary>
+    public static string BuildLoginEnvelope(IVerifiedCloudInstanceIdProvider? cloudProvider = null)
+        => BuildEnvelope(CollectCandidates(cloudProvider));
 
     /// <summary>在旧登录/注册负载末尾追加新信封;原有字段(包括旧 machine)一个不动。</summary>
     public static string AppendToPayload(string legacyPayload)

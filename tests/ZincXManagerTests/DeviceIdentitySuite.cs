@@ -62,6 +62,9 @@ public static class DeviceIdentitySuite
         try { RunPure(r, ws); }
         catch (Exception ex) { r.Add("纯逻辑段未抛异常", false, Describe(ex)); }
 
+        try { await RunCloudProviderAsync(r); }
+        catch (Exception ex) { r.Add("来源2云实例段未抛异常", false, Describe(ex)); }
+
         await DefaultTrustAsync(r, ws, debugMs);
         await HotTrustAsync(r, ws, debugMs);
         await LaxModeAsync(r, ws, debugMs);
@@ -264,11 +267,137 @@ public static class DeviceIdentitySuite
         finally { try { Directory.Delete(root, true); } catch { } }
     }
 
+    // ================= 来源2 云实例 ID =================
+
+    private static async Task RunCloudProviderAsync(SuiteResult r)
+    {
+        var ct = CancellationToken.None;
+
+        var aliyunTransport = new ScriptedCloudTransport(req =>
+            req.Url.Contains("100.100.100.200", StringComparison.Ordinal) ? Resp(200, "i-abc12345") : Resp(404, ""));
+        var aliyun = await new AliyunMetadataSource().TryGetInstanceIdAsync(aliyunTransport, ct);
+        r.Add("来源2/阿里云: 100.100.100.200 返回 i- 实例 ID", aliyun == "i-abc12345", "got=" + aliyun);
+        var aliyunBad = await new AliyunMetadataSource().TryGetInstanceIdAsync(new ScriptedCloudTransport(_ => Resp(200, "<html>bad</html>")), ct);
+        r.Add("来源2/阿里云: 非实例 ID 响应被拒绝", aliyunBad is null, "got=" + aliyunBad);
+
+        var tencentTransport = new ScriptedCloudTransport(req =>
+            req.Url.Contains("169.254.0.23", StringComparison.Ordinal) ? Resp(200, "ins-abc12345") : Resp(404, ""));
+        var tencent = await new TencentMetadataSource().TryGetInstanceIdAsync(tencentTransport, ct);
+        r.Add("来源2/腾讯云: 169.254.0.23 返回 ins- 实例 ID", tencent == "ins-abc12345", "got=" + tencent);
+        var tencentBad = await new TencentMetadataSource().TryGetInstanceIdAsync(new ScriptedCloudTransport(_ => Resp(200, "i-abc12345")), ct);
+        r.Add("来源2/腾讯云: 别的厂商前缀响应被拒绝", tencentBad is null, "got=" + tencentBad);
+
+        var awsTransport = new ScriptedCloudTransport(req =>
+        {
+            if (req.Method == "PUT" && req.Url.Contains("/latest/api/token", StringComparison.Ordinal)) return Resp(200, "TOKEN-0123456789");
+            if (req.Method == "GET" && req.Url.Contains("/latest/meta-data/instance-id", StringComparison.Ordinal)
+                && req.Headers.TryGetValue("X-aws-ec2-metadata-token", out var token) && token == "TOKEN-0123456789")
+                return Resp(200, "i-0123456789abcdef0");
+            return Resp(403, "");
+        });
+        var aws = await new AwsImdsSource().TryGetInstanceIdAsync(awsTransport, ct);
+        r.Add("来源2/AWS: 先取 IMDSv2 令牌再带令牌取实例 ID", aws == "i-0123456789abcdef0" && awsTransport.Requests.Count == 2,
+            "got=" + aws + " requests=" + awsTransport.Requests.Count);
+        var awsFailTransport = new ScriptedCloudTransport(_ => Resp(404, ""));
+        var awsFail = await new AwsImdsSource().TryGetInstanceIdAsync(awsFailTransport, ct);
+        r.Add("来源2/AWS: 取不到 IMDSv2 令牌时直接放弃", awsFail is null && awsFailTransport.Requests.Count == 1,
+            "got=" + awsFail + " requests=" + awsFailTransport.Requests.Count);
+
+        var azureTransport = new ScriptedCloudTransport(req =>
+            req.Url.Contains("/metadata/instance/compute/vmId", StringComparison.Ordinal)
+            && req.Headers.TryGetValue("Metadata", out var metadata) && metadata == "true"
+                ? Resp(200, "12345678-1234-4234-8234-123456789ABC")
+                : Resp(404, ""));
+        var azure = await new AzureImdsSource().TryGetInstanceIdAsync(azureTransport, ct);
+        r.Add("来源2/Azure: 要求 Metadata:true 且 vmId 规范为 D 格式", azure == "12345678-1234-4234-8234-123456789abc",
+            "got=" + azure + " header=" + (azureTransport.Requests.Count > 0 && azureTransport.Requests[0].Headers.TryGetValue("Metadata", out var m) ? m : ""));
+        var azureBad = await new AzureImdsSource().TryGetInstanceIdAsync(new ScriptedCloudTransport(_ => Resp(200, "not-a-guid")), ct);
+        r.Add("来源2/Azure: 非 GUID 响应被拒绝", azureBad is null, "got=" + azureBad);
+
+        var gcpTransport = new ScriptedCloudTransport(req =>
+            req.Url.Contains("/computeMetadata/v1/instance/id", StringComparison.Ordinal)
+            && req.Headers.TryGetValue("Metadata-Flavor", out var flavor) && flavor == "Google"
+                ? Resp(200, "1234567890123456789", ("Metadata-Flavor", "Google"))
+                : Resp(404, ""));
+        var gcp = await new GcpMetadataSource().TryGetInstanceIdAsync(gcpTransport, ct);
+        r.Add("来源2/GCP: 要求 Metadata-Flavor: Google 请求/响应头", gcp == "1234567890123456789", "got=" + gcp);
+        var gcpNoHeader = await new GcpMetadataSource().TryGetInstanceIdAsync(new ScriptedCloudTransport(_ => Resp(200, "1234567890123456789")), ct);
+        r.Add("来源2/GCP: 缺少厂商响应头时拒绝", gcpNoHeader is null, "got=" + gcpNoHeader);
+        var gcpBad = await new GcpMetadataSource().TryGetInstanceIdAsync(new ScriptedCloudTransport(_ => Resp(200, "abc", ("Metadata-Flavor", "Google"))), ct);
+        r.Add("来源2/GCP: 非数字实例 ID 被拒绝", gcpBad is null, "got=" + gcpBad);
+
+        var huaweiTransport = new ScriptedCloudTransport(req =>
+            req.Url.Contains("/openstack/latest/meta_data.json", StringComparison.Ordinal)
+                ? Resp(200, "{\"uuid\":\"12345678-1234-4234-8234-123456789abc\"}")
+                : Resp(404, ""));
+        var huawei = await new HuaweiOpenStackSource().TryGetInstanceIdAsync(huaweiTransport, ct);
+        r.Add("来源2/华为云: OpenStack meta_data.json 的 uuid", huawei == "12345678-1234-4234-8234-123456789abc", "got=" + huawei);
+        var huaweiBad = await new HuaweiOpenStackSource().TryGetInstanceIdAsync(new ScriptedCloudTransport(_ => Resp(200, "not-json")), ct);
+        r.Add("来源2/华为云: 非 JSON/坏 uuid 响应被拒绝", huaweiBad is null, "got=" + huaweiBad);
+
+        var composite = new CloudInstanceIdProvider(new ScriptedCloudTransport(_ => Resp(200, "")), new ICloudInstanceIdSource[]
+        {
+            new ThrowingInstanceSource(),
+            new FixedInstanceSource("first", "  instance-first  "),
+            new FixedInstanceSource("second", "instance-second")
+        });
+        r.Add("来源2/组合器: 单个厂商抛异常后继续,返回第一个非空并裁剪", composite.GetVerifiedInstanceId() == "instance-first",
+            "got=" + composite.GetVerifiedInstanceId());
+        var empty = new CloudInstanceIdProvider(new ScriptedCloudTransport(_ => Resp(200, "")), Array.Empty<ICloudInstanceIdSource>());
+        r.Add("来源2/组合器: 没有可用来源时返回 null", empty.GetVerifiedInstanceId() is null);
+        r.Add("来源2/默认来源覆盖 6 家且名称唯一", CloudInstanceIdSources.Default.Count == 6
+            && CloudInstanceIdSources.Default.Select(s => s.Name).Distinct(StringComparer.Ordinal).Count() == 6,
+            "count=" + CloudInstanceIdSources.Default.Count);
+
+        var injectedEnvelope = DeviceIdentity.BuildLoginEnvelope(new FixedCloudProvider(" instance-abc "));
+        var injectedCandidates = Parse(injectedEnvelope);
+        var injectedOk = injectedCandidates.TryGetHash(2, out var injectedHash) && injectedHash == ExpectHash(2, "instance-abc");
+        r.Add("BuildLoginEnvelope: 来源2可用时信封包含来源2并裁剪值", injectedOk, "envelope=" + injectedEnvelope);
+        var noCloudCandidates = Parse(DeviceIdentity.BuildLoginEnvelope(null));
+        r.Add("BuildLoginEnvelope: 不传 provider 时不伪造来源2", !noCloudCandidates.TryGetHash(2, out _),
+            "sources=" + string.Join(",", noCloudCandidates.Sources));
+    }
+
     private static bool IsHash(string? s)
         => s is { Length: 64 } && s.All(ch => (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'));
 
     private static string ExpectHash(int source, string value)
         => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(DeviceIdentity.HashDomainPrefix + source + "/" + value))).ToLowerInvariant();
+
+    private static CloudMetadataResponse Resp(int status, string body, params (string Name, string Value)[] headers)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var header in headers) map[header.Name] = header.Value;
+        return new CloudMetadataResponse(status, map, body);
+    }
+
+    private sealed class ScriptedCloudTransport : ICloudMetadataTransport
+    {
+        private readonly Func<CloudMetadataRequest, CloudMetadataResponse?> _handler;
+        public List<CloudMetadataRequest> Requests { get; } = new();
+        public ScriptedCloudTransport(Func<CloudMetadataRequest, CloudMetadataResponse?> handler) { _handler = handler; }
+        public Task<CloudMetadataResponse?> SendAsync(CloudMetadataRequest request, CancellationToken cancellationToken)
+        {
+            Requests.Add(request);
+            return Task.FromResult(_handler(request));
+        }
+    }
+
+    private sealed class FixedInstanceSource : ICloudInstanceIdSource
+    {
+        private readonly string _name;
+        private readonly string? _id;
+        public FixedInstanceSource(string name, string? id) { _name = name; _id = id; }
+        public string Name => _name;
+        public Task<string?> TryGetInstanceIdAsync(ICloudMetadataTransport transport, CancellationToken cancellationToken) => Task.FromResult(_id);
+    }
+
+    private sealed class ThrowingInstanceSource : ICloudInstanceIdSource
+    {
+        public string Name => "抛异常的来源";
+        public Task<string?> TryGetInstanceIdAsync(ICloudMetadataTransport transport, CancellationToken cancellationToken)
+            => throw new InvalidOperationException("测试用的云元数据查询失败");
+    }
 
     private sealed class FixedCloudProvider : IVerifiedCloudInstanceIdProvider
     {
