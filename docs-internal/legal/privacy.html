@@ -97,7 +97,7 @@ footer .bot{margin-top:24px;padding-top:16px;border-top:1px solid var(--line);di
 <header class="hero">
   <div class="wrap">
     <h1>用户隐私政策</h1>
-    <p>ZincXManager · 政策版本 1.0 · 生效日期 2026 年 11 月 18 日 · 最后更新 2026 年 11 月 18 日</p>
+    <p>ZincXManager · 政策版本 1.1 · 生效日期 2026 年 12 月 23 日 · 最后更新 2026 年 12 月 23 日</p>
   </div>
 </header>
 
@@ -135,16 +135,33 @@ footer .bot{margin-top:24px;padding-top:16px;border-top:1px solid var(--line);di
 </table>
 <p>密码使用 PBKDF2-SHA256 算法加盐后存储，摘要不可还原成原始密码。即使是服主或官方维护者，也无法从存储内容反推出你的密码。</p>
 <h3 id="1-2-设备标识-机器码">1.2 设备标识（机器码）</h3>
-<p>为了识别「同一台电脑」，本软件会读取以下四项：</p>
-<ul>
-<li>计算机名</li>
-<li>第一块网卡的物理地址（MAC 地址）</li>
-<li>系统盘卷序列号</li>
-<li>操作系统版本号</li>
-</ul>
-<p>这四项拼在一起做一次 SHA-256 运算，得到一串 64 位的十六进制字符，作为本机的机器码上传给服务端。</p>
-<p><strong>原始的四项信息不会上传，也不保存在服务端</strong>，服务端只收到运算后的结果。这个机器码用于两件事：一是同一账号在新设备登录时的安全校验，二是对严重违规者封禁设备。</p>
-<p>机器码在同一台机器上保持不变；换电脑或换硬盘后会变。</p>
+<p>为了识别「同一台设备」，客户端会读取本机可用的设备标识来源。一共五个来源：</p>
+<table>
+<tr><th>来源号</th><th>名称</th><th>客户端读取的位置</th></tr>
+<tr><td>1</td><td>主板序列号</td><td>Windows 读 SMBIOS Type 2 的主板序列号；Linux 读 <code>/sys/class/dmi/id/board_serial</code>，读不到时读 <code>product_serial</code>；macOS 读 <code>IOPlatformSerialNumber</code></td></tr>
+<tr><td>2</td><td>已验证云实例 ID</td><td>云厂商的链路本地元数据端点，见下表</td></tr>
+<tr><td>3</td><td>系统 UUID</td><td>Windows 读 SMBIOS Type 1 的 UUID；Linux 读 <code>/sys/class/dmi/id/product_uuid</code>；macOS 读 <code>IOPlatformUUID</code></td></tr>
+<tr><td>4</td><td>操作系统安装 ID</td><td>Windows 读注册表 <code>HKLM\SOFTWARE\Microsoft\Cryptography</code> 的 <code>MachineGuid</code>；Linux 读 <code>/etc/machine-id</code>，读不到时读 <code>/var/lib/dbus/machine-id</code></td></tr>
+<tr><td>5</td><td>应用持久随机 GUID</td><td>本机 <code>%LOCALAPPDATA%\ZincXManager\device.id</code>；文件缺失或损坏时生成新的随机 GUID 并写入</td></tr>
+</table>
+<p>机器码是主板序列号的 SHA-256 摘要，即来源 1 的哈希，形式为 64 位小写十六进制字符。它沿用旧版算法，没有额外的域前缀。取不到主板序列号时，旧格式机器码字段为空串，设备身份信封里不包含来源 1。</p>
+<p>来源 2 到来源 5 上传的是域分离后的 SHA-256 哈希，输入为 <code>ZincXManager.DeviceIdentity/v1/&lt;来源号&gt;/</code> 加规范化后的原始值，输出为 64 位小写十六进制字符。<strong>原始标识只在本机参与哈希，不上传，也不保存在服务端。</strong></p>
+<p>客户端把本机可用的各来源哈希放进登录、注册、重登负载末尾的 <code>zxdi=1;来源:哈希;来源:哈希…</code> 信封（空集合为 <code>zxdi=1;</code>），随请求发给所连的子服务端（ZXMS）。客户端不读取服务端的信任配置：本机可用的来源都会随信封发送，包括默认不受信任的来源 4、5。</p>
+<p>服务端按服主配置的 <code>machine.trust</code>（默认 <code>1,2,3</code>）只选用其中一个来源：在受信任的来源里取来源号最小且客户端提供的那个，用于设备校验、封禁、每机账号上限（<code>account.maxper</code>）、免登录基线与设备绑定。未受信任来源只随信封传输，不被采用，也不写入账号或用于匹配封禁。来源 2~5 被选用时，服务端保存的是带来源前缀的令牌 <code>zxid:v1:&lt;来源号&gt;:&lt;哈希&gt;</code>；来源 1 仍是 64 位哈希。</p>
+<p>云实例 ID 探测只访问云厂商的链路本地元数据端点，不走系统代理；单次请求超时 0.5 秒，整个探测总时长上限 1.6 秒，到点取消在途请求。只采用通过响应格式校验的实例 ID。</p>
+<table>
+<tr><th>云厂商</th><th>请求地址与方式</th></tr>
+<tr><td>阿里云 ECS</td><td><code>GET http://100.100.100.200/latest/meta-data/instance-id</code></td></tr>
+<tr><td>腾讯云 CVM</td><td><code>GET http://169.254.0.23/latest/meta-data/instance-id</code></td></tr>
+<tr><td>华为云 / OpenStack</td><td><code>GET http://169.254.169.254/openstack/latest/meta_data.json</code>，取其中的 <code>uuid</code></td></tr>
+<tr><td>AWS EC2 IMDSv2</td><td>先 <code>PUT http://169.254.169.254/latest/api/token</code>（请求头 <code>X-aws-ec2-metadata-token-ttl-seconds: 21600</code>），再 <code>GET http://169.254.169.254/latest/meta-data/instance-id</code>（请求头 <code>X-aws-ec2-metadata-token</code>）</td></tr>
+<tr><td>Azure IMDS</td><td><code>GET http://169.254.169.254/metadata/instance/compute/vmId?api-version=2021-02-01&amp;format=text</code>，请求头 <code>Metadata: true</code></td></tr>
+<tr><td>Google Cloud</td><td><code>GET http://169.254.169.254/computeMetadata/v1/instance/id</code>，请求头 <code>Metadata-Flavor: Google</code>，并要求响应带同一响应头</td></tr>
+</table>
+<p>探测时机：只在需要发送登录、注册或重登负载时进行。每个客户端进程首次需要时在后台线程收集一次，结果在进程内缓存；之后的登录、注册与断线重登都复用同一份信封。整个探测时长上限 1.6 秒，不阻塞界面。</p>
+<p>直连官方服务端（OOS 模式）时，客户端不附加信封，负载保持旧格式。经子服务端转发到官方服务端（ZXMOS）前，子服务端会剥掉信封，官方端收到的仍是旧字段布局。</p>
+<p>选用哪个来源由服主配置决定：默认优先选用来源 1（取不到时按来源 2、3 依次取），换电脑或换主板后主板序列号变化；来源 2~5 随云实例、系统安装或本机随机文件变化。</p>
+<p><strong>安全边界</strong>：机器码与各设备来源哈希都由客户端自行上报，可被改过的客户端伪造或省略（省略信封即使用旧格式机器码字段）。<code>machine.trust</code> 只是来源选择与采信，设备标识只用于普通设备识别、封禁与名额，不是密码学身份认证，也不能作为账号安全边界。</p>
 <h3 id="1-3-网络信息">1.3 网络信息</h3>
 <p>你连接服务端时，服务端会记录你的来源 IP 地址与端口，写进运行日志。用途是排查连接问题、识别异常登录与攻击行为。</p>
 <p><strong>官方服务端不会把你的 IP 地址分享给其他玩家。</strong> 自建子服务端的服主可以看到自己服务器上的这些记录，这是自建服务器本身的特性。</p>
@@ -192,6 +209,7 @@ footer .bot{margin-top:24px;padding-top:16px;border-top:1px solid var(--line);di
 <tr><td>连接参数（服务器地址、端口、上次使用的账号）</td><td>客户端目录下的配置文件</td></tr>
 <tr><td>本地消息记录</td><td>客户端目录下的消息文件</td></tr>
 <tr><td>本地日志</td><td>客户端 <code>logs</code> 目录</td></tr>
+<tr><td>设备身份随机 GUID（来源 5）</td><td><code>%LOCALAPPDATA%\ZincXManager\device.id</code></td></tr>
 </table>
 <p>客户端配置文件里如果勾选了「记住密码」，密码会以加密形式保存在本机。<strong>不要在公用电脑上勾选这一项。</strong></p>
 <h3 id="2-3-自建子服务端-zxms">2.3 自建子服务端（ZXMS）</h3>
@@ -205,7 +223,7 @@ footer .bot{margin-top:24px;padding-top:16px;border-top:1px solid var(--line);di
 <p><strong>个人信息种类</strong>：</p>
 <ul>
 <li>账号名与密码摘要、账号编号与等级、注册时间与最近登录时间</li>
-<li>机器码哈希（不包含原始的设备名、网卡地址、卷序列号）</li>
+<li>机器码哈希（来源 1 主板序列号的 SHA-256，不包含原始序列号；设备身份信封在转发前已剥离，不包含来源 2~5 的哈希）</li>
 <li>绑定的 Minecraft 玩家名与 UUID</li>
 <li>头像图片</li>
 <li>聊天记录</li>
@@ -253,7 +271,7 @@ footer .bot{margin-top:24px;padding-top:16px;border-top:1px solid var(--line);di
 <tr><td>聊天记录</td><td>默认 7 天，服主可以在 1 到 365 天之间调整</td></tr>
 <tr><td>头像</td><td>直到你更换或删除</td></tr>
 <tr><td>运行日志</td><td>由服务端按日志轮转策略保留，默认保留最近的日志文件</td></tr>
-<tr><td>机器码</td><td>与账号关联保留，用于安全校验与封禁</td></tr>
+<tr><td>选用的设备身份令牌</td><td>与账号关联保留，用于设备校验、封禁与每机账号上限；来源 1 是 64 位哈希，来源 2~5 是 <code>zxid:v1:&lt;来源号&gt;:&lt;哈希&gt;</code>。未受信任来源与原始标识不保存</td></tr>
 </table>
 <p>聊天记录的保留天数由服务端配置决定，客户端会显示当前服务器设定的天数。超过期限的记录会被清理，清理后无法恢复。</p>
 <hr>
@@ -297,11 +315,11 @@ https://api.github.com/repos/weiqi114514/ZincXManager/releases/latest
 <li>注销账号：联系官方提出申请。注销后账号表、好友关系、头像会被删除，聊天记录按保留期限自然过期。</li>
 </ul>
 <h3 id="6-3-撤回同意">6.3 撤回同意</h3>
-<p>你可以停止使用并卸载本软件。卸载会删除客户端本地的配置、消息与日志，服务端上的数据需要按 6.2 的方式单独申请删除。</p>
+<p>你可以停止使用并卸载本软件。卸载会删除客户端本地的配置、消息与日志；<code>%LOCALAPPDATA%\ZincXManager\device.id</code> 需要手动删除。服务端上的数据需要按 6.2 的方式单独申请删除。</p>
 <h3 id="6-4-屏蔽更新检查">6.4 屏蔽更新检查</h3>
 <p>如果你不希望客户端联网检查更新，可以在设置里关闭自动检查，改为手动下载新版本。</p>
 <h3 id="6-5-获取副本">6.5 获取副本</h3>
-<p>你可以要求我们把官方服务端上属于你的信息整理一份给你，包括账号名与编号、绑定的 MC 玩家名、好友列表、头像、在自己设备上的登录记录、机器码（用于安全校验的那串哈希）。交付格式是 JSON 或纯文本，不收费用。</p>
+<p>你可以要求我们把官方服务端上属于你的信息整理一份给你，包括账号名与编号、绑定的 MC 玩家名、好友列表、头像、在自己设备上的登录记录、选用的设备身份令牌（机器码哈希或带来源前缀的设备身份哈希）。交付格式是 JSON 或纯文本，不收费用。</p>
 <p>申请方式见本政策「联系我们」一节。我们会在收到后 15 个工作日内交付；数据量特别大的，会先告诉你预计时间。<strong>客户端目前还没有内置的「一键导出」按钮</strong>，需要人工整理，这一点如实说明，不做「有按钮」的暗示。</p>
 <p><strong>服务停止运营时</strong>，取回数据的安排写在《用户服务协议》中「官方服务端停止运营时的数据处理」一款，与本条配合使用。</p>
 <h3 id="6-6-转移">6.6 转移</h3>
@@ -341,7 +359,10 @@ https://api.github.com/repos/weiqi114514/ZincXManager/releases/latest
 <table>
 <tr><th>政策条目</th><th>程序实现位置</th></tr>
 <tr><td>密码加盐哈希</td><td>共享层账号模块的密码哈希实现，使用 PBKDF2-SHA256</td></tr>
-<tr><td>机器码算法</td><td>客户端 <code>MachineCode.cs</code>，四项拼接后 SHA-256</td></tr>
+<tr><td>机器码算法</td><td>客户端 <code>MachineCode.cs</code>：主板序列号（Windows SMBIOS Type 2、Linux <code>/sys/class/dmi/id/board_serial</code> 或 <code>product_serial</code>、macOS <code>IOPlatformSerialNumber</code>）的 SHA-256，64 位小写十六进制，无域前缀</td></tr>
+<tr><td>设备身份来源与哈希</td><td>共享层 <code>ZincXManagerShared/Account/DeviceIdentity.cs</code>：来源 2~5 为 <code>SHA-256("ZincXManager.DeviceIdentity/v1/&lt;来源号&gt;/" + 规范化原值)</code>；来源 5 的随机 GUID 存在 <code>%LOCALAPPDATA%\ZincXManager\device.id</code></td></tr>
+<tr><td>云实例 ID 探测</td><td>共享层 <code>ZincXManagerShared/Account/CloudInstanceId.cs</code>：六家云厂商的链路本地元数据端点，不走系统代理，单次请求超时 0.5 秒，总预算 1.6 秒</td></tr>
+<tr><td>设备身份信封与来源选择</td><td>客户端 <code>DeviceIdentity.AppendToPayloadAsync</code> 在登录、注册、重登负载末尾追加 <code>zxdi=1;…</code>，首次在后台线程采集并缓存；服务端 <code>Program.DeviceIdentity.cs</code> 的 <code>TryResolveDeviceMachine</code> 按 <code>machine.trust</code>（<code>Program.cs</code> 的配置定义，默认 <code>1,2,3</code>）选用一个来源；转发 ZXMOS 前用 <code>StripEnvelopeFromPayload</code> 剥离</td></tr>
 <tr><td>头像的读与写</td><td>服务端子服务端 <code>Program.cs</code> 中的头像存取分支</td></tr>
 <tr><td>消息保留天数</td><td>服务端 <code>msgdays</code>（下发给客户端）与 <code>srvmsgdays</code>（服务端存档），默认 7 天，范围 1 到 365</td></tr>
 <tr><td>好友与消息编码</td><td>共享层好友编解码模块</td></tr>

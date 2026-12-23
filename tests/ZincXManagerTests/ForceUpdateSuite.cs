@@ -86,9 +86,9 @@ public static class ForceUpdateSuite
             using (var oldProbe = await Probe.ConnectAsync("127.0.0.1", czport, "OS"))
             {
                 r.Add("开关关着 · 老客户端注册成功",
-                    await oldProbe.RegisterAsync("oldclient", "pw123456", "MACH-OLD"), oldProbe.LastAck ?? "没收到");
+                    await oldProbe.RegisterAsync("oldclient", "pw123456", TestMachine.Hex("MACH-OLD")), oldProbe.LastAck ?? "没收到");
                 r.Add("开关关着 · 老客户端登录成功",
-                    await oldProbe.LoginAsync("oldclient", "pw123456", "MACH-OLD", "Player", "zxms"), oldProbe.LastAck ?? "");
+                    await oldProbe.LoginAsync("oldclient", "pw123456", TestMachine.Hex("MACH-OLD"), "Player", "zxms"), oldProbe.LastAck ?? "");
             }
 
             // ---------- ③ config 模式的表里要有这两个键 ----------
@@ -112,7 +112,7 @@ public static class ForceUpdateSuite
 
             using (var oldProbe = await Probe.ConnectAsync("127.0.0.1", czport, "OS"))
             {
-                var oldOk = await oldProbe.LoginAsync("oldclient", "pw123456", "MACH-OLD", "Player", "zxms");
+                var oldOk = await oldProbe.LoginAsync("oldclient", "pw123456", TestMachine.Hex("MACH-OLD"), "Player", "zxms");
                 var oldAck = oldProbe.LastAck ?? "";   //服务端回执原文
                 r.Add("开着时 · 老客户端(没版本段)登录被拒", !oldOk, oldAck);
                 r.Add("拒绝回执以统一记号开头(客户端靠它识别强更)",
@@ -123,7 +123,7 @@ public static class ForceUpdateSuite
                     await WaitOutAsync(ms, "客户端=未知版本", 8000), Svc.LastLines(ms, 3));
 
                 // 老客户端连注册也拦:否则能用旧版刷出新账号
-                var oldRegOk = await oldProbe.RegisterAsync("oldclient2", "pw123456", "MACH-OLD2");
+                var oldRegOk = await oldProbe.RegisterAsync("oldclient2", "pw123456", TestMachine.Hex("MACH-OLD2"));
                 r.Add("开着时 · 老客户端注册也被拒", !oldRegOk, oldProbe.LastAck ?? "");
             }
 
@@ -131,9 +131,9 @@ public static class ForceUpdateSuite
             using (var midProbe = await Probe.ConnectAsync("127.0.0.1", czport, "OS"))
             {
                 r.Add("本端版本客户端注册成功",
-                    await midProbe.RegisterAsync("newclient", "pw123456", "MACH-NEW", version: _selfVersion),
+                    await midProbe.RegisterAsync("newclient", "pw123456", TestMachine.Hex("MACH-NEW"), version: _selfVersion),
                     midProbe.LastAck ?? "");
-                var midOk = await midProbe.LoginAsync("newclient", "pw123456", "MACH-NEW", "Player", "zxms", version: "b0.3.1");
+                var midOk = await midProbe.LoginAsync("newclient", "pw123456", TestMachine.Hex("MACH-NEW"), "Player", "zxms", version: "b0.3.1");
                 r.Add("b0.3.1 客户端登录被拒", !midOk, midProbe.LastAck ?? "");
             }
 
@@ -141,7 +141,7 @@ public static class ForceUpdateSuite
             using (var newProbe = await Probe.ConnectAsync("127.0.0.1", czport, "OS"))
             {
                 r.Add("本端版本客户端登录成功",
-                    await newProbe.LoginAsync("newclient", "pw123456", "MACH-NEW", "Player", "zxms", version: _selfVersion),
+                    await newProbe.LoginAsync("newclient", "pw123456", TestMachine.Hex("MACH-NEW"), "Player", "zxms", version: _selfVersion),
                     newProbe.LastAck ?? "");
                 r.Add("放行也记日志(客户端版本 ≥ 门槛)",
                     await WaitOutAsync(ms, "登录放行 newclient", 8000), Svc.LastLines(ms, 3));
@@ -154,7 +154,7 @@ public static class ForceUpdateSuite
 
             using (var newProbe = await Probe.ConnectAsync("127.0.0.1", czport, "OS"))
             {
-                var highOk = await newProbe.LoginAsync("newclient", "pw123456", "MACH-NEW", "Player", "zxms", version: _selfVersion);
+                var highOk = await newProbe.LoginAsync("newclient", "pw123456", TestMachine.Hex("MACH-NEW"), "Player", "zxms", version: _selfVersion);
                 r.Add("门槛高于客户端版本时被拒", !highOk, newProbe.LastAck ?? "");
             }
 
@@ -166,7 +166,7 @@ public static class ForceUpdateSuite
             using (var newProbe = await Probe.ConnectAsync("127.0.0.1", czport, "OS"))
             {
                 r.Add("清空门槛后本端版本又能登录",
-                    await newProbe.LoginAsync("newclient", "pw123456", "MACH-NEW", "Player", "zxms", version: _selfVersion),
+                    await newProbe.LoginAsync("newclient", "pw123456", TestMachine.Hex("MACH-NEW"), "Player", "zxms", version: _selfVersion),
                     newProbe.LastAck ?? "");
             }
 
@@ -178,13 +178,13 @@ public static class ForceUpdateSuite
             using (var oldProbe = await Probe.ConnectAsync("127.0.0.1", czport, "OS"))
             {
                 r.Add("关掉后老客户端又能登录",
-                    await oldProbe.LoginAsync("oldclient", "pw123456", "MACH-OLD", "Player", "zxms"), oldProbe.LastAck ?? "");
+                    await oldProbe.LoginAsync("oldclient", "pw123456", TestMachine.Hex("MACH-OLD"), "Player", "zxms"), oldProbe.LastAck ?? "");
             }
 
             // ---------- ⑪ 在线旧版被踢:先收 6034 讲原因,再断开 ----------
             var veteran = await Probe.ConnectAsync("127.0.0.1", czport, "OS");
             r.Add("踢线前先让老客户端在线登录",
-                await veteran.LoginAsync("oldclient", "pw123456", "MACH-OLD", "Player", "zxms"), veteran.LastAck ?? "");
+                await veteran.LoginAsync("oldclient", "pw123456", TestMachine.Hex("MACH-OLD"), "Player", "zxms"), veteran.LastAck ?? "");
             veteran.StartReader();
 
             ms.SendCmd("forceupdate 1");

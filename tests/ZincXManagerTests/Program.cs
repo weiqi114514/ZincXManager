@@ -3,11 +3,19 @@ using System.Text;  // 文本编码与 StringBuilder
 using System.Text.Json;  // JsonDocument:检查落盘文件是不是完整 JSON
 using ZincXManagerTests;  // 测试项目自身命名空间
 
-const string Ws = @"G:\文档\deepseek-harness\default-workspace";
-const string DebugMs = @"E:\report\ZincXManager\ZincXManagerServer\bin\Debug\net10.0";
-const string DebugOs = @"E:\report\ZincXManager-Official\ZincXManagerOServer\bin\Debug\net10.0";
-const string LicTool = @"E:\report\ZincXManager-Official\ZincXManagerLicTool\bin\Debug\net10.0\ZincXManagerLicTool.exe";
-const string DebugChat = @"E:\report\ZincXManager\ZincXManagerChat\bin\Debug\net10.0";
+// 测试产物和编译输出默认仍指向原开发机的目录；换机器时可用环境变量覆盖，不必改源码。
+// 例: ZXM_TEST_WS=<仓库>\_qa、ZXM_TEST_DEBUG_MS=<仓库>\ZincXManagerServer\bin\Debug\net10.0。
+static string TestPath(string variable, string fallback)
+{
+    var value = Environment.GetEnvironmentVariable(variable);
+    return string.IsNullOrWhiteSpace(value) ? fallback : value;
+}
+
+var Ws = TestPath("ZXM_TEST_WS", @"G:\文档\deepseek-harness\default-workspace");
+var DebugMs = TestPath("ZXM_TEST_DEBUG_MS", @"E:\report\ZincXManager\ZincXManagerServer\bin\Debug\net10.0");
+var DebugOs = TestPath("ZXM_TEST_DEBUG_OS", @"E:\report\ZincXManager-Official\ZincXManagerOServer\bin\Debug\net10.0");
+var LicTool = TestPath("ZXM_TEST_LIC_TOOL", @"E:\report\ZincXManager-Official\ZincXManagerLicTool\bin\Debug\net10.0\ZincXManagerLicTool.exe");
+var DebugChat = TestPath("ZXM_TEST_DEBUG_CHAT", @"E:\report\ZincXManager\ZincXManagerChat\bin\Debug\net10.0");
 
 var results = new List<SuiteResult>();
 
@@ -74,16 +82,16 @@ if (SuiteFilter.Want()) {
 
         using (var p1 = await Probe.ConnectAsync("127.0.0.1", 21402, "OS"))
         {
-            var reg = await p1.RegisterAsync("csplayer", "pw123456", "MACH-CS-1");
+            var reg = await p1.RegisterAsync("csplayer", "pw123456", TestMachine.Hex("MACH-CS-1"));
             r.Add("新账号注册成功", reg, p1.LastAck ?? "无回执");
-            var login = await p1.LoginAsync("csplayer", "pw123456", "MACH-CS-1", "Player", "zxms");
+            var login = await p1.LoginAsync("csplayer", "pw123456", TestMachine.Hex("MACH-CS-1"), "Player", "zxms");
             r.Add("注册后可直接登录", login, p1.LastAck ?? "无回执");
         }
 
         using (var p2 = await Probe.ConnectAsync("127.0.0.1", 21402, "OS"))
         {
             // 错密码必须失败
-            var bad = await p2.LoginAsync("csplayer", "wrongpass", "MACH-CS-1", "Player", "zxms");
+            var bad = await p2.LoginAsync("csplayer", "wrongpass", TestMachine.Hex("MACH-CS-1"), "Player", "zxms");
             r.Add("错误密码登录被拒", !bad, p2.LastAck ?? "无回执");
         }
 
@@ -92,7 +100,7 @@ if (SuiteFilter.Want()) {
         var users = Directory.Exists(dataDir)
             ? string.Join(Environment.NewLine, Directory.GetFiles(dataDir, "*.json").OrderBy(f => f).Select(File.ReadAllText))
             : "";
-        r.Add("注册记下了机器码", users.Contains("MACH-CS-1"));
+        r.Add("注册记下了机器码", users.Contains(TestMachine.Hex("MACH-CS-1")));
         r.Add("注册记下了来源 IP", users.Contains("127.0.0.1"));
     }
     catch (Exception ex)
@@ -120,8 +128,8 @@ if (SuiteFilter.Want()) {
         r.Add("ZXMS 监听 21403", ms.WaitPort(21403));
 
         using var probe = await Probe.ConnectAsync("127.0.0.1", 21403, "OS");
-        r.Add("探针注册", await probe.RegisterAsync("msgplayer", "pw123456", "MACH-MSG"));
-        r.Add("探针登录", await probe.LoginAsync("msgplayer", "pw123456", "MACH-MSG", "Player", "zxms"));
+        r.Add("探针注册", await probe.RegisterAsync("msgplayer", "pw123456", TestMachine.Hex("MACH-MSG")));
+        r.Add("探针登录", await probe.LoginAsync("msgplayer", "pw123456", TestMachine.Hex("MACH-MSG"), "Player", "zxms"));
 
         // ---- 公告 500 ----
         ms.SendCmd("msg notice text 维护公告 今晚23:00停机维护10分钟");
@@ -202,8 +210,8 @@ if (SuiteFilter.Want()) {
 
         using (var p1 = await Probe.ConnectAsync("127.0.0.1", 21404, "OS"))
         {
-            await p1.RegisterAsync("offplayer", "pw123456", "MACH-OFF");
-            await p1.LoginAsync("offplayer", "pw123456", "MACH-OFF", "Player", "zxms");
+            await p1.RegisterAsync("offplayer", "pw123456", TestMachine.Hex("MACH-OFF"));
+            await p1.LoginAsync("offplayer", "pw123456", TestMachine.Hex("MACH-OFF"), "Player", "zxms");
         }   // 断开
 
         await Task.Delay(600);
@@ -211,7 +219,7 @@ if (SuiteFilter.Want()) {
         await Task.Delay(1200);
 
         using var p2 = await Probe.ConnectAsync("127.0.0.1", 21404, "OS");
-        await p2.LoginAsync("offplayer", "pw123456", "MACH-OFF", "Player", "zxms");
+        await p2.LoginAsync("offplayer", "pw123456", TestMachine.Hex("MACH-OFF"), "Player", "zxms");
         // 登录后客户端会要历史(5005),服务端逐条发 5004,最后 5006
         // 客户端登录后会发 5005 要历史,服务端逐条回 5004,最后 5006 收尾
         await p2.SendAsync(7, ZincXManagerShared.Network.Protocol.MessageHistoryReq, Array.Empty<byte>());
@@ -234,7 +242,7 @@ if (SuiteFilter.Want()) {
     {
         // 预置一条机器码封禁
         File.WriteAllText(Path.Combine(dir, "bans.json"),
-            "[{\"kind\":\"machine\",\"value\":\"MACH-BANNED\",\"expireAt\":null,\"reason\":\"换机刷号\"}]",
+            "[{\"kind\":\"machine\",\"value\":\"" + TestMachine.Hex("MACH-BANNED") + "\",\"expireAt\":null,\"reason\":\"换机刷号\"}]",
             new UTF8Encoding(false));
 
         using var ms = Svc.Start(Path.Combine(dir, "ZincXManagerServer.exe"), dir, new Dictionary<string, string>
@@ -249,32 +257,32 @@ if (SuiteFilter.Want()) {
 
         using (var p = await Probe.ConnectAsync("127.0.0.1", 21405, "OS"))
         {
-            var banned = await p.RegisterAsync("banned1", "pw123456", "MACH-BANNED");
+            var banned = await p.RegisterAsync("banned1", "pw123456", TestMachine.Hex("MACH-BANNED"));
             r.Add("被封机器码注册被拒", !banned, p.LastAck ?? "无回执");
             r.Add("拒绝原因写明封禁", p.LastAck?.Contains("封禁") == true, p.LastAck ?? "");
         }
 
         using (var p = await Probe.ConnectAsync("127.0.0.1", 21405, "OS"))
         {
-            r.Add("未封机器码可以注册", await p.RegisterAsync("good1", "pw123456", "MACH-OK"), p.LastAck ?? "");
+            r.Add("未封机器码可以注册", await p.RegisterAsync("good1", "pw123456", TestMachine.Hex("MACH-OK")), p.LastAck ?? "");
         }
 
         // 解封:ban del 现在要二次确认 —— 先发一次只预览(不删),再带 confirm 才真删
-        ms.SendCmd("ban del machine MACH-BANNED");
+        ms.SendCmd("ban del machine " + TestMachine.Hex("MACH-BANNED"));
         await Task.Delay(500);
-        ms.SendCmd("ban del machine MACH-BANNED confirm");
+        ms.SendCmd("ban del machine " + TestMachine.Hex("MACH-BANNED") + " confirm");
         await Task.Delay(1000);
         using (var p = await Probe.ConnectAsync("127.0.0.1", 21405, "OS"))
         {
-            var ok = await p.RegisterAsync("banned2", "pw123456", "MACH-BANNED");
+            var ok = await p.RegisterAsync("banned2", "pw123456", TestMachine.Hex("MACH-BANNED"));
             r.Add("解封后同机器码可以注册", ok, p.LastAck ?? "");
         }
 
         // 在线封禁:登录一个账号,再 srv ban 它
         using (var p = await Probe.ConnectAsync("127.0.0.1", 21405, "OS"))
         {
-            await p.RegisterAsync("kickme", "pw123456", "MACH-KICK");
-            await p.LoginAsync("kickme", "pw123456", "MACH-KICK", "Player", "zxms");
+            await p.RegisterAsync("kickme", "pw123456", TestMachine.Hex("MACH-KICK"));
+            await p.LoginAsync("kickme", "pw123456", TestMachine.Hex("MACH-KICK"), "Player", "zxms");
             ms.SendCmd("ban user kickme");
             await Task.Delay(1500);
             // 被踢后连接应断开:再要一次历史,收不到任何回执(读返回 null)
@@ -536,8 +544,8 @@ if (SuiteFilter.Want()) {
         {
             using var probe = await Probe.ConnectAsync("127.0.0.1", 21406, "OOS");
             // 官方证明要先登录才给(未登录要证明会被拒,这是设计)
-            var reg = await probe.RegisterAsync("osplayer", "pw123456", "MACH-OS");
-            var login = await probe.LoginAsync("osplayer", "pw123456", "MACH-OS", "Player", "zxmos");
+            var reg = await probe.RegisterAsync("osplayer", "pw123456", TestMachine.Hex("MACH-OS"));
+            var login = await probe.LoginAsync("osplayer", "pw123456", TestMachine.Hex("MACH-OS"), "Player", "zxmos");
             r.Add("ZXMOS 上注册并登录", reg && login, probe.LastAck ?? "");
             var nonce = ZincXManagerShared.Verify.OfficialHandshake.NewNonce();
             await probe.SendAsync(6, ZincXManagerShared.Network.Protocol.OfficialChallenge, Encoding.UTF8.GetBytes(nonce));
@@ -599,8 +607,8 @@ if (SuiteFilter.Want()) {
         {
             r.Add("重启后监听 21407", ms2.WaitPort(21407));
             using var p = await Probe.ConnectAsync("127.0.0.1", 21407, "OS");
-            await p.RegisterAsync("arcplayer", "pw123456", "MACH-ARC");
-            await p.LoginAsync("arcplayer", "pw123456", "MACH-ARC", "Player", "zxms");
+            await p.RegisterAsync("arcplayer", "pw123456", TestMachine.Hex("MACH-ARC"));
+            await p.LoginAsync("arcplayer", "pw123456", TestMachine.Hex("MACH-ARC"), "Player", "zxms");
             await p.SendAsync(7, ZincXManagerShared.Network.Protocol.MessageHistoryReq, Array.Empty<byte>());
 
             var cards = new List<string>();
@@ -862,7 +870,7 @@ if (SuiteFilter.Want()) {
                 using var probe = await Probe.ConnectAsync("127.0.0.1", 21410, "OS");
                 var name = await probe.WaitAsync(ZincXManagerShared.Network.Protocol.ServerName, 6000);
                 r.Add("AOT 版 ZXMS 下发 2001", name == "CSharp-AOT子服", name ?? "没收到");
-                r.Add("AOT 版 ZXMS 能注册账号", await probe.RegisterAsync("aotplayer", "pw123456", "MACH-AOT"), probe.LastAck ?? "");
+                r.Add("AOT 版 ZXMS 能注册账号", await probe.RegisterAsync("aotplayer", "pw123456", TestMachine.Hex("MACH-AOT")), probe.LastAck ?? "");
             }
         }
 
@@ -1378,6 +1386,11 @@ if (SuiteFilter.Want()) {
     ZincXManagerTests.ZFileProbeSuite.RunAsync(results);
 }
 
+// ================= 套件 49:设备身份(兜底来源 / 可信名单 / 热更新 / 旧数据兼容 / 转发剥离) =================
+if (SuiteFilter.Want()) {
+    await ZincXManagerTests.DeviceIdentitySuite.RunAsync(results, Ws, DebugMs);
+}
+
 // ================= 汇总 =================
 Console.WriteLine();
 Console.WriteLine("================= 总表 =================");
@@ -1402,7 +1415,7 @@ return totalFail == 0 ? 0 : 1;
 internal static class SuiteFilter
 {
     /// <summary>套件总数(与 Program.cs 里的套件块数量一致)。</summary>
-    public const int TotalSuites = 48;
+    public const int TotalSuites = 49;
 
     private static HashSet<int>? _only;   // 选中的套件编号;null = 全跑
     private static int _cursor;           // 当前套件块序号,每调用一次 Want 前进一格

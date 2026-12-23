@@ -300,6 +300,7 @@ internal static partial class Program
         new(KeyForceUpdate, "guard", "强制更新", "%0~1", "1 = 旧版拒绝登录", "0"),
         new(KeyMinVersion, "guard", "最低版本", "%string", "留空 = 跟本端一致", ""),
         new(KeyMachineRequire, "machine", "机器码必填", "%0~1", "1 = 取不到就拒绝", DefaultMachineRequire ? "1" : "0"),
+        new(KeyMachineTrust, "machine", "可信设备身份来源", "%string/32c", "1~5 逗号分隔；none = 都不信；只是来源选择，不是身份认证", DefaultMachineTrust),
         new(KeyBindMax, "bind", "绑定上限", "%0~1000", "0 = 不限", DefaultBindMax.ToString()),
         new(KeyAccountMaxPer, "account", "每机账号上限", "%0~65535", "0 = 不限；改完重启", DefaultAccountMaxPer.ToString()),
         new(KeyPersistDays, "bind", "免确认天数", "%0~3650", "0 = 不限期", DefaultPersistDays.ToString()),
@@ -333,6 +334,15 @@ internal static partial class Program
 
     /// <summary>机器码必填当前值(启动时读配置,配置模式里改立刻生效)。</summary>
     private static bool _machineRequire = DefaultMachineRequire;
+
+    /// <summary>可信设备身份来源(config 的 machine.trust):位 0~4 对应来源 1~5;只是来源选择,不是身份认证(来源由客户端上报,可伪造)。</summary>
+    private const string KeyMachineTrust = "machine.trust";
+
+    /// <summary>默认信任主板序列号、已验证的云实例 ID、系统 UUID;OS 安装 ID 和应用随机 ID 需服主显式开启。信任名单只是来源选择,不是身份认证。</summary>
+    private const string DefaultMachineTrust = "1,2,3";
+
+    /// <summary>当前可信来源位掩码;配置模式改完立刻生效,每次登录/注册读取。</summary>
+    private static int _machineTrustMask = DeviceIdentity.DefaultTrustedSourcesMask;
 
     /// <summary>每台机器最多几个账号(config 的 account.maxper):0 = 不限。</summary>
     private const string KeyAccountMaxPer = "account.maxper";
@@ -1352,7 +1362,7 @@ internal static partial class Program
                 var passwordHash = parts.Length > 1 ? parts[1] : "";
                 var level = parts.Length > 2 ? parts[2].Trim() : Protocol.RegisterLevel;
                 var side = DecideAccountSide(level, parts.Length > 3 ? parts[3] : "");
-                var machine = parts.Length > 4 ? parts[4].Trim() : "";
+                var legacyMachine = parts.Length > 4 ? parts[4].Trim() : "";
                 // 第 6/7 段是挑战-响应(loginNonce / proof),用于本地账号增强校验
                 var loginNonce = parts.Length > 6 ? parts[6].Trim() : "";
                 var loginProof = parts.Length > 7 ? parts[7].Trim() : "";
@@ -1381,15 +1391,11 @@ internal static partial class Program
                     break;
                 }
 
-                // 机器码为空 = 客户端取不到主板序列号(见 MachineCode.ValueForLogin)。
-                // 严格模式直接拒:这种客户端算不出能区分机器的值,放进来等于没有机器码封禁;
-                // 宽松模式放行,但绝不把空串写进账号、也不拿空串去匹配机器码封禁(Bans.Check 对空串不命中)。
-                if (machine.Length == 0 && _machineRequire)
+                // 新客户端在包尾追加带版本/来源的身份信封;服务端只从可信来源中选优先级最高的一项。
+                // 有效 token 才进入封禁、名额、免登录基线;宽松模式没有可信来源时仍是空串。
+                if (!TryResolveDeviceMachine(parts, legacyMachine, "登录", user, packet, out var machine, out var identityError))
                 {
-                    Logger.Log(LogLevel.Warning,
-                        $"[机器码] 拒绝登录 {user}:客户端取不到主板序列号({KeyMachineRequire}=1) ← {Where(packet.Connection)}");
-                    await packet.SendAsync(Protocol.AccountLoginAck,
-                        "err|取不到主板序列号,本服要求绑定机器码;请确认主板序列号可读后重试,或联系服主关闭机器码必填", packet.Id);
+                    await packet.SendAsync(Protocol.AccountLoginAck, "err|" + identityError, packet.Id);
                     break;
                 }
 
@@ -2068,6 +2074,28 @@ internal static partial class Program
         Logger.Log(LogLevel.Info, _machineRequire
             ? $"[机器码] 必填:开(客户端取不到主板序列号就拒绝登录/注册;config 里 {KeyMachineRequire}=0 可关)"
             : $"[机器码] 必填:关(取不到主板序列号也能登录,但不记录机器码,机器码封禁对这类账号无效)");
+
+        // 可信设备身份来源:缺配置写默认 1,2,3;非法值不覆盖文件,运行时退回默认并明确告警
+        var machineTrustText = config.MapGet(KeyMachineTrust).Trim();
+        if (machineTrustText.Length == 0)
+        {
+            machineTrustText = DefaultMachineTrust;
+            WriteConfigEntry(config, KeyMachineTrust, machineTrustText);
+            Logger.Log(LogLevel.Info,
+                $"[CONFIG]{KeyMachineTrust} 未配置,已写入默认值 {machineTrustText}(可信设备身份来源 1~5)");
+        }
+        if (DeviceIdentity.TryParseTrustedSources(machineTrustText, out var machineTrustMask))
+        {
+            _machineTrustMask = machineTrustMask;
+        }
+        else
+        {
+            _machineTrustMask = DeviceIdentity.DefaultTrustedSourcesMask;
+            Logger.Log(LogLevel.Warning,
+                $"[设备身份] {KeyMachineTrust}={machineTrustText} 无效(只能是 1~5 的逗号列表或 none),暂按默认 {DefaultMachineTrust} 处理");
+        }
+        Logger.Log(LogLevel.Info,
+            $"[设备身份] 可信来源:{DeviceIdentity.FormatTrustedSources(_machineTrustMask)}(1 主板序列号,2 已验证云实例ID,3 系统UUID,4 系统安装ID,5 应用随机ID;只是来源选择,不是身份认证)");
 
         // 每机账号上限:缺配置就写默认值,让服主知道有这个开关
         var maxPerText = config.MapGet(KeyAccountMaxPer).Trim();
@@ -3097,7 +3125,12 @@ internal static partial class Program
 
         try
         {
-            var payload = tail.Length == 0 ? packet.Data : [.. packet.Data, .. Encoding.UTF8.GetBytes(tail)];
+            // 新设备身份信封只给本地服务端用。ZXMOS 继续收到原样的旧负载,不接触新字段。
+            var payload = DeviceIdentity.StripEnvelopeFromPayload(packet.Data);
+            if (tail.Length > 0)
+            {
+                payload = [.. payload, .. Encoding.UTF8.GetBytes(tail)];
+            }
             await os.WriteAsync(new Packet(relayId, osType, payload));
             Logger.Log(LogLevel.Info, $"[ZXMOS] 已转发账号请求 type={osType}(relay={relayId})给官方服务端");
             return true;
@@ -3301,6 +3334,7 @@ internal static partial class Program
             KeyPersistDays => _persistDays.ToString(),
             KeyConfirmAlways => _confirmAlways ? "1" : "0",
             KeyMachineRequire => _machineRequire ? "1" : "0",
+            KeyMachineTrust => DeviceIdentity.FormatTrustedSources(_machineTrustMask),
             //这个键改完重启才生效,内存里还是旧值;回显要读文件里的值,否则控制台会打印旧数
             KeyAccountMaxPer => config.MapGet(KeyAccountMaxPer).Trim() is { Length: > 0 } maxPerText ? maxPerText : _accountMaxPer.ToString(),
             KeyZxmmReconnect => _zxmmReconnect.ToString(),
@@ -3578,6 +3612,18 @@ internal static partial class Program
                 Logger.Log(LogLevel.Info, _machineRequire
                     ? "[机器码] 已开启必填:取不到主板序列号的客户端拒绝登录/注册(立刻生效)"
                     : "[机器码] 已关闭必填:取不到主板序列号也能登录,但不记录机器码,机器码封禁对这类账号无效(立刻生效)");
+                return "";
+
+            case KeyMachineTrust:
+                if (!DeviceIdentity.TryParseTrustedSources(value, out var machineTrustMask))
+                {
+                    return "只能填 1~5 的逗号分隔列表(如 1,2,3),或 none(一个都不信任)";
+                }
+                var machineTrustCanonical = DeviceIdentity.FormatTrustedSources(machineTrustMask);
+                Volatile.Write(ref _machineTrustMask, machineTrustMask);
+                config.WriteFileMap(KeyMachineTrust, machineTrustCanonical);
+                Logger.Log(LogLevel.Info,
+                    $"[设备身份] 可信来源已改为 {machineTrustCanonical}(立刻生效;未受信任的来源不会被采用)");
                 return "";
 
             case KeyZxmmReconnect:

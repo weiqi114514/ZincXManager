@@ -188,8 +188,8 @@ public static class ZxmmChain
             r.Add("日志打出专用通道已连上", await WaitOutAsync(ms, "专用通道已连上", 8000), Svc.LastLines(ms, 3));
 
             using var probe = await Probe.ConnectAsync("127.0.0.1", czport, "OS");
-            r.Add("探针注册账号", await probe.RegisterAsync("bindplayer", "pw123456", "MACH-ZXMM"), probe.LastAck ?? "");
-            r.Add("探针登录账号", await probe.LoginAsync("bindplayer", "pw123456", "MACH-ZXMM", "Player", "zxms"), probe.LastAck ?? "");
+            r.Add("探针注册账号", await probe.RegisterAsync("bindplayer", "pw123456", TestMachine.Hex("MACH-ZXMM")), probe.LastAck ?? "");
+            r.Add("探针登录账号", await probe.LoginAsync("bindplayer", "pw123456", TestMachine.Hex("MACH-ZXMM"), "Player", "zxms"), probe.LastAck ?? "");
 
             // 注册/登录走的是按需读包，等它们做完再起后台读线程，否则两个读者会抢同一个流
             probe.StartReader();
@@ -258,8 +258,8 @@ public static class ZxmmChain
             {
                 using (var intruder = await Probe.ConnectAsync("127.0.0.1", czport, "OS"))
                 {
-                    var regOk = await intruder.RegisterAsync("intruder", "pw123456", "MACH-ZXMM");
-                    var loginOk = await intruder.LoginAsync("intruder", "pw123456", "MACH-ZXMM", "Player", "zxms");
+                    var regOk = await intruder.RegisterAsync("intruder", "pw123456", TestMachine.Hex("MACH-ZXMM"));
+                    var loginOk = await intruder.LoginAsync("intruder", "pw123456", TestMachine.Hex("MACH-ZXMM"), "Player", "zxms");
                     r.Add("第二个账号能注册登录", regOk && loginOk, intruder.LastAck ?? "");
 
                     await intruder.SendAsync(21, Protocol.LoginAnswer, Encoding.UTF8.GetBytes(askId + "|yes"));

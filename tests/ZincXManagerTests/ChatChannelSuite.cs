@@ -172,21 +172,21 @@ public static class ChatChannelSuite
             for (var index = 1; index <= 3; index++)
             {
                 using var filler = await Probe.ConnectAsync("127.0.0.1", czport, "ZXMC");   //只用来注册本地账号
-                await filler.RegisterAsync("localonly" + index, "pw123456", "MACH-FILL-" + index);
+                await filler.RegisterAsync("localonly" + index, "pw123456", TestMachine.Hex("MACH-FILL-" + index));
             }
 
             // ---------- 两个官方账号经中转登录:各拿一份 510 ----------
             using var one = await Probe.ConnectAsync("127.0.0.1", czport, "OS");
-            var oneReg = await one.RegisterAsync("chatone", "pw123456", "MACH-CHAT-1");
-            var oneLogin = await one.LoginAsync("chatone", "pw123456", "MACH-CHAT-1", "Player", "zxmos");
+            var oneReg = await one.RegisterAsync("chatone", "pw123456", TestMachine.Hex("MACH-CHAT-1"));
+            var oneLogin = await one.LoginAsync("chatone", "pw123456", TestMachine.Hex("MACH-CHAT-1"), "Player", "zxmos");
             one.StartReader();
             r.Add("账号一 经中转注册并登录", oneReg && oneLogin, one.LastAck ?? "");
             var helloOne = await one.TakeQueuedAsync(Protocol.ChatHello, 15000);   //账号一的 510
             r.Add("账号一 收到 5010", helloOne is not null, Svc.LastLines(ms, 3));
 
             using var two = await Probe.ConnectAsync("127.0.0.1", czport, "OS");
-            var twoReg = await two.RegisterAsync("chattwo", "pw123456", "MACH-CHAT-2");
-            var twoLogin = await two.LoginAsync("chattwo", "pw123456", "MACH-CHAT-2", "Player", "zxmos");
+            var twoReg = await two.RegisterAsync("chattwo", "pw123456", TestMachine.Hex("MACH-CHAT-2"));
+            var twoLogin = await two.LoginAsync("chattwo", "pw123456", TestMachine.Hex("MACH-CHAT-2"), "Player", "zxmos");
             two.StartReader();
             r.Add("账号二 经中转注册并登录", twoReg && twoLogin, two.LastAck ?? "");
             var helloTwo = await two.TakeQueuedAsync(Protocol.ChatHello, 15000);   //账号二的 510

@@ -18,8 +18,10 @@ internal static class AutoLoginSuite
     /// <summary>本套件独占端口(避开 214xx / 215xx 已占用的段)。</summary>
     private const int Port = 21540;
 
-    /// <summary>机器码:只要能跟存档对上,值本身无所谓。</summary>
-    private const string Machine = "auto-login-machine-a";
+    /// <summary>机器码:旧客户端真实格式(64 位小写十六进制),值只需与存档对得上。</summary>
+    private static readonly string Machine = TestMachine.Hex("auto-login-machine-a");
+    /// <summary>换机用例用的另一台机器:同样是合法格式但值不同。</summary>
+    private static readonly string OtherMachine = TestMachine.Hex("another-machine");
 
     /// <summary>跑这一套断言的入口。</summary>
     /// <param name="results">总结果表。</param>
@@ -202,7 +204,7 @@ internal static class AutoLoginSuite
 
             using (var otherMachine = await Probe.ConnectAsync(lanIp, Port, "OS"))
             {
-                var ok = await otherMachine.LoginAsync("autoadm", "pw123456", "another-machine", "HAdmin", "zxms", 8000, "", autoLogin: true);
+                var ok = await otherMachine.LoginAsync("autoadm", "pw123456", OtherMachine, "HAdmin", "zxms", 8000, "", autoLogin: true);
                 var ack = otherMachine.LastAck ?? "";
                 r.Add("局域网 + 换机器码 + 免登录 → 被拒", !ok, ack);
                 r.Add("拒绝原因是「不是上次登录的那台机器」",
@@ -212,7 +214,7 @@ internal static class AutoLoginSuite
             // 同机手输密码不该被拦:校验只对免登录生效
             using (var manualOther = await Probe.ConnectAsync(lanIp, Port, "OS"))
             {
-                var ok = await manualOther.LoginAsync("autoadm", "pw123456", "another-machine", "HAdmin", "zxms");
+                var ok = await manualOther.LoginAsync("autoadm", "pw123456", OtherMachine, "HAdmin", "zxms");
                 r.Add("局域网 + 换机器码 + 手输密码 → 放行(校验只对免登录)", ok, manualOther.LastAck ?? "");
             }
 

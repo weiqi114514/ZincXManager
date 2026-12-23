@@ -115,7 +115,7 @@ internal static partial class Program
         var user = parts.Length > 0 ? parts[0].Trim() : "";
         var passwordHash = parts.Length > 1 ? parts[1] : "";
         // 第 3 段是客户端机器码(老客户端没这段,当空处理)
-        var regMachine = parts.Length > 2 ? parts[2].Trim() : "";
+        var legacyRegMachine = parts.Length > 2 ? parts[2].Trim() : "";
         // 注册负载最后一段也是客户端版本(名称|密文|机器码|nonce|proof|版本)
         var regVersion = parts.Length > 5 ? parts[5].Trim() : "";
 
@@ -140,13 +140,10 @@ internal static partial class Program
             return;
         }
 
-        // 注册这条分支的机器码规则与登录一致:空串 + 严格模式 → 拒绝,不写账号
-        if (regMachine.Length == 0 && _machineRequire)
+        // 与登录共用同一份来源信任规则;后面的封禁、名额、落库只用这里选出的有效身份。
+        if (!TryResolveDeviceMachine(parts, legacyRegMachine, "注册", user, packet, out var regMachine, out var regIdentityError))
         {
-            Logger.Log(LogLevel.Warning,
-                $"[机器码] 拒绝注册 {user}:客户端取不到主板序列号({KeyMachineRequire}=1) ← {Where(packet.Connection)}");
-            await packet.SendAsync(Protocol.AccountRegisterAck,
-                "err|取不到主板序列号,本服要求绑定机器码;请确认主板序列号可读后重试,或联系服主关闭机器码必填", packet.Id);
+            await packet.SendAsync(Protocol.AccountRegisterAck, "err|" + regIdentityError, packet.Id);
             return;
         }
 

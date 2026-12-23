@@ -29,10 +29,40 @@ public static class MachineCode
     /// <summary>主板序列号取不到时的占位值。</summary>
     private const string BoardPlaceholder = "noboard";
 
+    private static readonly object CacheLock = new();
     private static string? _cached;
+    private static bool _boardSerialLoaded;
+    private static string? _boardSerial;
+    private static bool _smbiosTableLoaded;
+    private static byte[]? _smbiosTable;
+    private static bool _macIoregLoaded;
+    private static string? _macIoreg;
+
+    /// <summary>测试注入的 SMBIOS 表读取器;为 null 时走真实实现。</summary>
+    internal static Func<byte[]?>? SmbiosReaderForTests;
+
+    /// <summary>测试注入的 macOS ioreg 输出读取器;为 null 时走真实实现。</summary>
+    internal static Func<string?>? MacIoregReaderForTests;
+
+    /// <summary>实际调用 SMBIOS 表读取器的次数(缓存命中不计数)。</summary>
+    internal static int SmbiosReadCount;
+
+    /// <summary>实际调用 macOS ioreg 读取器的次数(缓存命中不计数)。</summary>
+    internal static int MacIoregReadCount;
 
     /// <summary>本机机器码(64 位小写十六进制)。</summary>
-    public static string Value => _cached ??= Build();
+    public static string Value
+    {
+        get
+        {
+            var cached = _cached;
+            if (cached is not null) return cached;
+            lock (CacheLock)
+            {
+                return _cached ??= Build();
+            }
+        }
+    }
 
     /// <summary>本机能不能取到真实主板序列号;取不到时机器码是固定占位值,不能用来区分机器。</summary>
     public static bool HasSerial => BoardSerial() != BoardPlaceholder;
@@ -44,17 +74,26 @@ public static class MachineCode
     private static string Build()
         => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(BoardSerial()))).ToLowerInvariant();
 
-    /// <summary>取主板序列号;取不到或拿到出厂占位串时返回 <c>noboard</c>。</summary>
+    /// <summary>取主板序列号;取不到或拿到出厂占位串时返回 <c>noboard</c>。结果含占位值一起缓存,告警只打一次。</summary>
     private static string BoardSerial()
     {
-        var raw = ReadBoardSerial();
-        if (IsPlaceholderSerial(raw))
+        lock (CacheLock)
         {
-            LogMissing("主板");
-            return BoardPlaceholder;
-        }
+            if (_boardSerialLoaded) return _boardSerial!;
+            var raw = ReadBoardSerial();
+            if (IsPlaceholderSerial(raw))
+            {
+                LogMissing("主板");
+                _boardSerial = BoardPlaceholder;
+            }
+            else
+            {
+                _boardSerial = raw!.Trim();
+            }
 
-        return raw!.Trim();
+            _boardSerialLoaded = true;
+            return _boardSerial;
+        }
     }
 
     /// <summary>记一条「取不到序列号」的警告;不抛异常、不影响机器码生成。</summary>
@@ -79,10 +118,25 @@ public static class MachineCode
 
     /// <summary>
     /// 调 kernel32!GetSystemFirmwareTable 取整张 SMBIOS 表,返回表体(已剥掉 8 字节的 RawSMBIOSData 头)。
-    /// 取不到返回 null。
+    /// 取不到返回 null。结果含 null 一起缓存,来源 1 与来源 3 共享同一份表。
     /// </summary>
     [SupportedOSPlatform("windows")]
-    private static byte[]? ReadSmbiosTable()
+    internal static byte[]? ReadSmbiosTable()
+    {
+        lock (CacheLock)
+        {
+            if (_smbiosTableLoaded) return _smbiosTable;
+            var reader = SmbiosReaderForTests;
+            _smbiosTable = reader is not null ? reader() : ReadSmbiosTableCore();
+            SmbiosReadCount++;
+            _smbiosTableLoaded = true;
+            return _smbiosTable;
+        }
+    }
+
+    /// <summary>真实读取 SMBIOS 表;只由 <see cref="ReadSmbiosTable"/> 在缓存未命中时调用。</summary>
+    [SupportedOSPlatform("windows")]
+    private static byte[]? ReadSmbiosTableCore()
     {
         try
         {
@@ -147,7 +201,7 @@ public static class MachineCode
     }
 
     /// <summary>从字符串集起点跳过整段,返回下一个结构的偏移;越界返回 -1。</summary>
-    private static int SkipSmbiosStructure(byte[] table, int stringStart)
+    internal static int SkipSmbiosStructure(byte[] table, int stringStart)
     {
         if (stringStart >= table.Length) return -1;
 
@@ -197,7 +251,7 @@ public static class MachineCode
         => ReadFirstLine("/sys/class/dmi/id/board_serial") ?? ReadFirstLine("/sys/class/dmi/id/product_serial");
 
     /// <summary>读一个文本文件的首行内容(已去首尾空白);不存在、读不到、内容为空都返回 null。</summary>
-    private static string? ReadFirstLine(string path)
+    internal static string? ReadFirstLine(string path)
     {
         try
         {
@@ -216,10 +270,24 @@ public static class MachineCode
 
     // ── macOS:ioreg ───────────────────────────────────────────────────
 
+    /// <summary>macOS ioreg 的 IOPlatformExpertDevice 输出;结果含 null 一起缓存,来源 1 与来源 3 共用。</summary>
+    internal static string? ReadMacPlatformExpertOutput()
+    {
+        lock (CacheLock)
+        {
+            if (_macIoregLoaded) return _macIoreg;
+            var reader = MacIoregReaderForTests;
+            _macIoreg = reader is not null ? reader() : RunCommand("/usr/sbin/ioreg", "-rd1 -c IOPlatformExpertDevice");
+            MacIoregReadCount++;
+            _macIoregLoaded = true;
+            return _macIoreg;
+        }
+    }
+
     /// <summary>macOS:ioreg 取 IOPlatformSerialNumber(整机序列号,与主板一一对应)。</summary>
     private static string? ReadBoardSerialMac()
     {
-        var output = RunCommand("/usr/sbin/ioreg", "-rd1 -c IOPlatformExpertDevice");
+        var output = ReadMacPlatformExpertOutput();
         if (string.IsNullOrEmpty(output)) return null;
 
         // 输出形如:    "IOPlatformSerialNumber" = "C02XXXXXXXXX"
@@ -241,7 +309,7 @@ public static class MachineCode
     }
 
     /// <summary>跑一个只读子进程取标准输出;5 秒没结束就当取不到(杀掉子进程)。</summary>
-    private static string? RunCommand(string fileName, string arguments)
+    internal static string? RunCommand(string fileName, string arguments)
     {
         try
         {
@@ -327,4 +395,21 @@ public static class MachineCode
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint GetSystemFirmwareTable(uint firmwareTableProviderSignature, uint firmwareTableId,
         byte[]? firmwareTableBuffer, uint bufferSize);
+
+    /// <summary>测试用:清空全部静态缓存与读取计数,保留已设置的测试钩子。</summary>
+    internal static void ResetCacheForTests()
+    {
+        lock (CacheLock)
+        {
+            _cached = null;
+            _boardSerialLoaded = false;
+            _boardSerial = null;
+            _smbiosTableLoaded = false;
+            _smbiosTable = null;
+            _macIoregLoaded = false;
+            _macIoreg = null;
+            SmbiosReadCount = 0;
+            MacIoregReadCount = 0;
+        }
+    }
 }

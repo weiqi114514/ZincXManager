@@ -425,13 +425,17 @@ public static class MachineQuotaSuite
     private static async Task<string> RegisterAsync(Probe probe, string user, string machine)
     {
         probe.DrainQueued(Protocol.AccountRegisterAck);
-        await probe.RegisterAsync(user, Pass, machine, 8000, SelfVersion);
+        await probe.RegisterAsync(user, Pass, FixtureMachine(machine), 8000, SelfVersion);
         return probe.LastAck ?? "(无回执)";
     }
 
     /// <summary>登录一次,返回回执原文(只读这条请求的回执)。</summary>
     private static async Task<string> LoginAsync(Probe probe, string user, string machine)
-        => await probe.LoginAgainAsync(user, Pass, machine, Protocol.RegisterLevel, "zxms", 8000, SelfVersion) ?? "(无回执)";
+        => await probe.LoginAgainAsync(user, Pass, FixtureMachine(machine), Protocol.RegisterLevel, "zxms", 8000, SelfVersion) ?? "(无回执)";
+
+    /// <summary>把夹具标签转成旧客户端合法的 64 位小写十六进制;空串保持空串。</summary>
+    private static string FixtureMachine(string label)
+        => label.Length == 0 ? "" : TestMachine.Hex(label);
 
     /// <summary>按账号名找它的 json 全文;找不到返回空串。</summary>
     private static string AccountJson(string dir, string name)
@@ -457,7 +461,7 @@ public static class MachineQuotaSuite
 
     /// <summary>json 里的 machine 是不是这个值(空串与带值能区分开)。</summary>
     private static bool MachineIs(string json, string machine)
-        => json.Contains("\"machine\":\"" + machine + "\"", StringComparison.Ordinal);
+        => json.Contains("\"machine\":\"" + FixtureMachine(machine) + "\"", StringComparison.Ordinal);
 
     /// <summary>读服务端正在写的文件:FileShare.ReadWrite 打开,免得把它的写入顶掉。</summary>
     private static string ReadShared(string path)

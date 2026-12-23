@@ -10,6 +10,7 @@ using ZincXManagerClient.Logging;  // 客户端自身
 using ZincXManagerClient.Models;  // 客户端自身
 using ZincXManagerClient.Chat;  // ChatBridge:聊天后端的门牌(510)
 using ZincXManagerClient.Modules;  // 模块开关:202 里的 modules= 在连接页就要解析
+using ZincXManagerShared.Account;  // 共享库
 using ZincXManagerShared.Logging;  // 共享库
 using ZincXManagerShared.Network;  // 共享库
 using ZincXManagerShared.Verify;  // 共享库
@@ -554,11 +555,21 @@ public partial class ConnectViewModel : ViewModelBase, IDisposable
             return false;
         }
 
+        var loginLevel = ClientSession.LoginLevel;
+        var loginSide = ClientSession.LoginSide;
+        var mode = Mode;
         var nonce = ZincXManagerShared.Account.LoginProof.NewNonce();   //本次挑战
         var proof = ZincXManagerShared.Account.LoginProof.Compute(hash, nonce);   //挑战响应
         var version = ZincXManagerClient.Services.UpdateService.CurrentVersion;   //本端版本号(强制更新要它)
-        var payload = $"{user}|{hash}|{ClientSession.LoginLevel}|{ClientSession.LoginSide}|" +
-                      $"{ZincXManagerShared.Account.MachineCode.ValueForLogin}||{nonce}|{proof}|{version}|0";
+        string BuildLegacyPayload() => $"{user}|{hash}|{loginLevel}|{loginSide}|" +
+                      $"{MachineCode.ValueForLogin}||{nonce}|{proof}|{version}|0";
+        // 重登沿用连接模式:直连 ZXMOS 保持旧格式,经本地 ZXMS 才附加设备身份信封。
+        // 机器码读取会卡住调用线程(含 macOS 子进程),整段拼装放到后台线程;OOS 只跳信封。
+        var payload = await Task.Run(async () =>
+        {
+            var legacyPayload = BuildLegacyPayload();
+            return mode == "OOS" ? legacyPayload : await DeviceIdentity.AppendToPayloadAsync(legacyPayload);
+        });
 
         var wait = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);   //等 6001
         void OnReply(ushort type, string text)

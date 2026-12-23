@@ -78,8 +78,8 @@ public static class ClientIpSuite
 
             // ---------- ② 登录后上报合法的局域网地址:接受并记日志 ----------
             using var probe = await Probe.ConnectAsync("127.0.0.1", czport, "OS");
-            r.Add("账号注册", await probe.RegisterAsync("iptester", "pw123456", "MACH-IP"), probe.LastAck ?? "");
-            r.Add("账号登录", await probe.LoginAsync("iptester", "pw123456", "MACH-IP", "Player", "zxms"), probe.LastAck ?? "");
+            r.Add("账号注册", await probe.RegisterAsync("iptester", "pw123456", TestMachine.Hex("MACH-IP")), probe.LastAck ?? "");
+            r.Add("账号登录", await probe.LoginAsync("iptester", "pw123456", TestMachine.Hex("MACH-IP"), "Player", "zxms"), probe.LastAck ?? "");
             probe.StartReader();
 
             const string lanIp = "192.168.31.77";   //客户端自报的局域网地址
@@ -144,8 +144,8 @@ public static class ClientIpSuite
 
             // ---------- ⑥ 第二个账号没上报过:进服时向它的客户端要一次(6033),这次 6021 仍是四段 ----------
             using var probe2 = await Probe.ConnectAsync("127.0.0.1", czport, "OS");
-            r.Add("第二个账号注册", await probe2.RegisterAsync("iptester2", "pw123456", "MACH-IP2"), probe2.LastAck ?? "");
-            r.Add("第二个账号登录", await probe2.LoginAsync("iptester2", "pw123456", "MACH-IP2", "Player", "zxms"), probe2.LastAck ?? "");
+            r.Add("第二个账号注册", await probe2.RegisterAsync("iptester2", "pw123456", TestMachine.Hex("MACH-IP2")), probe2.LastAck ?? "");
+            r.Add("第二个账号登录", await probe2.LoginAsync("iptester2", "pw123456", TestMachine.Hex("MACH-IP2"), "Player", "zxms"), probe2.LastAck ?? "");
             probe2.StartReader();
 
             const string playerB = "ipplayer2";   //第二个玩家名

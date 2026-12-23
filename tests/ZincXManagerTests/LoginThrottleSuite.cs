@@ -45,7 +45,7 @@ internal static class LoginThrottleSuite
             // 先建一个真账号,后面用它验证「输对了还能进」
             using (var reg = await Probe.ConnectAsync("127.0.0.1", 21419, "OS"))
             {
-                var okReg = await reg.RegisterAsync("throttleone", "rightpass", "machine-a");
+                var okReg = await reg.RegisterAsync("throttleone", "rightpass", TestMachine.Hex("machine-a"));
                 r.Add("先注册一个账号当靶子", okReg, reg.LastAck ?? "没回执");
             }
 
@@ -54,7 +54,7 @@ internal static class LoginThrottleSuite
             for (var i = 1; i <= WrongTries; i++)
             {
                 using var bad = await Probe.ConnectAsync("127.0.0.1", 21419, "OS");
-                var ok = await bad.LoginAsync("throttleone", "wrongpass", "machine-a", "Player", "zxms");
+                var ok = await bad.LoginAsync("throttleone", "wrongpass", TestMachine.Hex("machine-a"), "Player", "zxms");
                 var ack = bad.LastAck ?? "";
                 if (ack.Contains("失败次数过多"))
                 {
@@ -72,7 +72,7 @@ internal static class LoginThrottleSuite
             // 被挡期间即使密码正确也必须进不去 —— 否则限速只是挡错误的,没意义
             using (var right = await Probe.ConnectAsync("127.0.0.1", 21419, "OS"))
             {
-                var ok = await right.LoginAsync("throttleone", "rightpass", "machine-a", "Player", "zxms");
+                var ok = await right.LoginAsync("throttleone", "rightpass", TestMachine.Hex("machine-a"), "Player", "zxms");
                 var ack = right.LastAck ?? "";
                 r.Add("封禁期间密码正确也进不去", !ok && ack.Contains("失败次数过多"), ack);
             }
@@ -80,7 +80,7 @@ internal static class LoginThrottleSuite
             // 别的 IP 不受影响:这里没法造真别的 IP,只能验证不同连接(同 IP)依然被封
             using (var other = await Probe.ConnectAsync("127.0.0.1", 21419, "OS"))
             {
-                var ok = await other.LoginAsync("throttleone", "rightpass", "machine-b", "Player", "zxms");
+                var ok = await other.LoginAsync("throttleone", "rightpass", TestMachine.Hex("machine-b"), "Player", "zxms");
                 r.Add("封禁是按 IP 的,换机器码也照挡", !ok, other.LastAck ?? "");
             }
 

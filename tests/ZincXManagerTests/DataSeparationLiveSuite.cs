@@ -215,7 +215,7 @@ public static class DataSeparationLiveSuite
 
         using (var probe = await Probe.ConnectAsync("127.0.0.1", Port, "OS"))
         {
-            var registered = await probe.RegisterAsync(user, pass, "m-log", 8000, SelfVersion);
+            var registered = await probe.RegisterAsync(user, pass, TestMachine.Hex("m-log"), 8000, SelfVersion);
             ack = probe.LastAck ?? "";
             r.Add("注册测试账号(给日志用)", registered, ack);
             if (!registered)
@@ -223,7 +223,7 @@ public static class DataSeparationLiveSuite
                 return;
             }
 
-            var logged = await probe.LoginAsync(user, pass, "m-log", Protocol.RegisterLevel, "zxms", 8000, SelfVersion);
+            var logged = await probe.LoginAsync(user, pass, TestMachine.Hex("m-log"), Protocol.RegisterLevel, "zxms", 8000, SelfVersion);
             r.Add("登录测试账号", logged, probe.LastAck ?? "");
         }   //probe 释放 → 连接断开,再打一条带账号的「断开」日志
 
