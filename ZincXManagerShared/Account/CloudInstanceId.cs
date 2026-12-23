@@ -83,6 +83,8 @@ public sealed class HttpCloudMetadataTransport : ICloudMetadataTransport
 
     public async Task<CloudMetadataResponse?> SendAsync(CloudMetadataRequest request, CancellationToken cancellationToken)
     {
+        // 预算已耗尽或调用方已取消时不再发起新请求,避免白白等待连接超时。
+        if (cancellationToken.IsCancellationRequested) return null;
         try
         {
             using var message = new HttpRequestMessage(new HttpMethod(request.Method), request.Url);
@@ -117,7 +119,8 @@ public sealed class CloudInstanceIdProvider : IVerifiedCloudInstanceIdProvider
 {
     public static CloudInstanceIdProvider Shared { get; } = new(HttpCloudMetadataTransport.Shared, CloudInstanceIdSources.Default);
 
-    private static readonly TimeSpan TotalBudget = TimeSpan.FromMilliseconds(1600);
+    /// <summary>一次云探测所有来源合计的总预算;在途请求在截止点被取消。</summary>
+    public static readonly TimeSpan TotalBudget = TimeSpan.FromMilliseconds(1600);
     private readonly ICloudMetadataTransport _transport;
     private readonly IReadOnlyList<ICloudInstanceIdSource> _sources;
 
@@ -130,23 +133,33 @@ public sealed class CloudInstanceIdProvider : IVerifiedCloudInstanceIdProvider
         _sources = list;
     }
 
+    /// <summary>同步兼容入口;受总预算约束,预算内拿不到返回 null,不抛异常。</summary>
     public string? GetVerifiedInstanceId()
     {
         try { return DetectAsync(CancellationToken.None).GetAwaiter().GetResult(); }
         catch { return null; }
     }
 
-    private async Task<string?> DetectAsync(CancellationToken cancellationToken)
+    /// <summary>异步入口;预算耗尽、调用方取消或没有可用来源时返回 null。</summary>
+    public Task<string?> GetVerifiedInstanceIdAsync(CancellationToken cancellationToken = default) => DetectAsync(cancellationToken);
+
+    /// <summary>在总预算内按顺序尝试各来源;截止点取消在途请求,预算耗尽或调用方取消时返回 null。</summary>
+    public async Task<string?> DetectAsync(CancellationToken cancellationToken = default)
     {
-        var started = Environment.TickCount64;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(TotalBudget);
         foreach (var source in _sources)
         {
-            if (Environment.TickCount64 - started > (long)TotalBudget.TotalMilliseconds) break;
+            if (budget.IsCancellationRequested) break;
             try
             {
-                var instanceId = await source.TryGetInstanceIdAsync(_transport, cancellationToken).ConfigureAwait(false);
+                var instanceId = await source.TryGetInstanceIdAsync(_transport, budget.Token).ConfigureAwait(false);
                 instanceId = instanceId?.Trim();
                 if (!string.IsNullOrEmpty(instanceId)) return instanceId;
+            }
+            catch (OperationCanceledException) when (budget.IsCancellationRequested)
+            {
+                break;
             }
             catch
             {

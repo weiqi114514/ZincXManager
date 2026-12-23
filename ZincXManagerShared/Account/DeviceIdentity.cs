@@ -5,6 +5,8 @@ using System.IO;  // FileStream / Directory / Path
 using System.Runtime.Versioning;  // SupportedOSPlatform
 using System.Security.Cryptography;  // SHA-256
 using System.Text;  // Encoding
+using System.Threading;  // CancellationToken
+using System.Threading.Tasks;  // Task
 using Microsoft.Win32;  // Windows MachineGuid(只在 Windows 分支调用)
 using ZincXManagerShared.Logging;  // Logger / LogLevel
 
@@ -18,6 +20,10 @@ public interface IVerifiedCloudInstanceIdProvider
 {
     /// <summary>返回已经向云平台验证过的实例 ID;没有可用凭据时返回 null。</summary>
     string? GetVerifiedInstanceId();
+
+    /// <summary>异步版本;默认转调同步实现,兼容既有适配器。</summary>
+    Task<string?> GetVerifiedInstanceIdAsync(CancellationToken cancellationToken = default)
+        => Task.FromResult(GetVerifiedInstanceId());
 }
 
 /// <summary>解析后的新客户端设备身份信封。只保存来源和哈希,不保存原始硬件标识。</summary>
@@ -214,7 +220,8 @@ public static class DeviceIdentity
 
     /// <summary>
     /// 按可信名单从候选里选来源号最小的可用项。返回真正用于本服账号/封禁/名额的 machine token。
-    /// 无新信封的旧客户端只有来源 1(旧 machine 字段原样);来源 1 不受信任时返回 null,绝不回退使用旧字段。
+    /// 无新信封的旧客户端只有来源 1,且只接受旧客户端真实输出格式(64 位小写十六进制哈希);
+    /// 格式无效的旧字符串不当作来源 1 token,来源 1 不受信任时返回 null,绝不回退使用旧字段。
     /// 来源 1 token 保持旧哈希原样;来源 2~5 带 zxid:v1:来源:哈希,不同来源不会混为同一个身份。
     /// </summary>
     public static string? SelectMachineToken(DeviceIdentityCandidates? candidates, string? legacyMachine, int trustMask)
@@ -228,6 +235,7 @@ public static class DeviceIdentity
         {
             var legacy = legacyMachine?.Trim() ?? "";
             if (legacy.Length == 0 || (trustMask & SourceBit(1)) == 0) return null;
+            if (!IsLowerHexHash(legacy)) return null;
             selectedSource = 1;
             return legacy;
         }
@@ -244,6 +252,9 @@ public static class DeviceIdentity
 
         return null;
     }
+
+    /// <summary>旧客户端机器码格式:trim 后是 64 位小写十六进制哈希(MachineCode.ValueForLogin 的输出)。</summary>
+    public static bool IsLegacyMachineCode(string? value) => IsLowerHexHash(value?.Trim());
 
     /// <summary>把选中的来源格式化成落盘 token;来源 1 沿用旧的纯 64 位哈希。</summary>
     public static string FormatMachineToken(int source, string hash)
@@ -304,7 +315,7 @@ public static class DeviceIdentity
         return result;
     }
 
-    /// <summary>本机登录/注册共用的包尾字段;首次收集后固定,一次进程里不会换身份。</summary>
+    /// <summary>本机登录/注册共用的包尾字段;首次收集后固定,一次进程里不会换身份。会阻塞(最多约 1.6 秒云探测),禁止在 UI 线程调用。</summary>
     public static string GetLoginEnvelope()
     {
         var cached = Volatile.Read(ref _cachedLoginEnvelope);
@@ -316,13 +327,30 @@ public static class DeviceIdentity
         }
     }
 
+    /// <summary>在后台线程构建登录信封;硬件读取与云探测可能阻塞,UI 线程用这个。结果仍走进程内缓存。</summary>
+    public static Task<string> GetLoginEnvelopeAsync(CancellationToken cancellationToken = default)
+        => Task.Run(GetLoginEnvelope, cancellationToken);
+
+    /// <summary>清空进程内登录信封缓存,仅供测试验证冷缓存的异步入口。</summary>
+    internal static void ResetLoginEnvelopeForTests()
+    {
+        lock (EnvelopeLock)
+        {
+            _cachedLoginEnvelope = null;
+        }
+    }
+
     /// <summary>按指定云实例来源构建登录信封(不缓存)。测试和诊断可注入假 provider;传 null 表示不采集来源 2。</summary>
     public static string BuildLoginEnvelope(IVerifiedCloudInstanceIdProvider? cloudProvider = null)
         => BuildEnvelope(CollectCandidates(cloudProvider));
 
-    /// <summary>在旧登录/注册负载末尾追加新信封;原有字段(包括旧 machine)一个不动。</summary>
+    /// <summary>在旧登录/注册负载末尾追加新信封;原有字段(包括旧 machine)一个不动。会阻塞,禁止在 UI 线程调用。</summary>
     public static string AppendToPayload(string legacyPayload)
         => legacyPayload + "|" + GetLoginEnvelope();
+
+    /// <summary>异步在旧负载末尾追加新信封;硬件读取与云探测放到后台线程,UI 线程用这个。</summary>
+    public static async Task<string> AppendToPayloadAsync(string legacyPayload, CancellationToken cancellationToken = default)
+        => legacyPayload + "|" + await GetLoginEnvelopeAsync(cancellationToken).ConfigureAwait(false);
 
     /// <summary>
     /// 转发给 ZXMOS 前剥掉包尾新信封,恢复旧客户端的原始字段布局。
@@ -416,7 +444,7 @@ public static class DeviceIdentity
 
     private static string? ReadMacIoregValue(string key)
     {
-        var output = MachineCode.RunCommand("/usr/sbin/ioreg", "-rd1 -c IOPlatformExpertDevice");
+        var output = MachineCode.ReadMacPlatformExpertOutput();
         if (string.IsNullOrEmpty(output)) return null;
         var marker = "\"" + key + "\"";
         var at = output.IndexOf(marker, StringComparison.Ordinal);

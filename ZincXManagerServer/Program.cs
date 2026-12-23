@@ -300,7 +300,7 @@ internal static partial class Program
         new(KeyForceUpdate, "guard", "强制更新", "%0~1", "1 = 旧版拒绝登录", "0"),
         new(KeyMinVersion, "guard", "最低版本", "%string", "留空 = 跟本端一致", ""),
         new(KeyMachineRequire, "machine", "机器码必填", "%0~1", "1 = 取不到就拒绝", DefaultMachineRequire ? "1" : "0"),
-        new(KeyMachineTrust, "machine", "可信设备身份来源", "%string/32c", "1~5 逗号分隔；none = 都不信", DefaultMachineTrust),
+        new(KeyMachineTrust, "machine", "可信设备身份来源", "%string/32c", "1~5 逗号分隔；none = 都不信；只是来源选择，不是身份认证", DefaultMachineTrust),
         new(KeyBindMax, "bind", "绑定上限", "%0~1000", "0 = 不限", DefaultBindMax.ToString()),
         new(KeyAccountMaxPer, "account", "每机账号上限", "%0~65535", "0 = 不限；改完重启", DefaultAccountMaxPer.ToString()),
         new(KeyPersistDays, "bind", "免确认天数", "%0~3650", "0 = 不限期", DefaultPersistDays.ToString()),
@@ -335,10 +335,10 @@ internal static partial class Program
     /// <summary>机器码必填当前值(启动时读配置,配置模式里改立刻生效)。</summary>
     private static bool _machineRequire = DefaultMachineRequire;
 
-    /// <summary>可信设备身份来源(config 的 machine.trust):位 0~4 对应来源 1~5。</summary>
+    /// <summary>可信设备身份来源(config 的 machine.trust):位 0~4 对应来源 1~5;只是来源选择,不是身份认证(来源由客户端上报,可伪造)。</summary>
     private const string KeyMachineTrust = "machine.trust";
 
-    /// <summary>默认信任主板序列号、已验证的云实例 ID、系统 UUID;OS 安装 ID 和应用随机 ID 需服主显式开启。</summary>
+    /// <summary>默认信任主板序列号、已验证的云实例 ID、系统 UUID;OS 安装 ID 和应用随机 ID 需服主显式开启。信任名单只是来源选择,不是身份认证。</summary>
     private const string DefaultMachineTrust = "1,2,3";
 
     /// <summary>当前可信来源位掩码;配置模式改完立刻生效,每次登录/注册读取。</summary>
@@ -2095,7 +2095,7 @@ internal static partial class Program
                 $"[设备身份] {KeyMachineTrust}={machineTrustText} 无效(只能是 1~5 的逗号列表或 none),暂按默认 {DefaultMachineTrust} 处理");
         }
         Logger.Log(LogLevel.Info,
-            $"[设备身份] 可信来源:{DeviceIdentity.FormatTrustedSources(_machineTrustMask)}(1 主板序列号,2 已验证云实例ID,3 系统UUID,4 系统安装ID,5 应用随机ID)");
+            $"[设备身份] 可信来源:{DeviceIdentity.FormatTrustedSources(_machineTrustMask)}(1 主板序列号,2 已验证云实例ID,3 系统UUID,4 系统安装ID,5 应用随机ID;只是来源选择,不是身份认证)");
 
         // 每机账号上限:缺配置就写默认值,让服主知道有这个开关
         var maxPerText = config.MapGet(KeyAccountMaxPer).Trim();

@@ -8,7 +8,7 @@
 
 | 路径 | 内容 | 谁在用 |
 |---|---|---|
-| `config.ini` | 本服配置，34 个键（见本章 6.4） | `Program.cs:1681`、`:1840`、打开在 `:1700` |
+| `config.ini` | 本服配置，35 个键（见本章 6.4） | `Program.cs:1681`、`:1840`、打开在 `:1700` |
 | `countdataseparationkey.ini` | 键号→数据名对照表 | `Zxms\DataSeparation.cs:24` |
 | `Data\separation-state.ini` | 多服分离的迁移状态 | `Zxms\SeparationMigration.cs:19` |
 | `Data\SS-<服ID>\` | 分离后的每服数据目录 | `Zxms\SeparationMigration.cs:430` |
@@ -151,14 +151,14 @@
 
 ## 6.4 配置键全表 {#s-6-4}
 
-34 个键，9 个组。定义在 `Program.cs:279-314`（数组声明在 `:279`，34 条在 `:281-314`），记录结构是 `ConfigSpec(Key, Group, Cn, Range, Note, DefaultValue)`（`:277`）。
+35 个键，9 个组。定义在 `Program.cs:279-316`（数组声明在 `:279`，35 条在 `:281-315`），记录结构是 `ConfigSpec(Key, Group, Cn, Range, Note, DefaultValue)`（`:277`）。
 
 | 组 | 键数 | 管什么 |
 |---|---|---|
 | `zxms` | 13 | 本端身份、端口、模块开关 |
 | `msg` | 3 | 消息与存档保留 |
 | `guard` | 5 | 速率、对端校验、强制更新 |
-| `machine` | 1 | 机器码必填 |
+| `machine` | 2 | 机器码必填、可信设备身份来源 |
 | `bind` | 3 | 绑定上限、免确认 |
 | `account` | 3 | 每机账号上限、官方账号密文、聊天密钥 |
 | `data` | 2 | 多服数据分离 |
@@ -201,11 +201,18 @@
 | `forceupdate` | 强制更新 | `%0~1` | 1 = 旧版拒绝登录 |
 | `minversion` | 最低版本 | `%string` | 留空 = 跟本端一致 |
 
-### machine 组（1）
+### machine 组（2）
 
 | 键 | 中文名 | 范围 | 说明 |
 |---|---|---|---|
 | `machine.require` | 机器码必填 | `%0~1` | 1 = 取不到就拒绝 |
+| `machine.trust` | 可信设备身份来源 | `%string/32c` | 1~5 逗号分隔；none = 都不信；默认 1,2,3；改后立刻生效；只是来源选择，不是身份认证 |
+
+`machine.trust` 的取值解析在 `DeviceIdentity.TryParseTrustedSources`（`ZincXManagerShared\Account\DeviceIdentity.cs:101-117`）。写 `none` 表示一个来源都不信；重复项按一个算，空白忽略。
+
+- 启动时缺这项就写回默认值 `1,2,3`：`Program.cs:2079-2086`。值非法时运行期按默认 `1,2,3` 处理并告警，不改写文件：`:2087-2098`。
+- config 模式改这项在 `Program.cs:3617-3627`：值非法直接拒绝；合法则写入 `_machineTrustMask` 并回写规范化后的值，下一次登录/注册立刻按新名单选来源。
+- 选来源的规则与各来源的定义见 [第 3 章 3.8](./03-protocol.md#s-3-8)。
 
 ### bind 组（3）
 

@@ -1,6 +1,6 @@
 # 第 4 章 本机这一份
 
-这一章说清客户端在本机写了哪些文件、老配置怎么补、日志放哪、单实例怎么绕过。
+这一章说清客户端在本机写了哪些文件、老配置怎么补、日志放哪、单实例怎么绕过、设备身份怎么采集。
 
 ## 4.1 配置文件
 
@@ -98,5 +98,60 @@
 | 正常使用 | 不绕过 |
 | 同机对比两个账号 | 绕过 |
 | 自动化测试 | 绕过 |
+
+## 4.5 设备身份采集
+
+客户端在登录、注册、重登的负载末尾追加 `zxdi=1;…` 设备身份信封。采集代码在 `ZincXManagerShared\Account\DeviceIdentity.cs`，云实例 ID 探测在 `ZincXManagerShared\Account\CloudInstanceId.cs`。信封格式与服务端怎么选见 [ZXMS 第 3 章 3.8](../zxms/03-protocol.md#s-3-8)。
+
+### 五个来源
+
+| 来源 | 名称 | 本机读什么 | 上传的哈希输入 |
+| --- | --- | --- | --- |
+| 1 | 主板序列号 | Windows 读 SMBIOS Type 2 偏移 `0x07`；Linux 读 `/sys/class/dmi/id/board_serial`，读不到退 `product_serial`；macOS 用 ioreg 读 `IOPlatformSerialNumber` | 原始序列号的 SHA-256，纯 64 位小写十六进制，不加域前缀（沿用旧机器码算法，`MachineCode.cs`） |
+| 2 | 已验证云实例 ID | 云厂商链路本地元数据端点，见下表 | `ZincXManager.DeviceIdentity/v1/2/` 加规范化实例 ID |
+| 3 | 系统 UUID | Windows 读 SMBIOS Type 1 的 UUID；Linux 读 `/sys/class/dmi/id/product_uuid`；macOS 用 ioreg 读 `IOPlatformUUID` | `ZincXManager.DeviceIdentity/v1/3/` 加规范化 UUID |
+| 4 | 操作系统安装 ID | Windows 读注册表 `HKLM\SOFTWARE\Microsoft\Cryptography` 的 `MachineGuid`；Linux 读 `/etc/machine-id`，读不到退 `/var/lib/dbus/machine-id` | `ZincXManager.DeviceIdentity/v1/4/` 加规范化安装 ID |
+| 5 | 应用持久随机 GUID | `%LOCALAPPDATA%\ZincXManager\device.id`；缺失或损坏时生成新 GUID 落盘 | `ZincXManager.DeviceIdentity/v1/5/` 加规范化 GUID |
+
+来源 2~5 的哈希是 SHA-256 取小写十六进制，输入为常量前缀 `ZincXManager.DeviceIdentity/v1/`、来源号、`/` 与规范化原值拼接（`DeviceIdentity.cs:77`、`:376-377`）。
+
+原始标识只在本机参与哈希，不上传，不保存。来源 1 取不到主板序列号时，旧机器码字段写空串，信封不含来源 1。
+
+来源 2~5 的哈希在服务端落成 token 时形如 `zxid:v1:<来源>:<哈希>`；来源 1 仍是纯哈希（`DeviceIdentity.cs:259-265`）。
+
+### 云实例 ID 探测
+
+- 只访问云厂商链路本地元数据端点，不走系统代理，不跟随重定向（`CloudInstanceId.cs:64-82`）。
+- 单次请求超时 500 毫秒，连接超时 350 毫秒；整个探测总预算 1600 毫秒，到点取消在途请求（`CloudInstanceId.cs:69-82`、`:122-123`、`:147-170`）。
+- 依次尝试阿里云、腾讯云、华为云 / OpenStack、AWS、Azure、Google Cloud，拿到一个通过校验的实例 ID 就停（`CloudInstanceId.cs:146-170`、`:173-185`）。
+- 单个厂商失败、超时或响应格式不符只跳过，不抛异常。
+
+| 云厂商 | 请求 | 请求头 | 响应校验 |
+| --- | --- | --- | --- |
+| 阿里云 ECS | `GET http://100.100.100.200/latest/meta-data/instance-id` | 无 | 状态 200；以 `i-` 开头，长度 6~64，其后为 ASCII 字母数字或 `-` |
+| 腾讯云 CVM | `GET http://169.254.0.23/latest/meta-data/instance-id` | 无 | 状态 200；以 `ins-` 开头，长度 8~64，其后为 ASCII 字母数字 |
+| 华为云 / OpenStack | `GET http://169.254.169.254/openstack/latest/meta_data.json` | 无 | 状态 200；取 `uuid`；`uuid` 缺失或不是有效 GUID 时继续试 `instance_id`；须为非空 GUID |
+| AWS EC2 IMDSv2 | 先 `PUT http://169.254.169.254/latest/api/token`，再 `GET http://169.254.169.254/latest/meta-data/instance-id` | 第一步 `X-aws-ec2-metadata-token-ttl-seconds: 21600`；第二步 `X-aws-ec2-metadata-token: <令牌>` | 令牌长度 16~4096；实例 ID 以 `i-` 开头，长度 10~34，其后为十六进制字符 |
+| Azure VM | `GET http://169.254.169.254/metadata/instance/compute/vmId?api-version=2021-02-01&format=text` | `Metadata: true` | 状态 200；正文为非空 GUID |
+| Google Cloud | `GET http://169.254.169.254/computeMetadata/v1/instance/id` | `Metadata-Flavor: Google` | 状态 200；响应头 `Metadata-Flavor` 为 `Google`（不区分大小写）；正文纯数字，长度 1~32 |
+
+各厂商的端点、头与校验在 `CloudInstanceId.cs:187-320`。华为云 / OpenStack 与 Azure 的 GUID 规范化为 `D` 形式；GUID 为全零视为无效。
+
+### 采集时机与缓存
+
+- 只在需要发送登录、注册、重登负载时采集。`LoginViewModel`、`OobeViewModel`、`ConnectViewModel` 在非 OOS 模式下调用 `DeviceIdentity.AppendToPayloadAsync`。
+- `GetLoginEnvelopeAsync` 用 `Task.Run` 把硬件读取与云探测放到后台线程；结果在进程内缓存，之后的调用直接复用（`DeviceIdentity.cs:318-344`）。
+- 第一次采集在后台线程执行，不阻塞 UI 线程。同一进程内再登录、注册、重登都用同一份信封。
+- 断线自动重登也走同一份缓存信封，不重新采集。
+- 单个来源采集失败只记一条警告 `[DeviceIdentity] 来源 N(名称) 不可用: …` 并跳过该来源，整次采集不抛异常（`DeviceIdentity.cs:272-316`、`:379-380`）。
+- 客户端不读 `machine.trust`。本机可用的来源全部放进信封，用哪个由服务端按配置决定。
+
+### 本机文件与传输范围
+
+- 来源 5 的随机 GUID 存在 `%LOCALAPPDATA%\ZincXManager\device.id`（`Environment.SpecialFolder.LocalApplicationData` 下的 `ZincXManager\device.id`）。文件里是 36 字节的规范 GUID 文本；缺失或损坏时生成新 GUID 并落盘（`DeviceIdentity.cs:487-525`）。
+- 信封只附加给所连的（子）服务端 ZXMS。OOS 直连 ZXMOS 时负载保持旧格式，不附加信封。
+- 只有 ZXMS 读取信封。ZXMS 转发给 ZXMOS 前剥掉它，见 [ZXMS 第 3 章 3.8](../zxms/03-protocol.md#s-3-8)。
+
+安全边界：哈希与机器码都由客户端自行上报，可被改过的客户端伪造或省略。它只用于普通设备识别、封禁与名额，不是密码学身份认证。
 
 构建产物与版本号见 [第 5 章](./05-build.md#s-5-1)。连不上服务端先查 [第 6 章 6.2](./06-appendix.md#s-6-2)。

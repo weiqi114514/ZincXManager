@@ -311,11 +311,17 @@ public partial class LoginViewModel : ViewModelBase, IDisposable
         // 最后一段是本端版本号:服务端开了强制更新时会拿它判断要不要拒登录 / 踢下线
         var version = ZincXManagerClient.Services.UpdateService.CurrentVersion;
         // 第 10 段是"这次是不是免登录重放",服务端据此决定要不要做同机校验
-        var legacyPayload = register
+        string BuildLegacyPayload() => register
             ? $"{user}|{hash}|{MachineCode.ValueForLogin}|{nonce}|{proof}|{version}"
             : $"{user}|{hash}|{level}|{side}|{MachineCode.ValueForLogin}||{nonce}|{proof}|{version}|{(autoLogin ? "1" : "0")}";
         // OOS 直连 ZXMOS,不附新设备身份;本地 ZXMS 才在旧字段后追加带来源的信封。
-        var payload = Mode == "OOS" ? legacyPayload : DeviceIdentity.AppendToPayload(legacyPayload);
+        // 机器码读取会卡住调用线程(含 macOS 子进程),整段拼装放到后台线程;OOS 只跳信封。
+        var mode = Mode;
+        var payload = await Task.Run(async () =>
+        {
+            var legacyPayload = BuildLegacyPayload();
+            return mode == "OOS" ? legacyPayload : await DeviceIdentity.AppendToPayloadAsync(legacyPayload);
+        });
 
         bool sent;   // 登录包发出去了没;写包抛异常由下面的 catch 接住
         try

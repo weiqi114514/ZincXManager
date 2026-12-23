@@ -457,21 +457,30 @@ public partial class OobeViewModel : ViewModelBase, IDisposable
         Message = register ? "正在注册…" : "正在登录…";
         _reply = new TaskCompletionSource<(bool, string)>();
 
+        // 等待期间输入框仍可编辑:用户名、等级、模式在进后台前快照,免得拼出与哈希不一致的载荷。
+        var name = UserName.Trim();
+        var level = Level;
+        var mode = Mode;
         // 密码在本机先算成密文再发出去(SHA-256,账号名当盐);服务端只存/只比密文
-        var hash = PasswordHash.Hash(UserName.Trim(), Password);
+        var hash = PasswordHash.Hash(name, Password);
         var type = register ? Protocol.AccountRegister : Protocol.AccountLogin;
-        var side = AccountLevels.SideFor(Mode, IsAdminAccount, AdminSide);
+        var side = AccountLevels.SideFor(mode, IsAdminAccount, AdminSide);
         // 注册也要带机器码:服务端在注册阶段就能按机器码拦(注册载荷 = 名称|密文|机器码)
         // 附带挑战-响应:nonce 每次不同,proof = SHA256(密文 : nonce)
         var nonce = ZincXManagerShared.Account.LoginProof.NewNonce();
         var proof = ZincXManagerShared.Account.LoginProof.Compute(hash, nonce);
         // 最后一段是本端版本号:服务端开了强制更新时会拿它判断要不要拒登录 / 踢下线
         var version = ZincXManagerClient.Services.UpdateService.CurrentVersion;
-        var legacyPayload = register
-            ? $"{UserName.Trim()}|{hash}|{MachineCode.ValueForLogin}|{nonce}|{proof}|{version}"
-            : $"{UserName.Trim()}|{hash}|{Level}|{side}|{MachineCode.ValueForLogin}||{nonce}|{proof}|{version}|0";
+        string BuildLegacyPayload() => register
+            ? $"{name}|{hash}|{MachineCode.ValueForLogin}|{nonce}|{proof}|{version}"
+            : $"{name}|{hash}|{level}|{side}|{MachineCode.ValueForLogin}||{nonce}|{proof}|{version}|0";
         // OOS 直连 ZXMOS,不附新设备身份;本地 ZXMS 才在旧字段后追加带来源的信封。
-        var payload = Mode == "OOS" ? legacyPayload : DeviceIdentity.AppendToPayload(legacyPayload);
+        // 机器码读取会卡住调用线程(含 macOS 子进程),整段拼装放到后台线程;OOS 只跳信封。
+        var payload = await Task.Run(async () =>
+        {
+            var legacyPayload = BuildLegacyPayload();
+            return mode == "OOS" ? legacyPayload : await DeviceIdentity.AppendToPayloadAsync(legacyPayload);
+        });
 
         if (!await _connect.SendAsync(type, payload))
         {
@@ -505,7 +514,7 @@ public partial class OobeViewModel : ViewModelBase, IDisposable
 
         // 登录和注册成功都写记录(与登录窗口共用同一份 config 键),不然引导里勾的免登录到下次启动就没作用;
         // 等级取回执里解析出的那一段(OnAccountReply 已写进 ClientSession),注册固定 Player 也走这里
-        LoginRecord.Save(UserName.Trim(), hash, ClientSession.Level, side, IsAdminAccount, Remember, SavePassword);
+        LoginRecord.Save(name, hash, ClientSession.Level, side, IsAdminAccount, Remember, SavePassword);
 
         // 顺手把凭据缓存进会话:断线重连要用它自动重登,登录窗口那条路本来就会写,引导这条路以前漏了
         ClientSession.LoginHash = hash;

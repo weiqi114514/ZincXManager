@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -23,6 +24,7 @@ public static class DeviceIdentitySuite
     private const int PortHot = 21571;
     private const int PortLax = 21572;
     private const int PortPolicy = 21573;
+    private const int PortLegacyBan = 21574;
 
     private static readonly string SelfVersion = ReadSelfVersion();
     private static readonly string H1 = new string('a', 64);
@@ -69,6 +71,7 @@ public static class DeviceIdentitySuite
         await HotTrustAsync(r, ws, debugMs);
         await LaxModeAsync(r, ws, debugMs);
         await BanAndQuotaAsync(r, ws, debugMs);
+        await LegacyBanAsync(r, ws, debugMs);
     }
 
     // ================= 纯逻辑 =================
@@ -186,6 +189,24 @@ public static class DeviceIdentitySuite
         token = DeviceIdentity.SelectMachineToken(emptyCandidates, H1, 31, out selected);
         r.Add("合法空信封有旧机器码也不回退", token is null && selected == 0, "token=" + token);
 
+        r.Add("IsLegacyMachineCode: 合法 64 位小写 hex 接受(含首尾空白)",
+            DeviceIdentity.IsLegacyMachineCode(H1) && DeviceIdentity.IsLegacyMachineCode("  " + H1 + "  "));
+        r.Add("IsLegacyMachineCode: null/空/大写/长度不对/非 hex 拒绝",
+            !DeviceIdentity.IsLegacyMachineCode(null) && !DeviceIdentity.IsLegacyMachineCode("")
+            && !DeviceIdentity.IsLegacyMachineCode(H1.ToUpperInvariant())
+            && !DeviceIdentity.IsLegacyMachineCode(H1[..63]) && !DeviceIdentity.IsLegacyMachineCode(H1 + "a")
+            && !DeviceIdentity.IsLegacyMachineCode(new string('a', 63) + "g") && !DeviceIdentity.IsLegacyMachineCode("OLD-MACHINE"));
+        token = DeviceIdentity.SelectMachineToken(null, "OLD-MACHINE", DeviceIdentity.SourceBit(1), out selected);
+        r.Add("旧客户端无信封:OLD-MACHINE 被拒,不当来源1 token", token is null && selected == 0, "token=" + token + " selected=" + selected);
+        token = DeviceIdentity.SelectMachineToken(null, H1.ToUpperInvariant(), DeviceIdentity.SourceBit(1), out selected);
+        r.Add("旧客户端无信封:大写 64 位 hex 被拒", token is null && selected == 0, "token=" + token + " selected=" + selected);
+        token = DeviceIdentity.SelectMachineToken(null, H1[..63], DeviceIdentity.SourceBit(1), out selected);
+        r.Add("旧客户端无信封:63 位 hex 被拒", token is null && selected == 0, "token=" + token + " selected=" + selected);
+        token = DeviceIdentity.SelectMachineToken(null, H1 + "a", DeviceIdentity.SourceBit(1), out selected);
+        r.Add("旧客户端无信封:65 位 hex 被拒", token is null && selected == 0, "token=" + token + " selected=" + selected);
+        token = DeviceIdentity.SelectMachineToken(null, new string('a', 63) + "g", DeviceIdentity.SourceBit(1), out selected);
+        r.Add("旧客户端无信封:含非 hex 字符被拒", token is null && selected == 0, "token=" + token + " selected=" + selected);
+
         r.Add("FormatMachineToken:来源1保持纯哈希", DeviceIdentity.FormatMachineToken(1, H1) == H1);
         r.Add("FormatMachineToken:来源5带 zxid:v1:5:", DeviceIdentity.FormatMachineToken(5, H5) == Z(5, H5));
         r.Add("FormatMachineToken 拒绝越界来源", Throws<ArgumentOutOfRangeException>(() => DeviceIdentity.FormatMachineToken(0, H1)));
@@ -267,6 +288,106 @@ public static class DeviceIdentitySuite
                 "appended=" + appended[..Math.Min(appended.Length, 180)]);
         }
         finally { try { Directory.Delete(root, true); } catch { } }
+
+        RunMachineCodeCache(r, ws);
+    }
+
+    // ================= 机器码读取缓存 =================
+
+    private static void RunMachineCodeCache(SuiteResult r, string ws)
+    {
+        var root = Path.Combine(ws, "_zxt", "device-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var serial = "ZXM-TEST-SERIAL-0001";
+            var uuid = Guid.Parse("12345678-1234-4234-8234-123456789abc");
+            var table = BuildSmbiosTable(serial, uuid);
+            MachineCode.ResetCacheForTests();
+            MachineCode.SmbiosReaderForTests = () => table;
+
+            var hasSerial = MachineCode.HasSerial;
+            var value1 = MachineCode.Value;
+            var value2 = MachineCode.Value;
+            var login = MachineCode.ValueForLogin;
+            var expected = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(serial))).ToLowerInvariant();
+            r.Add("缓存 · 合成 SMBIOS:HasSerial=true 且 Value 等于主板序列号哈希",
+                hasSerial && value1 == value2 && value1 == expected && login == value1,
+                "HasSerial=" + hasSerial + " value=" + value1 + " expected=" + expected);
+            r.Add("缓存 · HasSerial/Value 两次/ValueForLogin 合计只读一次 SMBIOS 表",
+                MachineCode.SmbiosReadCount == 1, "count=" + MachineCode.SmbiosReadCount);
+
+            var candidates = DeviceIdentity.CollectCandidates(null, root);
+            r.Add("缓存 · CollectCandidates 复用同一份 SMBIOS 表解析来源1与来源3(不再读表)",
+                MachineCode.SmbiosReadCount == 1
+                && candidates.Any(c => c.Source == 1 && c.Hash == expected)
+                && candidates.Any(c => c.Source == 3 && c.Hash == ExpectHash(3, uuid.ToString("D"))),
+                "count=" + MachineCode.SmbiosReadCount + " sources=" + string.Join(",", candidates.Select(c => c.Source)));
+
+            MachineCode.ResetCacheForTests();
+            MachineCode.SmbiosReaderForTests = () => BuildSmbiosTable("Default string", uuid);
+            var placeholderHasSerial = MachineCode.HasSerial;
+            var placeholderLogin = MachineCode.ValueForLogin;
+            var placeholderValue = MachineCode.Value;
+            var placeholderValueAgain = MachineCode.Value;
+            var placeholderExpected = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("noboard"))).ToLowerInvariant();
+            r.Add("缓存 · 占位序列号只读一次表,登录机器码为空串且 Value 用占位值",
+                !placeholderHasSerial && placeholderLogin == "" && placeholderValue == placeholderExpected
+                && placeholderValue == placeholderValueAgain && MachineCode.SmbiosReadCount == 1,
+                "HasSerial=" + placeholderHasSerial + " login=" + placeholderLogin + " count=" + MachineCode.SmbiosReadCount);
+
+            MachineCode.ResetCacheForTests();
+            MachineCode.SmbiosReaderForTests = null;
+            var macOutput = "    \"IOPlatformSerialNumber\" = \"C02TESTSERIAL\"\n    \"IOPlatformUUID\" = \"" + uuid.ToString("D").ToUpperInvariant() + "\"";
+            var macCalls = 0;
+            MachineCode.MacIoregReaderForTests = () => { macCalls++; return macOutput; };
+            var mac1 = MachineCode.ReadMacPlatformExpertOutput();
+            var mac2 = MachineCode.ReadMacPlatformExpertOutput();
+            r.Add("缓存 · macOS ioreg 输出读两次返回同一值且只调用一次读取器",
+                mac1 == macOutput && mac2 == macOutput && macCalls == 1 && MachineCode.MacIoregReadCount == 1,
+                "calls=" + macCalls + " count=" + MachineCode.MacIoregReadCount);
+
+            MachineCode.ResetCacheForTests();
+            var macEmptyCalls = 0;
+            MachineCode.MacIoregReaderForTests = () => { macEmptyCalls++; return null; };
+            var macNull1 = MachineCode.ReadMacPlatformExpertOutput();
+            var macNull2 = MachineCode.ReadMacPlatformExpertOutput();
+            r.Add("缓存 · macOS ioreg 读到 null 也缓存,只调用一次读取器",
+                macNull1 is null && macNull2 is null && macEmptyCalls == 1 && MachineCode.MacIoregReadCount == 1,
+                "calls=" + macEmptyCalls + " count=" + MachineCode.MacIoregReadCount);
+        }
+        finally
+        {
+            MachineCode.SmbiosReaderForTests = null;
+            MachineCode.MacIoregReaderForTests = null;
+            MachineCode.ResetCacheForTests();
+            try { Directory.Delete(root, true); } catch { }
+        }
+    }
+
+    private static byte[] BuildSmbiosTable(string boardSerial, Guid uuid)
+    {
+        var bytes = new List<byte>();
+        // Type 2(Baseboard Information):格式化区 8 字节,偏移 0x07 是串序号 1
+        bytes.AddRange(new byte[] { 2, 8, 0x02, 0x00, 0x01, 0x02, 0x03, 1 });
+        bytes.AddRange(Encoding.ASCII.GetBytes(boardSerial));
+        bytes.Add(0);
+        bytes.Add(0);
+
+        // Type 1(System Information):格式化区 0x18 字节,偏移 0x08 起 16 字节 UUID,无字符串集
+        var system = new byte[0x18];
+        system[0] = 1;
+        system[1] = 0x18;
+        system[2] = 0x01;
+        system[3] = 0x00;
+        uuid.ToByteArray().CopyTo(system, 8);
+        bytes.AddRange(system);
+        bytes.Add(0);
+        bytes.Add(0);
+
+        // Type 127(End-of-Table)
+        bytes.AddRange(new byte[] { 127, 4, 0, 0, 0, 0 });
+        return bytes.ToArray();
     }
 
     // ================= 来源2 云实例 ID =================
@@ -351,6 +472,132 @@ public static class DeviceIdentitySuite
             && CloudInstanceIdSources.Default.Select(s => s.Name).Distinct(StringComparer.Ordinal).Count() == 6,
             "count=" + CloudInstanceIdSources.Default.Count);
 
+        // ── 总预算:1600ms 截止点真正取消在途请求 ──────────────────────────
+        var sw = Stopwatch.StartNew();
+        var sixSources = Enumerable.Range(1, 6).Select(i => (ICloudInstanceIdSource)new SingleRequestSource("slow" + i)).ToArray();
+        var slowTransport = new SlowCloudTransport(450, _ => Resp(404, ""));
+        var slowProvider = new CloudInstanceIdProvider(slowTransport, sixSources);
+        sw.Restart();
+        var slowResult = await slowProvider.DetectAsync();
+        sw.Stop();
+        r.Add("总预算 · 6 个来源各 450ms:1600ms 截止取消第 4 个请求并返回 null",
+            slowResult is null && slowTransport.Requests.Count == 4 && slowTransport.Cancelled == 1 && sw.ElapsedMilliseconds < 2000,
+            "result=" + (slowResult ?? "<null>") + " requests=" + slowTransport.Requests.Count + " cancelled=" + slowTransport.Cancelled + " elapsedMs=" + sw.ElapsedMilliseconds);
+
+        var exhaustTransport = new SlowCloudTransport(2000, _ => Resp(200, "i-should-not-arrive"));
+        var exhaustProvider = new CloudInstanceIdProvider(exhaustTransport, new ICloudInstanceIdSource[] { new SingleRequestSource("only") });
+        sw.Restart();
+        var exhaustResult = await exhaustProvider.DetectAsync();
+        sw.Stop();
+        r.Add("总预算 · 单来源 2000ms:在途请求被 1600ms 预算取消,返回 null",
+            exhaustResult is null && exhaustTransport.Cancelled == 1 && exhaustTransport.Requests.Count == 1 && sw.ElapsedMilliseconds < 2000,
+            "result=" + (exhaustResult ?? "<null>") + " cancelled=" + exhaustTransport.Cancelled + " elapsedMs=" + sw.ElapsedMilliseconds);
+
+        var awsOkTransport = new SlowCloudTransport(req =>
+        {
+            if (req.Url.Contains("first.test", StringComparison.Ordinal)) return 400;
+            if (req.Method == "PUT" && req.Url.Contains("/latest/api/token", StringComparison.Ordinal)) return 450;
+            if (req.Method == "GET" && req.Url.Contains("/latest/meta-data/instance-id", StringComparison.Ordinal)) return 450;
+            return 50;
+        }, req =>
+        {
+            if (req.Method == "PUT" && req.Url.Contains("/latest/api/token", StringComparison.Ordinal)) return Resp(200, "TOKEN-0123456789");
+            if (req.Method == "GET" && req.Url.Contains("/latest/meta-data/instance-id", StringComparison.Ordinal)
+                && req.Headers.TryGetValue("X-aws-ec2-metadata-token", out var token) && token == "TOKEN-0123456789")
+                return Resp(200, "i-0123456789abcdef0");
+            return Resp(404, "");
+        });
+        var awsOkProvider = new CloudInstanceIdProvider(awsOkTransport, new ICloudInstanceIdSource[] { new SingleRequestSource("first"), new AwsImdsSource() });
+        sw.Restart();
+        var awsOk = await awsOkProvider.DetectAsync();
+        sw.Stop();
+        var awsOkRequests = awsOkTransport.Requests;
+        r.Add("总预算 · 先耗 400ms 后 AWS 两步各 450ms:仍在预算内返回 i- 实例 ID",
+            awsOk == "i-0123456789abcdef0" && awsOkRequests.Count == 3 && awsOkTransport.Cancelled == 0
+            && awsOkRequests.Count(q => q.Method == "PUT" && q.Url.Contains("/latest/api/token", StringComparison.Ordinal)) == 1
+            && awsOkRequests.Count(q => q.Method == "GET" && q.Url.Contains("/latest/meta-data/instance-id", StringComparison.Ordinal)) == 1
+            && sw.ElapsedMilliseconds < 2000,
+            "got=" + awsOk + " requests=" + awsOkRequests.Count + " cancelled=" + awsOkTransport.Cancelled + " elapsedMs=" + sw.ElapsedMilliseconds);
+
+        var awsLateTransport = new SlowCloudTransport(req =>
+        {
+            if (req.Url.Contains("first.test", StringComparison.Ordinal)) return 1150;
+            if (req.Method == "PUT" && req.Url.Contains("/latest/api/token", StringComparison.Ordinal)) return 100;
+            if (req.Method == "GET" && req.Url.Contains("/latest/meta-data/instance-id", StringComparison.Ordinal)) return 450;
+            return 50;
+        }, req =>
+        {
+            if (req.Method == "PUT" && req.Url.Contains("/latest/api/token", StringComparison.Ordinal)) return Resp(200, "TOKEN-0123456789");
+            if (req.Method == "GET" && req.Url.Contains("/latest/meta-data/instance-id", StringComparison.Ordinal)) return Resp(200, "i-0123456789abcdef0");
+            return Resp(404, "");
+        });
+        var awsLateProvider = new CloudInstanceIdProvider(awsLateTransport, new ICloudInstanceIdSource[] { new SingleRequestSource("first"), new AwsImdsSource() });
+        sw.Restart();
+        var awsLate = await awsLateProvider.DetectAsync();
+        sw.Stop();
+        var awsLateRequests = awsLateTransport.Requests;
+        var latePut = awsLateRequests.Where(q => q.Method == "PUT" && q.Url.Contains("/latest/api/token", StringComparison.Ordinal)).ToList();
+        var lateGet = awsLateRequests.Where(q => q.Method == "GET" && q.Url.Contains("/latest/meta-data/instance-id", StringComparison.Ordinal)).ToList();
+        r.Add("总预算 · AWS PUT 成功(约 1250ms)后 GET 450ms 被剩余预算取消,返回 null",
+            awsLate is null && awsLateTransport.Cancelled == 1 && latePut.Count == 1 && lateGet.Count == 1
+            && lateGet[0].Headers.TryGetValue("X-aws-ec2-metadata-token", out var lateToken) && lateToken == "TOKEN-0123456789"
+            && sw.ElapsedMilliseconds >= 1500 && sw.ElapsedMilliseconds < 2000,
+            "got=" + (awsLate ?? "<null>") + " requests=" + awsLateRequests.Count + " cancelled=" + awsLateTransport.Cancelled + " elapsedMs=" + sw.ElapsedMilliseconds);
+
+        // ── 异步 API ───────────────────────────────────────────────────
+        var asyncProvider = new CloudInstanceIdProvider(new ScriptedCloudTransport(_ => Resp(200, "instance-async")),
+            new ICloudInstanceIdSource[] { new SingleRequestSource("async") });
+        var asyncOk = await asyncProvider.GetVerifiedInstanceIdAsync();
+        r.Add("异步 API · GetVerifiedInstanceIdAsync 正常返回", asyncOk == "instance-async", "got=" + asyncOk);
+
+        IVerifiedCloudInstanceIdProvider compatProvider = new FixedCloudProvider("compat-id");
+        var compatResult = await compatProvider.GetVerifiedInstanceIdAsync();
+        r.Add("异步 API · 仅实现同步版的既有 provider 走默认异步实现", compatResult == "compat-id", "got=" + compatResult);
+
+        using (var preCancelled = new CancellationTokenSource())
+        {
+            preCancelled.Cancel();
+            var cancelTransport = new SlowCloudTransport(2000, _ => Resp(200, "i-never"));
+            var cancelProvider = new CloudInstanceIdProvider(cancelTransport, new ICloudInstanceIdSource[] { new SingleRequestSource("cancelled") });
+            sw.Restart();
+            var cancelledResult = await cancelProvider.GetVerifiedInstanceIdAsync(preCancelled.Token);
+            sw.Stop();
+            r.Add("异步 API · 预取消 token 立即返回 null 且不发请求",
+                cancelledResult is null && cancelTransport.Requests.Count == 0 && sw.ElapsedMilliseconds < 100,
+                "got=" + (cancelledResult ?? "<null>") + " requests=" + cancelTransport.Requests.Count + " elapsedMs=" + sw.ElapsedMilliseconds);
+        }
+
+        var asyncPrefix = "user|hash|legacy||nonce|proof|b0.5.0|0";
+        var asyncAppended = await DeviceIdentity.AppendToPayloadAsync(asyncPrefix);
+        var syncEnvelope = DeviceIdentity.GetLoginEnvelope();
+        var asyncEnvelopeOk = DeviceIdentity.TryParseEnvelope(asyncAppended[(asyncAppended.LastIndexOf('|') + 1)..], out var asyncEnvelopeCandidates, out var asyncEnvelopeError);
+        r.Add("异步 API · AppendToPayloadAsync 与原负载/缓存信封一致、可解析且 Strip 还原",
+            asyncAppended == asyncPrefix + "|" + syncEnvelope && asyncEnvelopeOk && asyncEnvelopeCandidates is not null
+            && Encoding.UTF8.GetString(DeviceIdentity.StripEnvelopeFromPayload(Encoding.UTF8.GetBytes(asyncAppended))) == asyncPrefix,
+            "appended=" + asyncAppended[..Math.Min(asyncAppended.Length, 180)] + " error=" + asyncEnvelopeError);
+
+        // 冷缓存时异步入口必须先返回未完成 Task,证明采集没有占住调用线程。
+        DeviceIdentity.ResetLoginEnvelopeForTests();
+        var coldTask = DeviceIdentity.GetLoginEnvelopeAsync();
+        var coldIncomplete = !coldTask.IsCompleted;
+        var coldEnvelope = await coldTask;
+        var coldEnvelopeOk = DeviceIdentity.TryParseEnvelope(coldEnvelope, out var coldCandidates, out var coldError);
+        r.Add("异步 API · 冷缓存 GetLoginEnvelopeAsync 立即返回未完成 Task,结果与同步版一致且可解析",
+            coldIncomplete && coldEnvelope == DeviceIdentity.GetLoginEnvelope() && coldEnvelopeOk && coldCandidates is not null,
+            "incomplete=" + coldIncomplete + " envelope=" + coldEnvelope[..Math.Min(coldEnvelope.Length, 180)] + " error=" + coldError);
+
+        // 并发使用:多个登录/注册同时冷启动异步入口,只能共享同一份缓存信封。
+        DeviceIdentity.ResetLoginEnvelopeForTests();
+        var parallelTasks = new Task<string>[16];
+        for (var i = 0; i < parallelTasks.Length; i++) parallelTasks[i] = DeviceIdentity.GetLoginEnvelopeAsync();
+        var parallelEnvelopes = await Task.WhenAll(parallelTasks);
+        var parallelFirst = parallelEnvelopes[0];
+        var parallelDistinct = parallelEnvelopes.Distinct().Count();
+        var parallelParseOk = DeviceIdentity.TryParseEnvelope(parallelFirst, out var parallelCandidates, out var parallelError);
+        r.Add("异步 API · 16 个并发冷缓存调用得到同一份可解析信封且与同步版一致",
+            parallelDistinct == 1 && parallelParseOk && parallelCandidates is not null && parallelFirst == DeviceIdentity.GetLoginEnvelope(),
+            "distinct=" + parallelDistinct + " parse=" + parallelParseOk + " error=" + parallelError);
+
         var injectedEnvelope = DeviceIdentity.BuildLoginEnvelope(new FixedCloudProvider(" instance-abc "));
         var injectedCandidates = Parse(injectedEnvelope);
         var injectedOk = injectedCandidates.TryGetHash(2, out var injectedHash) && injectedHash == ExpectHash(2, "instance-abc");
@@ -382,6 +629,49 @@ public static class DeviceIdentitySuite
         {
             Requests.Add(request);
             return Task.FromResult(_handler(request));
+        }
+    }
+
+    private sealed class SlowCloudTransport : ICloudMetadataTransport
+    {
+        private readonly Func<CloudMetadataRequest, int> _delayMs;
+        private readonly Func<CloudMetadataRequest, CloudMetadataResponse?>? _handler;
+        private readonly List<CloudMetadataRequest> _requests = new();
+        private int _cancelled;
+        public SlowCloudTransport(int delayMs, Func<CloudMetadataRequest, CloudMetadataResponse?>? handler = null)
+            : this(_ => delayMs, handler) { }
+        public SlowCloudTransport(Func<CloudMetadataRequest, int> delayMs, Func<CloudMetadataRequest, CloudMetadataResponse?>? handler = null)
+        {
+            _delayMs = delayMs;
+            _handler = handler;
+        }
+        public List<CloudMetadataRequest> Requests { get { lock (_requests) return new List<CloudMetadataRequest>(_requests); } }
+        public int Cancelled => Volatile.Read(ref _cancelled);
+        public async Task<CloudMetadataResponse?> SendAsync(CloudMetadataRequest request, CancellationToken cancellationToken)
+        {
+            lock (_requests) _requests.Add(request);
+            try
+            {
+                await Task.Delay(_delayMs(request), cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                Interlocked.Increment(ref _cancelled);
+                return null;
+            }
+            return _handler is null ? null : _handler(request);
+        }
+    }
+
+    private sealed class SingleRequestSource : ICloudInstanceIdSource
+    {
+        private readonly string _url;
+        public SingleRequestSource(string name) { Name = name; _url = "http://" + name + ".test/meta"; }
+        public string Name { get; }
+        public async Task<string?> TryGetInstanceIdAsync(ICloudMetadataTransport transport, CancellationToken cancellationToken)
+        {
+            var response = await transport.SendAsync(new CloudMetadataRequest("GET", _url), cancellationToken).ConfigureAwait(false);
+            return response is { StatusCode: 200 } ? response.Body : null;
         }
     }
 
@@ -458,7 +748,12 @@ public static class DeviceIdentitySuite
             ack = await RegisterEnvAsync(p, "defold", H1, null);
             r.Add("旧客户端兼容 · 无信封时来源1可用,旧机器码原样入账", ack.StartsWith("ok|", StringComparison.Ordinal) && MachineIs(AccountJson(dir, "defold"), H1), ack);
             ack = await RegisterEnvAsync(p, "defold2", "OLD-MACHINE", null);
-            r.Add("旧客户端兼容 · 任意旧机器码不做新格式校验", ack.StartsWith("ok|", StringComparison.Ordinal) && MachineIs(AccountJson(dir, "defold2"), "OLD-MACHINE"), ack);
+            r.Add("旧客户端兼容 · 非法旧机器码(OLD-MACHINE)被拒且不落盘",
+                ack == "err|本服没有可用的可信设备身份来源;请确认本机设备身份信息完整,或联系服主调整 machine.trust"
+                && AccountJson(dir, "defold2").Length == 0, ack);
+            r.Add("旧客户端兼容 · 拒绝日志把非法旧机器码标为格式无效",
+                WaitFor(() => ms.Out.Contains("[设备身份] 拒绝注册 defold2:可信名单内没有可用来源(可信=1,2,3,客户端提供=旧版机器码(格式无效))", StringComparison.Ordinal), 5000),
+                FirstLine(ms.Out, "拒绝注册 defold2"));
 
             ack = await RegisterEnvAsync(p, "defempty", "", null);
             r.Add("旧客户端兼容 · 无信封且空机器码仍给原来的取不到主板序列号提示",
@@ -472,21 +767,29 @@ public static class DeviceIdentitySuite
 
             ack = await LoginEnvAsync(p, "defall", "NEW-LEGACY-IGNORED", Env((1, H1), (3, H3)));
             r.Add("登录也用选中的来源1 token,旧字段不同不影响已有账号", ack.StartsWith("ok|", StringComparison.Ordinal) && MachineIs(AccountJson(dir, "defall"), H1), ack);
+            ack = await LoginEnvAsync(p, "defall", "LEGACY-IGNORED", EnvAll);
+            r.Add("重复使用 · 同一份完整信封再登录一次仍成功,账号绑定不变", ack.StartsWith("ok|", StringComparison.Ordinal) && MachineIs(AccountJson(dir, "defall"), H1), ack);
             ack = await LoginEnvAsync(p, "defall", "LEGACY-IGNORED", Env((5, H5)));
             r.Add("登录时没有受信任候选(只有来源5)也拒绝,尽管账号存在", ack.StartsWith("err|", StringComparison.Ordinal) && ack.Contains("本服没有可用的可信设备身份来源", StringComparison.Ordinal), ack);
 
             ack = await LoginEnvAsync(p, "defold", "NEW-LEGACY-IGNORED", Env((1, H1)));
             r.Add("旧账号(旧客户端注册、旧哈希)可被新客户端按来源1同 token 登录", ack.StartsWith("ok|", StringComparison.Ordinal) && MachineIs(AccountJson(dir, "defold"), H1), ack);
+            ack = await LoginEnvAsync(p, "defold", H1, null);
+            r.Add("旧客户端兼容 · 合法旧哈希(无信封)旧账号仍可登录,原绑定不变", ack.StartsWith("ok|", StringComparison.Ordinal) && MachineIs(AccountJson(dir, "defold"), H1), ack);
             ack = await LoginEnvAsync(p, "defold2", "OLD-MACHINE", null);
-            r.Add("旧账号可被旧客户端(无信封、同旧机器码)继续登录,原绑定不变", ack.StartsWith("ok|", StringComparison.Ordinal) && MachineIs(AccountJson(dir, "defold2"), "OLD-MACHINE"), ack);
-            ack = await LoginEnvAsync(p, "defold2", "", null);
+            r.Add("非法旧机器码登录同样被拒(没有可信设备身份来源),不按旧机器码匹配账号",
+                ack == "err|本服没有可用的可信设备身份来源;请确认本机设备身份信息完整,或联系服主调整 machine.trust", ack);
+            ack = await LoginEnvAsync(p, "defold", "", null);
             r.Add("旧客户端不提供机器码时按 machine.require 拒绝,原绑定不变",
                 ack == "err|取不到主板序列号,本服要求绑定机器码;请确认主板序列号可读后重试,或联系服主关闭机器码必填"
-                && MachineIs(AccountJson(dir, "defold2"), "OLD-MACHINE"), ack);
+                && MachineIs(AccountJson(dir, "defold"), H1), ack);
             ack = await LoginEnvAsync(p, "defall", "LEGACY-IGNORED", "zxdi=2;");
             r.Add("登录的畸形信封同样拒绝并回明确错误", ack == "err|设备身份信息无效:不支持的设备身份版本", ack);
+            var defallRaw = AccountJson(dir, "defall");
+            ack = await LoginEnvAsync(p, "defall", "LEGACY-IGNORED", "zxdi=1;1:ABC");
+            r.Add("畸形信封登录被拒后账号文件内容不变", ack.StartsWith("err|", StringComparison.Ordinal) && AccountJson(dir, "defall") == defallRaw && defallRaw.Length > 0, ack + " rawLen=" + defallRaw.Length);
 
-            r.Add("默认信任段只落盘 5 个成功账号(拒绝/畸形/无候选都不入库)", CountAccounts(dir) == 5, "count=" + CountAccounts(dir));
+            r.Add("默认信任段只落盘 4 个成功账号(拒绝/畸形/无候选都不入库)", CountAccounts(dir) == 4, "count=" + CountAccounts(dir));
         }
         catch (Exception ex) { r.Add("默认信任段未抛异常", false, Describe(ex)); }
         finally { ms?.Dispose(); }
@@ -609,6 +912,11 @@ public static class DeviceIdentitySuite
             r.Add("热改 require=1 后,信任名单外候选立刻被拒绝", ack.StartsWith("err|", StringComparison.Ordinal) && ack.Contains("本服没有可用的可信设备身份来源", StringComparison.Ordinal), ack);
             ack = await RegisterEnvAsync(p, "laxstrict2", "LEGACY-2", Env((1, H2)));
             r.Add("热改 require=1 后,受信任来源1的新 token 仍可注册", ack.StartsWith("ok|", StringComparison.Ordinal) && MachineIs(AccountJson(dir, "laxstrict2"), H2), ack);
+            mark = ms.Out.Length; ms.SendCmd("machine.require 0");
+            r.Add("热改 machine.require 回 0 写入 config.ini", WaitFor(() => ReadIniValue(configPath, "machine.require") == "0", 8000),
+                "require=" + ReadIniValue(configPath, "machine.require") + " out=" + Tail(NewOut(ms, mark), 200));
+            ack = await RegisterEnvAsync(p, "laxagain", "LEGACY-AGAIN", Env((3, H3)));
+            r.Add("热改 require 回 0 后名单外候选立刻恢复放行且只存空机器码", ack.StartsWith("ok|", StringComparison.Ordinal) && MachineIs(AccountJson(dir, "laxagain"), ""), ack);
             ms.SendCmd("exitc");
         }
         catch (Exception ex) { r.Add("宽松模式段未抛异常", false, Describe(ex)); }
@@ -649,15 +957,66 @@ public static class DeviceIdentitySuite
                 ack.StartsWith("err|", StringComparison.Ordinal) && ack.Contains(MachineQuota.RegisterDenied, StringComparison.Ordinal), ack);
             r.Add("名额拒绝不落盘(仍只有两个成功账号)", CountAccounts(dir) == 2, "count=" + CountAccounts(dir));
 
+            var banRaw = AccountJson(dir, "loginban");
             ack = await LoginEnvAsync(p, "loginban", "SAME-LEGACY", Env((3, H3), (5, H5)));
             r.Add("登录选中的来源3 token 被 ban:即使旧账号属于来源5也拒绝", ack.StartsWith("err|", StringComparison.Ordinal) && ack.Contains("已被封禁", StringComparison.Ordinal), ack);
             r.Add("登录被 ban 拒绝后不修改原账号的来源5 token", MachineIs(AccountJson(dir, "loginban"), Z(5, H5)));
+            r.Add("登录被 ban 拒绝后账号文件内容不变", AccountJson(dir, "loginban") == banRaw && banRaw.Length > 0, "rawLen=" + banRaw.Length);
             ack = await LoginEnvAsync(p, "loginban", "ANY-LEGACY", Env((5, H5)));
             r.Add("同一账号改用未被封禁的已绑定来源5 token 登录成功", ack.StartsWith("ok|", StringComparison.Ordinal) && MachineIs(AccountJson(dir, "loginban"), Z(5, H5)), ack);
+            var fourRaw = AccountJson(dir, "foursrc");
             ack = await LoginEnvAsync(p, "foursrc", "SAME-LEGACY", "zxdi=1;1:abc");
             r.Add("登录畸形信封仍先报设备身份错误(不进入密码和封禁判断)", ack == "err|设备身份信息无效:设备身份哈希格式错误", ack);
+            r.Add("登录畸形信封被拒后账号文件内容不变", AccountJson(dir, "foursrc") == fourRaw && fourRaw.Length > 0, "rawLen=" + fourRaw.Length);
         }
         catch (Exception ex) { r.Add("封禁名额段未抛异常", false, Describe(ex)); }
+        finally { ms?.Dispose(); }
+    }
+
+    // ================= 合法旧客户端(无信封 64 位小写 hex)走封禁 / 名额 =================
+
+    private static async Task LegacyBanAsync(SuiteResult r, string ws, string debugMs)
+    {
+        Svc? ms = null;
+        try
+        {
+            var dir = Svc.PrepareBin(debugMs, Path.Combine(ws, "_zxt", "device-legacy-ban"));
+            File.WriteAllText(Path.Combine(dir, "bans.json"),
+                "[{\"kind\":\"machine\",\"value\":\"" + H1 + "\",\"expireAt\":null,\"reason\":\"旧版机器码封禁测试\"}]",
+                new UTF8Encoding(false));
+            ms = Svc.Start(Path.Combine(dir, "ZincXManagerServer.exe"), dir, Ini(PortLegacyBan, "设备身份-旧客户端封禁", "1", "1", "1"));
+            var up = ms.WaitPort(PortLegacyBan);
+            r.Add("旧客户端封禁段:ZXMS 监听 " + PortLegacyBan, up, up ? "" : Svc.LastLines(ms, 6));
+            if (!up) return;
+
+            using var p = await Probe.ConnectAsync("127.0.0.1", PortLegacyBan, "SAOS");
+            var ack = await RegisterEnvAsync(p, "legban", H1, null);
+            r.Add("旧客户端 · 合法 64 位小写 hex 命中 machine 封禁:注册被拒且不落盘",
+                ack.StartsWith("err|", StringComparison.Ordinal) && ack.Contains("已被封禁:旧版机器码封禁测试", StringComparison.Ordinal)
+                && AccountJson(dir, "legban").Length == 0, ack);
+            ack = await RegisterEnvAsync(p, "legban2", "OTHER", Env((1, H1)));
+            r.Add("旧机器码与信封来源1 是同一 token:同样命中封禁",
+                ack.StartsWith("err|", StringComparison.Ordinal) && ack.Contains("已被封禁", StringComparison.Ordinal)
+                && AccountJson(dir, "legban2").Length == 0, ack);
+
+            ack = await RegisterEnvAsync(p, "legok", H2, null);
+            r.Add("旧客户端 · 合法旧哈希注册成功并原样存 token",
+                ack.StartsWith("ok|", StringComparison.Ordinal) && MachineIs(AccountJson(dir, "legok"), H2), ack);
+            ack = await RegisterEnvAsync(p, "legok2", H2, null);
+            r.Add("旧客户端 · 同一旧哈希第二个账号被每机名额拒绝",
+                ack.StartsWith("err|", StringComparison.Ordinal) && ack.Contains(MachineQuota.RegisterDenied, StringComparison.Ordinal), ack);
+            ack = await RegisterEnvAsync(p, "legok3", H3, null);
+            r.Add("旧客户端 · 另一合法旧哈希不受名额影响可注册",
+                ack.StartsWith("ok|", StringComparison.Ordinal) && MachineIs(AccountJson(dir, "legok3"), H3), ack);
+
+            ack = await LoginEnvAsync(p, "legok", H2, null);
+            r.Add("旧客户端 · 无信封合法旧哈希可登录且绑定不变",
+                ack.StartsWith("ok|", StringComparison.Ordinal) && MachineIs(AccountJson(dir, "legok"), H2), ack);
+            ack = await LoginEnvAsync(p, "legok", "OLD-MACHINE", null);
+            r.Add("旧客户端 · 登录旧机器码格式非法被拒",
+                ack == "err|本服没有可用的可信设备身份来源;请确认本机设备身份信息完整,或联系服主调整 machine.trust", ack);
+        }
+        catch (Exception ex) { r.Add("旧客户端封禁段未抛异常", false, Describe(ex)); }
         finally { ms?.Dispose(); }
     }
 

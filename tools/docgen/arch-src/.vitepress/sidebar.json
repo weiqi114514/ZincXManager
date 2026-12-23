@@ -157,6 +157,12 @@
               "link": "/zxmc/04-local#s-4-4",
               "collapsed": true,
               "items": []
+            },
+            {
+              "text": "4.5 设备身份采集",
+              "link": "/zxmc/04-local#s-4-5",
+              "collapsed": true,
+              "items": []
             }
           ]
         },
@@ -499,6 +505,12 @@
             {
               "text": "3.7 已废弃协议号",
               "link": "/zxms/03-protocol#s-3-7",
+              "collapsed": true,
+              "items": []
+            },
+            {
+              "text": "3.8 设备身份信封（zxdi）",
+              "link": "/zxms/03-protocol#s-3-8",
               "collapsed": true,
               "items": []
             }

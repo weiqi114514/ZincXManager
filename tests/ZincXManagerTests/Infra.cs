@@ -641,3 +641,11 @@ public sealed class Probe : IDisposable
         try { _tcp.Dispose(); } catch { }
     }
 }
+
+/// <summary>测试夹具用的假机器码。</summary>
+internal static class TestMachine
+{
+    /// <summary>把标签确定性地转成旧客户端合法格式:64 位小写十六进制。</summary>
+    public static string Hex(string label)
+        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(label))).ToLowerInvariant();
+}

@@ -110,3 +110,94 @@ handler 也不许慢 HTTP 或慢网络。每处外部调用都有上限。
 模组改走 21200 文本行协议后，6023 不再作常规回执。新代码不要依赖它。
 
 模组那条通道的形状见 [ZXMM 通道章](../zxmm/02-channel.md#s-2-4)。
+
+## 3.8 设备身份信封（zxdi）
+
+新客户端在登录、注册、重登的负载末尾追加一个字段，形如 `zxdi=1;来源:哈希;来源:哈希…`（`DeviceIdentity.cs:65-77`）。
+
+前缀固定 `zxdi=`，版本固定 `1`，版本后跟一个分号，之后是若干 `来源:哈希` 项，项与项之间用分号分隔（`DeviceIdentity.cs:138-219`）。
+
+- 来源号只能是 `1` 到 `5`，同一个来源只许出现一次。
+- 哈希是 64 位小写十六进制。
+- 本机没有可用来源时发空信封 `zxdi=1;`，合法。
+- 信封只出现在最后一个 `|` 之后。旧字段一个不动，旧服务端把它当多余尾字段忽略。
+
+### 来源 1~5
+
+| 来源号 | 名称 | 客户端读什么 | 上传什么 |
+| --- | --- | --- | --- |
+| 1 | 主板序列号 | Windows 读 SMBIOS Type 2 偏移 `0x07`；Linux 读 `/sys/class/dmi/id/board_serial`，读不到退 `product_serial`；macOS 用 ioreg 读 `IOPlatformSerialNumber` | 原始序列号的 SHA-256，纯 64 位小写十六进制，不带域前缀（沿用旧机器码算法） |
+| 2 | 已验证云实例 ID | 各云厂商链路本地元数据端点（见下表） | `SHA-256("ZincXManager.DeviceIdentity/v1/2/" + 规范化实例 ID)` |
+| 3 | 系统 UUID | Windows 读 SMBIOS Type 1 的 UUID；Linux 读 `/sys/class/dmi/id/product_uuid`；macOS 用 ioreg 读 `IOPlatformUUID` | `SHA-256("ZincXManager.DeviceIdentity/v1/3/" + 规范化 UUID)` |
+| 4 | 操作系统安装 ID | Windows 读注册表 `HKLM\SOFTWARE\Microsoft\Cryptography` 的 `MachineGuid`；Linux 读 `/etc/machine-id`，读不到退 `/var/lib/dbus/machine-id` | `SHA-256("ZincXManager.DeviceIdentity/v1/4/" + 规范化安装 ID)` |
+| 5 | 应用持久随机 GUID | `%LOCALAPPDATA%\ZincXManager\device.id`；缺失或损坏时生成新 GUID 落盘 | `SHA-256("ZincXManager.DeviceIdentity/v1/5/" + 规范化 GUID)` |
+
+来源 2~5 的哈希输入是常量前缀 `ZincXManager.DeviceIdentity/v1/` 加「来源号 + `/`」再加规范化原值，结果取小写十六进制（`DeviceIdentity.cs:77`、`:376-377`）。
+
+原始标识不上传，客户端只上传哈希。取不到主板序列号时，旧机器码字段写空串，信封不包含来源 1。
+
+来源 2 的探测只访问链路本地元数据端点，不走系统代理（`CloudInstanceId.cs`）：
+
+| 云厂商 | 请求 | 响应校验 |
+| --- | --- | --- |
+| 阿里云 ECS | `GET http://100.100.100.200/latest/meta-data/instance-id` | 以 `i-` 开头 |
+| 腾讯云 CVM | `GET http://169.254.0.23/latest/meta-data/instance-id` | 以 `ins-` 开头 |
+| 华为云 / OpenStack | `GET http://169.254.169.254/openstack/latest/meta_data.json`，取 `uuid`；无效或缺时试 `instance_id` | GUID |
+| AWS EC2 IMDSv2 | 先 `PUT http://169.254.169.254/latest/api/token`（头 `X-aws-ec2-metadata-token-ttl-seconds: 21600`），再 `GET http://169.254.169.254/latest/meta-data/instance-id`（头 `X-aws-ec2-metadata-token`） | 以 `i-` 开头 |
+| Azure IMDS | `GET http://169.254.169.254/metadata/instance/compute/vmId?api-version=2021-02-01&format=text`，头 `Metadata: true` | GUID |
+| Google Cloud | `GET http://169.254.169.254/computeMetadata/v1/instance/id`，头 `Metadata-Flavor: Google`，并要求响应带同值头 | 纯数字 |
+
+单次请求超时 500 毫秒，整个探测总预算 1600 毫秒，到点取消在途请求（`CloudInstanceId.cs`）。客户端采集细节见 [ZXMC 第 4 章 4.5](../zxmc/04-local.md#s-4-5)。
+
+### 服务端选择规则
+
+登录与注册共用同一套判定：`TryResolveDeviceMachine`（`Program.DeviceIdentity.cs:18-65`，登录调用在 `Program.cs:1394-1400`，注册调用在 `Program.ModuleHandlers.cs:143-148`）。
+
+服务端在 `machine.trust` 列出的可信来源里，取来源号最小且客户端本次提供的那个，交给 `DeviceIdentity.SelectMachineToken`（`DeviceIdentity.cs:231-254`）。
+
+- `machine.trust` 默认 `1,2,3`，取值是 1~5 的逗号列表或 `none`（一个都不信），config 模式改完立刻生效。详见 [第 6 章 6.4](./06-data.md#s-6-4)。
+- 选中的 token 用于封禁、每机账号上限（`account.maxper`）、免登录基线、设备绑定。
+- 来源 1 的 token 是纯 64 位哈希；来源 2~5 的 token 形如 `zxid:v1:<来源>:<哈希>`（`DeviceIdentity.cs:259-265`）。
+- 客户端不读 `machine.trust`。本机可用的来源都会随信封发送，默认配置下来源 4、5 也会传输，但服务端不采用。
+- 信封存在时，服务端绝不回退去用旧 machine 字段。
+- 可信名单里没有可用来源时：`machine.require=0` 宽松放行，不绑定设备身份（token 写空串）；`machine.require=1` 拒绝，回 `err|本服没有可用的可信设备身份来源;请确认本机设备身份信息完整,或联系服主调整 machine.trust`（`Program.DeviceIdentity.cs:45-64`）。
+- 无信封且旧 machine 字段为空时，`machine.require=1` 仍回旧文案 `取不到主板序列号…`（`Program.DeviceIdentity.cs:48-55`）。
+
+服务端日志会打 `[设备身份] 可信来源:…`（`Program.cs:2097-2098`）与 `[设备身份] 登录/注册 …采用来源N(名称)`（`Program.DeviceIdentity.cs:40-41`）。
+
+### 畸形信封
+
+最后一个字段以 `zxdi=` 开头但解析失败时，整次登录或注册被拒绝，回 `err|设备身份信息无效:<原因>`（`Program.DeviceIdentity.cs:25-32`）。
+
+判坏的情形（`DeviceIdentity.TryParseEnvelope`，`DeviceIdentity.cs:138-203`）：
+
+- `zxdi=` 后缺版本分隔符 `;`；
+- 版本不是 `1`；
+- 候选项缺少冒号、来源号或哈希为空；
+- 来源号超出 1~5，或写法不是规范十进制；
+- 同一来源重复出现；
+- 哈希不是 64 位小写十六进制。
+
+### 旧客户端兼容
+
+没有信封的旧客户端只有旧格式机器码可认（`DeviceIdentity.IsLegacyMachineCode`，`DeviceIdentity.cs:256-257`）。
+
+旧字段去掉首尾空白后必须是 64 位小写十六进制哈希，才被当作来源 1 的 token（旧客户端 `MachineCode.ValueForLogin` 的真实输出）。
+
+其它任何字符串都不再被当作来源 1 的 token，视为不可信来源。默认信任名单 `1,2,3` 不变，合法旧客户端照常登录。
+
+省略信封即走旧格式来源 1，见下面的安全边界。
+
+### 转发 ZXMOS 前剥离
+
+ZXMS 把账号请求转发给 ZXMOS 前，用 `DeviceIdentity.StripEnvelopeFromPayload` 剥掉包尾信封，恢复旧字段布局（`Program.cs:3128-3129`、`DeviceIdentity.cs:359-366`）。
+
+剥离只看最后一个 `|` 之后的字段，且只认精确小写前缀 `zxdi=`；没有信封时负载原样转发。OOS 直连 ZXMOS 的客户端不附加信封。
+
+### 安全边界
+
+`machine.trust` 只是来源选择与采信，不是身份认证。
+
+所有来源的哈希与旧机器码都由客户端自行上报，可被改过的客户端伪造或省略；省略信封即走旧格式来源 1。
+
+它提高普通用户改机的门槛，不能防住有意绕过者，不能当作密码学认证或账号安全边界。

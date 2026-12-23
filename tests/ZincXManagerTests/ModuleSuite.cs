@@ -466,7 +466,7 @@ public static class ModuleSuite
 
             // ② 管理员连接:同一个包交给真处理器,答复变成真实的业务判断
             using var admin = await Probe.ConnectAsync("127.0.0.1", PortHalfAdmin, "OS");
-            var adminLogin = await admin.LoginAsync("halfadmin", "pw123456", "MACH-ADMIN", "LAdmin", "zxms");
+            var adminLogin = await admin.LoginAsync("halfadmin", "pw123456", TestMachine.Hex("MACH-ADMIN"), "LAdmin", "zxms");
             r.Add("LAdmin 登录成功", adminLogin, admin.LastAck ?? "");
             if (adminLogin)
             {

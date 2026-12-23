@@ -88,9 +88,9 @@ public static class BindLimitSuite
 
             // ---------- ④ 账号登录,准备两个玩家 ----------
             using var probe = await Probe.ConnectAsync("127.0.0.1", czport, "SAOS");
-            r.Add("探针注册账号", await probe.RegisterAsync("limituser", "pw123456", "MACH-LIMIT"), probe.LastAck ?? "");
+            r.Add("探针注册账号", await probe.RegisterAsync("limituser", "pw123456", TestMachine.Hex("MACH-LIMIT")), probe.LastAck ?? "");
             r.Add("探针登录账号",
-                await probe.LoginAsync("limituser", "pw123456", "MACH-LIMIT", "Player", "zxms"), probe.LastAck ?? "");
+                await probe.LoginAsync("limituser", "pw123456", TestMachine.Hex("MACH-LIMIT"), "Player", "zxms"), probe.LastAck ?? "");
             probe.StartReader();
 
             // ---------- ⑤ 绑第一个玩家:上限 1 时成功 ----------

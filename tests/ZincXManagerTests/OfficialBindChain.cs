@@ -104,11 +104,11 @@ public static class OfficialBindChain
 
             // ---------- 官方账号(经 ZXMS 中转)注册 + 登录 ----------
             using var probe = await Probe.ConnectAsync("127.0.0.1", czport, "OS");
-            var regOk = await probe.RegisterAsync("osbind", "pw123456", "MACH-OFFICIAL");   // 官方账号注册
+            var regOk = await probe.RegisterAsync("osbind", "pw123456", TestMachine.Hex("MACH-OFFICIAL"));   // 官方账号注册
             r.Add("官方账号经 ZXMS 转发注册成功", regOk, probe.LastAck ?? "");
             r.Add("官方账号注册等级是 Player", probe.LastAck?.EndsWith("|Player") == true, probe.LastAck ?? "");
 
-            var loginOk = await probe.LoginAsync("osbind", "pw123456", "MACH-OFFICIAL", "Player", "zxmos");   // 官方账号登录
+            var loginOk = await probe.LoginAsync("osbind", "pw123456", TestMachine.Hex("MACH-OFFICIAL"), "Player", "zxmos");   // 官方账号登录
             r.Add("官方账号经 ZXMS 转发登录成功", loginOk, probe.LastAck ?? "");
             probe.StartReader();
 
@@ -118,8 +118,8 @@ public static class OfficialBindChain
 
             // 第二个官方账号在线:用来证明 621 只发给绑定账号本人
             using var other = await Probe.ConnectAsync("127.0.0.1", czport, "OS");
-            var otherReg = await other.RegisterAsync("osbind2", "pw123456", "MACH-OFFICIAL2");
-            var otherLogin = await other.LoginAsync("osbind2", "pw123456", "MACH-OFFICIAL2", "Player", "zxmos");
+            var otherReg = await other.RegisterAsync("osbind2", "pw123456", TestMachine.Hex("MACH-OFFICIAL2"));
+            var otherLogin = await other.LoginAsync("osbind2", "pw123456", TestMachine.Hex("MACH-OFFICIAL2"), "Player", "zxmos");
             other.StartReader();
             r.Add("第二个官方账号在线", otherReg && otherLogin, other.LastAck ?? "");
 
